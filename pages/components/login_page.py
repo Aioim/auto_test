@@ -5,6 +5,7 @@
 from playwright.sync_api import Page, TimeoutError
 
 from config import settings
+from core.screenshot import save_failure_screenshot
 from logger import logger
 
 
@@ -36,8 +37,9 @@ def login_page(page: Page, username: str, password: str, env: str = "beta", **kw
     try:
         page.wait_for_selector(username_sel, state="visible", timeout=10000)
     except TimeoutError as e:
-        # 可能已被重定向或页面异常，尝试截图
-        page.screenshot(path="login_error.png")
+        # 可能已被重定向或页面异常，先留存现场再抛错
+        # （落到 visual.screenshot_dir，避免污染当前工作目录）
+        save_failure_screenshot(page, f"login_form_missing_{env}")
         raise RuntimeError(f"登录表单未加载，当前 URL: {page.url}") from e
 
     # 填写并提交

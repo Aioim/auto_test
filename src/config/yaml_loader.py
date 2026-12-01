@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +16,11 @@ class YamlLoader:
 
     def load_environment(self, env: str = "dev") -> dict[str, Any]:
         """加载指定环境的YAML配置"""
-        # 检查缓存
+        # 检查缓存（返回深拷贝：浅拷贝会让调用方改嵌套字段时污染缓存）
         if env in self._cache:
             cached_config, mtime_dict = self._cache[env]
             if self._is_cache_valid(mtime_dict):
-                return cached_config.copy()
+                return copy.deepcopy(cached_config)
 
         # 加载 base.yaml 和 {env}.yaml
         base_config, base_mtime = self._load_yaml_with_mtime("base.yaml")
@@ -29,7 +30,7 @@ class YamlLoader:
         merged = self._deep_merge(base_config, env_config)
         mtime_dict = {"base.yaml": base_mtime, f"{env}.yaml": env_mtime}
         self._cache[env] = (merged, mtime_dict)
-        return merged.copy()
+        return copy.deepcopy(merged)
 
     def _is_cache_valid(self, mtime_dict: dict[str, float]) -> bool:
         for filename, cached_mtime in mtime_dict.items():

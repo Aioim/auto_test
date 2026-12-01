@@ -46,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from playwright.sync_api import sync_playwright
 
-from config import settings
+from core.browser_launcher import BrowserLaunchError, launch_browser
 from core.cache_utils import (
     get_all_accounts_from_env,
     get_storage_state_path,
@@ -54,6 +54,7 @@ from core.cache_utils import (
     save_storage_state,
     wait_for_login_success,
 )
+from core.screenshot import save_failure_screenshot
 from pages.components.login_page import login_page
 
 
@@ -71,8 +72,12 @@ def generate_single(username: str, password: str, env: str) -> bool:
     """
     print(f"👉 正在为用户 '{username}' (环境: {env}) 生成登录缓存...")
     with sync_playwright() as p:
-        browser_type = getattr(p, settings.browser.type, p.chromium)
-        browser = browser_type.launch(headless=True)
+        # 统一走 launch_browser：playwright 自带浏览器缺失时自动回退本机 Edge/Chrome
+        try:
+            browser = launch_browser(p, headless=True)
+        except BrowserLaunchError as e:
+            print(f"❌ 浏览器启动失败: {e}")
+            return False
         context = browser.new_context()
         page = context.new_page()
         try:
@@ -86,7 +91,10 @@ def generate_single(username: str, password: str, env: str) -> bool:
             print(f"✅ 登录缓存已保存至: {cache_path}")
             return True
         except Exception as e:
+            shot = save_failure_screenshot(page, f"login_fail_{env}_{username}")
             print(f"❌ 登录失败: {e}")
+            if shot:
+                print(f"📸 失败截图: {shot}")
             return False
         finally:
             browser.close()

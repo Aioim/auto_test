@@ -16,6 +16,7 @@ from typing import Any
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 
 from config import settings
+from core.browser_launcher import launch_browser, to_plain
 from core.cache_utils import (
     get_storage_state_path,
     is_storage_state_valid,
@@ -38,11 +39,7 @@ class SmartLogin:
     """
 
     def __init__(
-            self,
-            username: str,
-            password: str,
-            login_func: Callable[[Page, str, str], None] = None,
-            env: str = None
+        self, username: str, password: str, login_func: Callable[[Page, str, str], None] = None, env: str = None
     ):
         """
         初始化 SmartLogin
@@ -75,37 +72,53 @@ class SmartLogin:
     @staticmethod
     def _validate_config():
         """校验配置项完整性，防止运行时属性缺失"""
-        if not hasattr(settings, 'base_url') or not settings.base_url:
+        if not hasattr(settings, "base_url") or not settings.base_url:
             raise AttributeError("settings.base_url 未配置，无法启动浏览器")
         # 可以继续添加其他必要配置校验
 
     @staticmethod
     def _build_context_options() -> dict[str, Any]:
-        """安全构建浏览器上下文参数，提供合理默认值"""
-        browser_cfg = getattr(settings, 'browser', None) or {}
-        return {
+        """
+        安全构建浏览器上下文参数，提供合理默认值。
+
+        注意：配置里的 viewport/geolocation 是 pydantic 模型，必须转成原生
+        dict —— Playwright 的参数要走 JSON 序列化，直接传模型实例会抛
+        ``Object of type ViewportConfig is not JSON serializable``。
+        """
+        browser_cfg = getattr(settings, "browser", None) or {}
+        options = {
             "viewport": getattr(browser_cfg, "viewport", DEFAULT_VIEWPORT),
             "permissions": getattr(browser_cfg, "permissions", []),
             "geolocation": getattr(browser_cfg, "geolocation", None),
         }
+        return {k: to_plain(v) for k, v in options.items() if v is not None}
 
     def _clear_password(self):
         """清除内存中的密码，降低泄露风险"""
-        if hasattr(self, '_password'):
+        if hasattr(self, "_password"):
             self._password = None
-            delattr(self, '_password')
+            delattr(self, "_password")
 
     # ==================== 浏览器生命周期管理 ====================
-    def start_browser(self, headless: bool = False):
-        """启动浏览器"""
+    def start_browser(self, headless: bool | None = None):
+        """
+        启动浏览器。
+
+        走统一的 ``launch_browser``：playwright 自带浏览器缺失时自动回退到
+        本机 Edge / Chrome（升级依赖后忘记 ``playwright install`` 的常见情形）。
+
+        Args:
+            headless: 是否无头运行。``None``（默认）表示跟随配置
+                ``settings.browser.headless``；显式传 True/False 则覆盖配置。
+        """
         if self.is_browser_started:
             return
         try:
             self.playwright = sync_playwright().start()
-            browser_type = getattr(self.playwright, settings.browser.type)
-            self.browser = browser_type.launch(
+            self.browser = launch_browser(
+                self.playwright,
                 headless=headless,
-                args=['--no-sandbox', '--disable-dev-shm-usage']
+                extra_args=["--no-sandbox", "--disable-dev-shm-usage"],
             )
             self.is_browser_started = True
             logger.info("✅ 浏览器已启动")
@@ -172,10 +185,7 @@ class SmartLogin:
 
         if is_storage_state_valid(cache_path):
             try:
-                self.context = self.browser.new_context(
-                    storage_state=str(cache_path),
-                    **self.context_options
-                )
+                self.context = self.browser.new_context(storage_state=str(cache_path), **self.context_options)
                 self.page = self.context.new_page()
                 logger.info(f"✅ 已加载账号 {self.username} 的登录状态（缓存：{cache_path.name}）")
                 return True
@@ -208,7 +218,7 @@ class SmartLogin:
     # ==================== 登录流程 ====================
     def login(self):
         """执行实时登录（不依赖缓存）"""
-        if not hasattr(self, '_password') or self._password is None:
+        if not hasattr(self, "_password") or self._password is None:
             raise ValueError("密码不可用，请重新初始化 SmartLogin 实例")
         try:
             self.context = self.browser.new_context(**self.context_options)

@@ -8,6 +8,7 @@ E2E 测试专用 fixtures（基于 Playwright）
 - logged_in_page
 - multi_users_pages
 """
+
 import os
 from collections.abc import Generator
 from typing import Any
@@ -16,6 +17,7 @@ import pytest
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
 
 from config import settings
+from core.browser_launcher import BrowserLaunchError, launch_browser, to_plain
 from core.cache_utils import (
     LOGIN_FALLBACK_ENABLED,
     get_role_credentials,
@@ -29,10 +31,14 @@ from pages.components.login_page import login_page
 from security import decrypt_env_key
 
 # 修正 geolocation 配置来源
+# 注意：配置里的 viewport/geolocation 是 pydantic 模型，必须转原生 dict。
+# 历史上这里直接传模型实例，Playwright 会抛
+# ``Object of type ViewportConfig is not JSON serializable``
+# ——因为 tests/e2e 下一直没有测试文件，这个错误从未被触发过。
 CONTEXT_KWARGS = {
-    "viewport": getattr(settings.browser, "viewport", {"width": 1920, "height": 1080}),
+    "viewport": to_plain(getattr(settings.browser, "viewport", {"width": 1920, "height": 1080})),
     "permissions": getattr(settings.browser, "permissions", ["geolocation", "notifications", "clipboard-read"]),
-    "geolocation": getattr(settings.browser, "geolocation", {"latitude": 31.2304, "longitude": 121.4737}),
+    "geolocation": to_plain(getattr(settings.browser, "geolocation", {"latitude": 31.2304, "longitude": 121.4737})),
 }
 
 
@@ -45,14 +51,24 @@ def playwright():
 
 @pytest.fixture(scope="session")
 def browser(playwright):
-    """启动浏览器（会话级别）"""
+    """
+    启动浏览器（会话级别）。
+
+    浏览器查找顺序：``browser.channel``（若配置了）→ playwright 自带浏览器
+    → 本机 Edge → 本机 Chrome。升级 playwright 包后若忘记 ``playwright install``，
+    这里会自动回退到本机通道，而不是让整个 e2e 套装直接起不来。
+    全部失败才 exit（并给出可执行的修复命令）。
+    """
     try:
-        browser_type = getattr(playwright, settings.browser.type)
-        browser = browser_type.launch(headless=settings.browser.headless)
+        browser = launch_browser(playwright)
+    except BrowserLaunchError as e:
+        pytest.exit(str(e), returncode=1)
+
+    # close 放在 finally：用例内部异常不应被 setup 的 try/except 吞成 pytest.exit
+    try:
         yield browser
+    finally:
         browser.close()
-    except Exception as e:
-        pytest.exit(f"启动浏览器失败: {e}", returncode=1)
 
 
 @pytest.fixture(scope="function")

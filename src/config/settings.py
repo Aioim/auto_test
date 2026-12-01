@@ -72,6 +72,17 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return result
 
 
+def _sub_config_model(model: type[BaseModel], name: str) -> type[BaseModel] | None:
+    """返回某字段对应的子配置模型类；非子配置字段返回 None"""
+    field = model.model_fields.get(name)
+    if field is None:
+        return None
+    annotation = field.annotation
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    return None
+
+
 # ============================================================================
 # 配置模型定义
 # ============================================================================
@@ -81,6 +92,19 @@ class ProjectConfig(BaseModel):
     name: str = "auto_test"
     root: Path = PROJECT_ROOT
     version: str = "0.1.0"
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def _resolve_root(cls, value: Any) -> Any:
+        """base.yaml 写的是 ``root: "."``，注释承诺「由 PROJECT_ROOT 解析」。
+
+        不解析的话值就是 CWD 相对的 ``Path('.')``，换个工作目录含义就变了。
+        """
+        if isinstance(value, (str, Path)):
+            path = Path(value)
+            if not path.is_absolute():
+                return (PROJECT_ROOT / path).resolve()
+        return value
 
     model_config = ConfigDict(extra="allow")
 
@@ -328,6 +352,11 @@ class AppConfig(BaseModel):
         cursor[path[-1]] = value
 
     @classmethod
+    def _is_sub_config(cls, name: str) -> bool:
+        """顶层字段是否为子配置模型（这类字段只能是 dict，不能是裸字符串）"""
+        return _sub_config_model(cls, name) is not None
+
+    @classmethod
     def from_env(cls) -> dict[str, Any]:
         """
         从环境变量构建配置覆盖字典。
@@ -336,11 +365,16 @@ class AppConfig(BaseModel):
             1. 带前缀：AUTOTEST_BASE_URL / AUTOTEST_BROWSER__HEADLESS
             2. 显式别名：ADMIN_USERNAME / ADMIN_PASSWORD …
             3. 与顶层字段同名：ENV / BASE_URL / DEBUG / USERNAME
+
+        三类之间的优先级：AUTOTEST_* > ADMIN_* > 裸名。前缀写法最显式，
+        否则 ``.env`` 里的 ``ENV=beta`` 会抢走 ``AUTOTEST_ENV=prod``。
         """
         known = set(cls.model_fields.keys())
         env_data: dict[str, Any] = {}
         # ADMIN_* 别名代表管理员专用凭据，优先级高于普通同名变量
         admin_data: dict[str, Any] = {}
+        # AUTOTEST_* 是用户最显式的意图，最后合并、优先级最高
+        prefixed_data: dict[str, Any] = {}
 
         for key, raw in os.environ.items():
             low = key.lower()
@@ -350,7 +384,7 @@ class AppConfig(BaseModel):
             if low.startswith(cls.ENV_PREFIX):
                 raw_path = low[len(cls.ENV_PREFIX):]
                 if raw_path:
-                    cls._assign(env_data, raw_path.split("__"), value)
+                    cls._assign(prefixed_data, raw_path.split("__"), value)
                 continue
 
             # 2) 显式别名
@@ -366,6 +400,11 @@ class AppConfig(BaseModel):
                     if low in _DOTENV_VALUES:
                         env_data[low] = cls._parse_env_value(_DOTENV_VALUES[low])
                     continue
+                # 子配置字段（browser / log / timeouts …）的值必须是 dict，
+                # 裸字符串不能当成整个子配置 —— 否则 Linux 桌面常见的
+                # BROWSER=/usr/bin/firefox 会让 AppConfig 校验直接失败。
+                if cls._is_sub_config(low):
+                    continue
                 env_data[low] = value
                 continue
 
@@ -377,7 +416,7 @@ class AppConfig(BaseModel):
                     continue
 
             # 其余系统环境变量忽略
-        return deep_merge(env_data, admin_data)
+        return deep_merge(deep_merge(env_data, admin_data), prefixed_data)
 
     @staticmethod
     def _parse_env_value(value: str) -> Any:
@@ -409,21 +448,38 @@ class AppConfig(BaseModel):
         return cls(**merged)
 
     @classmethod
-    def find_suspicious_keys(cls, data: dict[str, Any]) -> dict[str, str]:
+    def find_suspicious_keys(
+        cls,
+        data: dict[str, Any],
+        *,
+        _model: type[BaseModel] | None = None,
+        _prefix: str = "",
+    ) -> dict[str, str]:
         """
-        找出疑似拼错的顶层键（如把 ``log`` 写成 ``logging``）。
+        递归找出疑似拼错的键，包含子配置内部（如 ``browser.headles``）。
+
+        子模型是 ``extra="allow"``，只查顶层的话嵌套拼错会被静默吞掉。
 
         Returns:
-            {错误键: 最接近的正确键}
+            {错误键路径: 最接近的正确键路径}
         """
-        known = set(cls.model_fields.keys())
+        model = _model or cls
+        known = set(model.model_fields.keys())
         suspicious: dict[str, str] = {}
-        for key in data:
-            if key in known or key.startswith("_"):
+        for key, value in data.items():
+            full = f"{_prefix}{key}"
+            if key.startswith("_"):
+                continue
+            if key in known:
+                sub_model = _sub_config_model(model, key)
+                if sub_model is not None and isinstance(value, dict):
+                    suspicious.update(
+                        cls.find_suspicious_keys(value, _model=sub_model, _prefix=f"{full}.")
+                    )
                 continue
             matches = difflib.get_close_matches(key, known, n=1, cutoff=0.75)
             if matches:
-                suspicious[key] = matches[0]
+                suspicious[full] = f"{_prefix}{matches[0]}"
         return suspicious
 
     model_config = ConfigDict(
@@ -450,12 +506,35 @@ class ConfigManager:
             cls._instance = instance
         return cls._instance
 
+    @staticmethod
+    def _env_name_from_process() -> str | None:
+        """
+        从进程环境读取显式指定的环境名（AUTOTEST_ENV > ENV）。
+
+        不能只依赖 ``AppConfig.from_env()``：``env`` 属于 UNSAFE_BARE_NAMES，
+        该方法只回读 .env 原始值，会丢掉 CI 里最常见的 ``ENV=prod``。
+        无对应 yaml 时下面仍会回退并告警（可挡住 sh 的 ENV=/etc/profile）。
+        """
+        for target in (f"{AppConfig.ENV_PREFIX}env", "env"):
+            for key, value in os.environ.items():
+                if key.lower() == target and value.strip():
+                    return value.strip()
+        return None
+
     def _load_full_config(self) -> AppConfig:
         """加载并合并所有配置源"""
-        # 1. 决定环境名：命令行 > 环境变量 > 默认
-        env_name = str(self._overrides.get("env") or os.getenv("ENV") or "beta").lower()
+        # 1. 环境变量覆盖（合并顺序：裸名 <- ADMIN_* <- AUTOTEST_*）
+        env_overrides = AppConfig.from_env()
 
-        # 1b. 校验环境配置文件存在，避免系统 ENV 变量（如 sh 的 ENV=/etc/profile）
+        # 2. 决定环境名：命令行 > 进程显式环境名 > .env 的 ENV > 默认
+        env_name = str(
+            self._overrides.get("env")
+            or self._env_name_from_process()
+            or env_overrides.get("env")
+            or "beta"
+        ).lower()
+
+        # 2b. 校验环境配置文件存在，避免系统 ENV 变量（如 sh 的 ENV=/etc/profile）
         #     被误当作环境名，导致静默加载不到任何环境配置
         env_file = self._yaml_loader.config_dir / f"{env_name}.yaml"
         if not env_file.exists():
@@ -467,16 +546,13 @@ class ConfigManager:
             )
             env_name = fallback
 
-        # 2. 加载 YAML（base + {env}）
+        # 3. 加载 YAML（base + {env}）
         yaml_config = self._yaml_loader.load_environment(env=env_name)
 
-        # 3. 兼容历史写法：beta.yaml 用的是 logging.level
+        # 4. 兼容历史写法：beta.yaml 用的是 logging.level
         if "logging" in yaml_config and "log" not in yaml_config:
             yaml_config = dict(yaml_config)
             yaml_config["log"] = yaml_config.pop("logging")
-
-        # 4. 环境变量覆盖
-        env_overrides = AppConfig.from_env()
 
         # 5. 深度合并（YAML <- env <- 命令行）
         merged = deep_merge(yaml_config, env_overrides)
@@ -521,19 +597,33 @@ class ConfigManager:
             ) from None
 
     def get(self, path: str, default: Any = None) -> Any:
-        """通过点号路径获取嵌套配置，如 settings.get('browser.viewport.width')"""
+        """通过点号路径获取配置，如 settings.get('browser.viewport.width')
+
+        走属性访问而非 ``model_dump()``：一是 ``exclude=True`` 的凭据字段
+        （如 password）与 ``settings.password`` 保持同一语义，二是中间层
+        返回配置模型本身而不是字典。环境特有的 extra 字段本身是 dict，
+        下一段按 key 取值。
+        """
         if self._config is None:
             self.initialize()
-        current: Any = self._config.model_dump()
+        current: Any = self._config
         for key in path.split("."):
-            if isinstance(current, dict) and key in current:
+            if isinstance(current, dict):
+                if key not in current:
+                    return default
                 current = current[key]
             else:
-                return default
+                try:
+                    current = getattr(current, key)
+                except AttributeError:
+                    return default
         return current
 
     def apply_overrides(self, overrides_str: str) -> None:
-        """解析命令行覆盖字符串 'key=value,key2.subkey=value2'"""
+        """解析命令行覆盖字符串 'key=value,key2.subkey=value2'
+
+        配置若已初始化会自动热重载，覆盖立即生效（调用方无需再手动 ``reload()``）。
+        """
         if not overrides_str:
             return
         self._overrides = {}
@@ -543,6 +633,9 @@ class ConfigManager:
             key, value = pair.split("=", 1)
             keys = [k.strip() for k in key.strip().split(".")]
             AppConfig._assign(self._overrides, keys, self._parse_override_value(value.strip()))
+
+        if self._initialized:
+            self.reload()
 
     @staticmethod
     def _parse_override_value(value: str) -> Any:
@@ -599,8 +692,11 @@ class ConfigManager:
 
         if self._config is None:
             self.initialize()
-        data = self._config.model_dump()
-        return yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        # mode="json" 把 Path 等对象转成基础类型：否则 PyYAML 会输出
+        # !!python/object/apply:pathlib... 标签，yaml.safe_load 无法回读，
+        # 换成 safe_dump 更是直接抛 RepresenterError。
+        data = self._config.model_dump(mode="json")
+        return yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def reload(self) -> None:
         """热重载配置（清空缓存并重新加载）"""

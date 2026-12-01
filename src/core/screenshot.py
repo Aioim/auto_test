@@ -23,11 +23,12 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import allure
 from playwright.sync_api import ElementHandle, Locator, Page
 
-from config import settings
+from config import PROJECT_ROOT, settings
 from logger import logger
 
 # ==================== 常量定义 ====================
@@ -967,6 +968,45 @@ class ScreenshotHelper:
 
 
 # ==================== 便捷函数 ====================
+
+def save_failure_screenshot(
+    page: Page,
+    name: str = "failure",
+    full_page: bool = True,
+    screenshot_dir: str | Path | None = None,
+) -> Path | None:
+    """
+    保存一张「失败现场」截图，目录取 ``visual.screenshot_dir``（相对项目根解析）。
+
+    与 ScreenshotHelper 的区别：不需要实例化、不写 Allure、**绝不抛异常**——
+    截图失败不应该盖住真正的报错。调用方拿返回值决定是否打印路径。
+
+    Args:
+        page: 出错的页面
+        name: 文件名前缀，如 ``login_fail_beta_admin``（非法字符会被替换）
+        full_page: 是否整页截图（失败现场通常需要看全页）
+        screenshot_dir: 覆盖默认目录
+
+    Returns:
+        保存成功返回路径，失败（含 page 已关闭）返回 None
+    """
+    try:
+        raw_dir = screenshot_dir or settings.get("visual.screenshot_dir") or "output/screenshots"
+        target_dir = Path(raw_dir)
+        if not target_dir.is_absolute():
+            target_dir = PROJECT_ROOT / target_dir
+
+        target_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = re.sub(r"[^\w.-]+", "_", str(name)).strip("_") or "failure"
+        path = target_dir / f"{safe_name}_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex[:6]}.png"
+
+        page.screenshot(path=str(path), full_page=full_page)
+        logger.info("失败截图已保存: %s", path)
+        return path
+    except Exception as e:
+        logger.warning("失败截图保存失败: %s", e)
+        return None
+
 
 def take_screenshot(page: Page, name: str | None = None, full_page: bool = False,
                     screenshot_dir: str | None = None, **kwargs) -> str:

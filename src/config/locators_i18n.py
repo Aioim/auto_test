@@ -2,12 +2,16 @@
 国际化定位器支持模块
 提供页面元素文本的多语言映射功能
 """
+import copy
 import json
 from pathlib import Path
 
 import yaml
 
 from config.path import PROJECT_ROOT
+
+# 国际化文件后缀（目录扫描用）
+LOCALE_FILE_SUFFIXES = (".json", ".yaml", ".yml")
 
 # 默认本地化映射
 DEFAULT_LOCATORS_I18N = {
@@ -29,7 +33,9 @@ class I18nManager:
     """国际化管理器"""
 
     def __init__(self):
-        self._locales: dict[str, dict[str, str]] = DEFAULT_LOCATORS_I18N.copy()
+        # 必须深拷贝：浅拷贝会让 update() 写进模块级 DEFAULT_LOCATORS_I18N，
+        # 加载过的文案会永久污染默认值，连 clear_cache() 也无法恢复。
+        self._locales: dict[str, dict[str, str]] = copy.deepcopy(DEFAULT_LOCATORS_I18N)
         self._loaded_files: set[str] = set()
         self._default_locale = "zh"
 
@@ -93,7 +99,11 @@ class I18nManager:
             return 0
 
         loaded_count = 0
-        for file_path in dir_path.glob("*.{json,yaml,yml}"):
+        # 注意：pathlib.glob 不支持 "*.{json,yaml,yml}" 这种花括号扩展
+        # （那是 bash 的语法），写成那样会恒返回空列表，故按后缀自行过滤。
+        for file_path in sorted(dir_path.iterdir()):
+            if not file_path.is_file() or file_path.suffix.lower() not in LOCALE_FILE_SUFFIXES:
+                continue
             if self.load_from_file(file_path):
                 loaded_count += 1
 
@@ -142,7 +152,7 @@ class I18nManager:
 
     def clear_cache(self) -> None:
         """清除缓存，重新加载默认配置"""
-        self._locales = DEFAULT_LOCATORS_I18N.copy()
+        self._locales = copy.deepcopy(DEFAULT_LOCATORS_I18N)
         self._loaded_files.clear()
 
 

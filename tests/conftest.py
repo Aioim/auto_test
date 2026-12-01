@@ -48,8 +48,8 @@ def pytest_configure(config):
     """
     env = config.getoption("--env", default=None)
     if env:
+        # apply_overrides 内部已自动热重载，无需再手动 reload()
         settings.apply_overrides(f"env={env}")
-        settings.reload()
 
 
 def pytest_collection_modifyitems(config, items):
