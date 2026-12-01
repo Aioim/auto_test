@@ -1,18 +1,42 @@
-.secret_key
-*.pyc
-*__pycache__
-*.log
+# ===== 敏感凭证（严禁提交）=====
 .env
-output/
-auto_test.egg-info/
-.trae*
-*_bak/
-logs/
-visual/
-.idea/
-.pytest_cache/
-diff/
-reports/
-.idea/
+.env.*
+!.env.example
+.secret_key
+*.secret_key
+.token_cache/
+
+# ===== Python =====
+*.pyc
+*.pyo
+*.pyd
+__pycache__/
+*.egg-info/
+build/
+dist/
 .venv/
+venv/
+
+# ===== 测试产物 =====
+output/
+logs/
+reports/
+visual/
+diff/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ===== IDE / 工具 =====
+.idea/
+.vscode/
+.trae*
 .gstack/
+.workbuddy/
+
+# ===== 其他 =====
+*.log
+*_bak/

@@ -8,14 +8,13 @@
 - 批量执行任务、装饰器、上下文管理器等便捷用法
 """
 
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional, Any, Tuple, List, Dict
 
 from playwright.sync_api import Page, Browser, BrowserContext, sync_playwright, Playwright
 
-from config import settings, PROJECT_ROOT
+from config import settings
 from pages.components.login_page import login_page
 from logger import logger
 from core.cache_utils import (
@@ -190,7 +189,8 @@ class SmartLogin:
             time_now = datetime.now().strftime("%Y%m%d%H%M%S")
             bak_path = cache_path.with_suffix(f".json.bak.{time_now}")
             if bak_path.is_file():
-                raise "备份文件已存在"
+                # 注意：raise 必须跟异常实例，raise "字符串" 会触发 TypeError
+                raise FileExistsError(f"备份文件已存在: {bak_path}")
             cache_path.rename(bak_path)
             logger.warning(f"⚠️ 缓存无效，已备份至 {bak_path}")
             return False

@@ -2,8 +2,9 @@
 百度搜索页面对象
 """
 from typing import Any
-from base_page import BasePage
+
 from logger import logger
+from pages.base_page import BasePage
 
 # ===== 选择器定义 =====
 # 百度 2026 新版页面结构：textarea 搜索框 + AI 建议列表

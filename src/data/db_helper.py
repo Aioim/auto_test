@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 import re
-from typing import Optional, Dict, Any, List, Tuple, Union
+from typing import Optional, Dict, Any, List
 from contextlib import contextmanager
 try:
     import pymysql
@@ -22,10 +22,10 @@ try:
 except ImportError:
     sqlite3 = None
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.exc import SQLAlchemyError
 from logger import logger
-from config import settings
 
 
 class DatabaseHelper:
@@ -45,14 +45,51 @@ class DatabaseHelper:
     # SQL 标识符白名单正则（仅允许字母、数字、下划线，必须以字母或下划线开头）
     _IDENTIFIER_RE = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_]*$')
 
+    # condition 中禁止出现的危险 token（防止注入 / 多语句执行）
+    _CONDITION_FORBIDDEN = (
+        (";", "语句分隔符，可能执行多条语句"),
+        ("--", "SQL 行注释，可截断后续条件"),
+        ("/*", "块注释起始"),
+        ("*/", "块注释结束"),
+        ("#", "MySQL 行注释"),
+    )
+
+    # condition 中禁止出现的关键字（防止用 OR / UNION 绕过条件）
+    # 使用 \b 词边界，避免误伤 org_id、order_no 之类的普通列名
+    _CONDITION_KEYWORDS = tuple(
+        re.compile(rf"\b{kw}\b", re.IGNORECASE)
+        for kw in (
+            "OR", "UNION", "SELECT", "INSERT", "UPDATE", "DELETE",
+            "DROP", "TRUNCATE", "ALTER", "CREATE", "EXEC", "EXECUTE",
+            "SLEEP", "BENCHMARK", "LOAD_FILE", "OUTFILE",
+        )
+    )
+
     @staticmethod
-    def _validate_identifier(name: str, context: str = "identifier") -> str:
-        """验证 SQL 标识符（表名、列名）安全，防止注入"""
-        if not name or not DatabaseHelper._IDENTIFIER_RE.match(name):
+    def _validate_identifier(name: str, context: str = "identifier",
+                             allow_qualified: bool = False) -> str:
+        """
+        验证 SQL 标识符（表名、列名）安全，防止注入。
+
+        Args:
+            name: 待校验标识符
+            context: 错误信息中的上下文描述
+            allow_qualified: 是否允许 ``schema.table`` 形式（最多两段）
+        """
+        if not name or not isinstance(name, str):
+            raise ValueError(f"Invalid SQL {context}: 不能为空")
+
+        parts = name.split(".") if allow_qualified else [name]
+        if allow_qualified and len(parts) > 2:
             raise ValueError(
-                f"Invalid SQL {context}: '{name}'. "
-                f"Only alphanumeric characters and underscores are allowed."
+                f"Invalid SQL {context}: '{name}'。最多支持 schema.table 两段形式"
             )
+        for part in parts:
+            if not DatabaseHelper._IDENTIFIER_RE.match(part):
+                raise ValueError(
+                    f"Invalid SQL {context}: '{name}'. "
+                    f"Only alphanumeric characters and underscores are allowed."
+                )
         return name
 
     @classmethod
@@ -60,6 +97,60 @@ class DatabaseHelper:
         """批量验证 SQL 标识符"""
         for name in names:
             cls._validate_identifier(name, context)
+
+    @classmethod
+    def _validate_condition(cls, condition: str,
+                            params: Optional[Dict[str, Any]] = None) -> None:
+        """
+        校验 UPDATE/DELETE 的 WHERE 条件，防止 SQL 注入。
+
+        规则：
+        1. 不允许为空（避免无条件全表更新/删除）
+        2. 不允许出现语句分隔符、注释符（``;`` ``--`` ``/*`` ``*/`` ``#``）
+        3. 不允许出现引号字面量，所有值必须通过 ``:name`` 绑定参数传入
+        4. condition 中出现的 ``:name`` 必须都能在 params 中找到
+
+        Raises:
+            ValueError: 校验失败
+        """
+        if not condition or not condition.strip():
+            raise ValueError(
+                "condition 不能为空：禁止无条件 UPDATE/DELETE 整表"
+            )
+
+        for token, reason in cls._CONDITION_FORBIDDEN:
+            if token in condition:
+                raise ValueError(
+                    f"condition 含非法字符 {token!r}（{reason}），疑似 SQL 注入：{condition!r}"
+                )
+
+        for kw_re in cls._CONDITION_KEYWORDS:
+            m = kw_re.search(condition)
+            if m:
+                raise ValueError(
+                    f"condition 含禁止关键字 {m.group(0)!r}，疑似 SQL 注入：{condition!r}"
+                )
+
+        if "'" in condition or '"' in condition:
+            raise ValueError(
+                "condition 禁止包含引号字面量，请改用 :name 绑定参数："
+                f"{condition!r}"
+            )
+
+        # 提取绑定参数名（(?<!:) 用于排除 PostgreSQL 的 ::type 强制转换）
+        placeholders = set(re.findall(r"(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)", condition))
+        if placeholders:
+            provided = params or {}
+            missing = sorted(p for p in placeholders if p not in provided)
+            if missing:
+                raise ValueError(
+                    f"condition 中的绑定参数 {missing} 未在 params 中提供"
+                )
+        elif params:
+            logger.warning(
+                "condition 未使用任何绑定参数，但传入了 params=%s，参数将被忽略",
+                sorted(params),
+            )
     
     def __init__(self):
         """
@@ -100,44 +191,26 @@ class DatabaseHelper:
                 raise ValueError("Host is required for non-SQLite databases")
             if not database:
                 raise ValueError("Database name is required for non-SQLite databases")
-        
+
         if db_type == 'sqlite':
             # SQLite 连接字符串
             db_path = database or ':memory:'
             return f"{self.DB_TYPES[db_type]}:///{db_path}"
-        else:
-            # MySQL 和 PostgreSQL 连接字符串
-            connection_parts = []
-            
-            # 添加用户和密码
-            if user:
-                connection_parts.append(user)
-                if password:
-                    connection_parts.append(f":{password}")
-                connection_parts.append("@")
-            
-            # 添加主机和端口
-            if host:
-                connection_parts.append(host)
-                if port:
-                    connection_parts.append(f":{port}")
-            
-            # 添加数据库
-            if database:
-                connection_parts.append(f"/{database}")
-            
-            # 添加其他参数
-            if kwargs:
-                # 添加连接超时参数
-                if 'connect_timeout' not in kwargs:
-                    kwargs['connect_timeout'] = 30
-                params = '&'.join([f"{k}={v}" for k, v in kwargs.items()])
-                connection_parts.append(f"?{params}")
-            else:
-                # 默认添加连接超时参数
-                connection_parts.append("?connect_timeout=30")
-            
-            return f"{self.DB_TYPES[db_type]}://{''.join(connection_parts)}"
+
+        # 使用 URL.create 构造连接串：自动对用户名/密码做转义，
+        # 避免密码含 @ / : # 等字符时连接串被破坏
+        query = {"connect_timeout": "30", **{k: str(v) for k, v in kwargs.items()}}
+        url = URL.create(
+            drivername=self.DB_TYPES[db_type],
+            username=user,
+            password=password,
+            host=host,
+            port=int(port) if port is not None else None,
+            database=database,
+            query=query,
+        )
+        # hide_password=False：此处生成的是用于建立连接的真实 DSN，必须保留密码
+        return url.render_as_string(hide_password=False)
     
     def get_engine(self, db_type: str, host: Optional[str] = None, port: Optional[int] = None,
                   database: Optional[str] = None, user: Optional[str] = None,
@@ -271,9 +344,11 @@ class DatabaseHelper:
         Returns:
             int: 影响的行数
         """
-        # 验证标识符
-        self._validate_identifier(table, "table name")
+        # 验证标识符（表名允许 schema.table 形式）
+        self._validate_identifier(table, "table name", allow_qualified=True)
         self._validate_identifiers(list(data.keys()), "column name")
+        if not data:
+            raise ValueError("data 不能为空")
         # 生成插入语句
         columns = ', '.join(data.keys())
         placeholders = ', '.join([f':{k}' for k in data.keys()])
@@ -313,15 +388,19 @@ class DatabaseHelper:
         Returns:
             int: Number of rows affected
         """
-        # 验证标识符
-        self._validate_identifier(table, "table name")
+        # 验证标识符（表名允许 schema.table 形式）
+        self._validate_identifier(table, "table name", allow_qualified=True)
         self._validate_identifiers(list(data.keys()), "column name")
+        if not data:
+            raise ValueError("data 不能为空")
+
+        # 合并参数后严格校验 condition（防止 SQL 注入 / 无条件更新）
+        params = {**data, **(condition_params or {})}
+        self._validate_condition(condition, params)
+
         # 生成更新语句
         set_clause = ', '.join([f"{k} = :{k}" for k in data.keys()])
         sql = f"UPDATE {table} SET {set_clause} WHERE {condition}"
-
-        # 合并参数
-        params = {**data, **(condition_params or {})}
 
         with self.get_session(
             db_type, host, port, database, user, password, **kwargs
@@ -356,8 +435,11 @@ class DatabaseHelper:
         Returns:
             int: Number of rows affected
         """
-        # 验证标识符
-        self._validate_identifier(table, "table name")
+        # 验证标识符（表名允许 schema.table 形式）
+        self._validate_identifier(table, "table name", allow_qualified=True)
+        # 严格校验 condition（防止 SQL 注入 / 无条件删除整表）
+        self._validate_condition(condition, condition_params or {})
+
         # 生成删除语句
         sql = f"DELETE FROM {table} WHERE {condition}"
         
@@ -395,11 +477,22 @@ class DatabaseHelper:
         if not data_list:
             return 0
 
-        # 验证标识符
-        self._validate_identifier(table, "table name")
+        # 验证标识符（表名允许 schema.table 形式）
+        self._validate_identifier(table, "table name", allow_qualified=True)
         self._validate_identifiers(list(data_list[0].keys()), "column name")
         # 获取所有字段名
         columns = list(data_list[0].keys())
+
+        # 校验所有行字段与首行一致，避免 KeyError 或错列写入
+        expected = set(columns)
+        for idx, row in enumerate(data_list[1:], start=1):
+            if not isinstance(row, dict):
+                raise ValueError(f"data_list[{idx}] 不是 dict: {type(row).__name__}")
+            if set(row.keys()) != expected:
+                raise ValueError(
+                    f"data_list[{idx}] 字段与首行不一致: "
+                    f"多出={sorted(set(row) - expected)}, 缺少={sorted(expected - set(row))}"
+                )
         columns_str = ', '.join(columns)
         
         # 生成占位符
@@ -408,7 +501,7 @@ class DatabaseHelper:
         
         for i, data in enumerate(data_list):
             row_placeholders = []
-            for j, col in enumerate(columns):
+            for col in columns:
                 param_name = f"{col}_{i}"
                 row_placeholders.append(f":{param_name}")
                 params[param_name] = data[col]

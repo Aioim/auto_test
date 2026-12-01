@@ -47,7 +47,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from playwright.sync_api import sync_playwright
 from config import settings
 from pages.components.login_page import login_page
-from logger import logger
 from core.cache_utils import (
     load_env_by_name,
     get_all_accounts_from_env,
@@ -71,7 +70,7 @@ def generate_single(username: str, password: str, env: str) -> bool:
     """
     print(f"👉 正在为用户 '{username}' (环境: {env}) 生成登录缓存...")
     with sync_playwright() as p:
-        browser_type = getattr(playwright, settings.browser.type, p.chromium)
+        browser_type = getattr(p, settings.browser.type, p.chromium)
         browser = browser_type.launch(headless=True)
         context = browser.new_context()
         page = context.new_page()
