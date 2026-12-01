@@ -4,22 +4,43 @@ API 测试客户端
 import json
 import re
 import time
-from typing import Optional, Dict, Any, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 import allure
-import backoff
 import requests
 from jsonschema import ValidationError, validate
+
+from config import settings
 from logger import logger
-from requests.exceptions import ConnectionError, RequestException, Timeout
+from requests.exceptions import RequestException
+
+# 统一复用配置中的敏感字段集合，避免各处重复定义且口径不一
+SENSITIVE_KEYS = frozenset(settings.log.SENSITIVE_KEYS)
+
+# 仅这些方法可以安全重试（幂等），POST/PATCH 重试会产生重复数据
+IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+# 用于区分「字段不存在」与「字段值为 None」
+_MISSING = object()
 
 
 class APIClient:
     """API 客户端，支持重试、日志、Allure报告、断言链、上下文管理器"""
 
-    def __init__(self, base_url: str, headers: Dict = None, timeout: int = 30):
+    def __init__(
+        self,
+        base_url: str,
+        headers: Dict = None,
+        timeout: int = 30,
+        max_tries: int = 3,
+        backoff_base: float = 1.0,
+        backoff_max: float = 10.0,
+    ):
         self.base_url = base_url.rstrip("/")
         self.default_timeout = timeout
+        self.max_tries = max(1, max_tries)
+        self.backoff_base = backoff_base
+        self.backoff_max = backoff_max
         self.session = requests.Session()
         self.session.headers.update(headers or {
             "Content-Type": "application/json",
@@ -33,16 +54,6 @@ class APIClient:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
 
-    @backoff.on_exception(
-        backoff.expo,
-        (RequestException, Timeout, ConnectionError),
-        max_tries=3,
-        max_time=60,
-        on_backoff=lambda details: logger.warning(
-            f"请求失败，{details['wait']:.1f}秒后重试 ({details['tries']}/3)"
-        ),
-        on_giveup=lambda details: logger.error(f"请求最终失败，已尝试 {details['tries']} 次")
-    )
     @allure.step("API 请求: {method} {endpoint}")
     def request(
             self,
@@ -56,12 +67,49 @@ class APIClient:
             timeout: Optional[int] = None,
             **kwargs
     ) -> requests.Response:
-        """发送 HTTP 请求"""
-        return self._request_impl(
-            method, endpoint, headers, params, json_data, data, files,
-            timeout if timeout is not None else self.default_timeout,
-            **kwargs
-        )
+        """
+        发送 HTTP 请求。
+
+        重试策略：只有幂等方法（GET/HEAD/OPTIONS/PUT/DELETE）才会自动重试，
+        避免 POST/PATCH 因超时重试导致重复下单、重复创建等问题。
+        """
+        method = method.upper()
+        call_kwargs: Dict[str, Any] = {
+            "headers": headers,
+            "params": params,
+            "json_data": json_data,
+            "data": data,
+            "files": files,
+            "timeout": timeout if timeout is not None else self.default_timeout,
+        }
+        call_kwargs.update(kwargs)
+
+        if method in IDEMPOTENT_METHODS:
+            return self._request_with_retry(method, endpoint, **call_kwargs)
+        return self._request_impl(method, endpoint, **call_kwargs)
+
+    def _request_with_retry(self, method: str, endpoint: str, **kwargs) -> requests.Response:
+        """带指数退避重试的请求（仅限幂等方法）"""
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, self.max_tries + 1):
+            try:
+                return self._request_impl(method, endpoint, **kwargs)
+            except RequestException as exc:
+                last_exc = exc
+                if attempt >= self.max_tries:
+                    logger.error(
+                        "请求最终失败，已尝试 %s 次: %s %s", attempt, method, endpoint
+                    )
+                    raise
+                wait = min(self.backoff_base * (2 ** (attempt - 1)), self.backoff_max)
+                logger.warning(
+                    "请求失败，%.1f 秒后重试 (%s/%s): %s", wait, attempt, self.max_tries, exc
+                )
+                time.sleep(wait)
+        # 理论不可达，保留以防未来改动破坏循环
+        if last_exc:
+            raise last_exc
+        raise RuntimeError(f"request retry loop exited unexpectedly: {method} {endpoint}")
 
     def _request_impl(
             self,
@@ -77,12 +125,14 @@ class APIClient:
     ) -> requests.Response:
         """请求实现"""
         url = f"{self.base_url}{endpoint}"
+        display_url = self._mask_sensitive_strings(url)
 
-        # 过滤敏感信息
+        # 过滤敏感信息（params / body / headers 都要处理，否则 token 会进日志与报告）
         safe_params = self._filter_sensitive_info(params or {})
         safe_json = self._filter_sensitive_info(json_data or {})
+        safe_headers = self._filter_sensitive_info(dict(headers or {}))
 
-        logger.info(f"{method} {url}")
+        logger.info(f"{method} {display_url}")
         if safe_json:
             logger.debug(f"Request body: {safe_json}")
         if safe_params:
@@ -108,9 +158,9 @@ class APIClient:
             safe_response = self._filter_response_content(response)
             logger.debug(f"Response body (filtered): {safe_response}")
 
-            # Allure 附加信息
+            # Allure 附加信息（headers 必须脱敏，Authorization/Cookie 不能进报告）
             allure.attach(
-                f"{method} {url}\nParams: {safe_params}\nHeaders: {headers or {} }",
+                f"{method} {display_url}\nParams: {safe_params}\nHeaders: {safe_headers}",
                 name="Request",
                 attachment_type=allure.attachment_type.TEXT
             )
@@ -153,11 +203,28 @@ class APIClient:
             return self._mask_sensitive_strings(raw_text)
 
     @staticmethod
-    def _mask_sensitive_strings(text: str) -> str:
-        """对纯文本字符串进行敏感关键词掩码"""
-        sensitive_keys = ["password", "token", "secret", "key", "auth", "authorization"]
-        pattern = r'(?i)("?(?:%s)"?\s*[:=]\s*"?)([^"\s&]+)' % "|".join(sensitive_keys)
-        return re.sub(pattern, r'\1***', text)
+    def _is_sensitive_key(key: str) -> bool:
+        """判断字段名是否为敏感字段（精确匹配 + 常见后缀）"""
+        k = str(key).lower()
+        if k in SENSITIVE_KEYS:
+            return True
+        return any(
+            k.endswith(suffix)
+            for suffix in ("_token", "_secret", "_password", "_pwd", "_key", "_apikey")
+        )
+
+    @classmethod
+    def _mask_sensitive_strings(cls, text: str) -> str:
+        """
+        对纯文本（URL、原始响应）做敏感值掩码。
+
+        只匹配「键名 = 值」结构，避免把 key 当作普通单词误伤。
+        """
+        if not text:
+            return text
+        keys = "|".join(sorted((re.escape(k) for k in SENSITIVE_KEYS), key=len, reverse=True))
+        pattern = rf'(?i)("?)({keys})("?\s*[:=]\s*"?)([^"\s&,;}}]+)'
+        return re.sub(pattern, r"\1\2\3***", text)
 
     def get(self, endpoint: str, **kwargs) -> requests.Response:
         return self.request("GET", endpoint, **kwargs)
@@ -202,21 +269,29 @@ class APIClient:
     @allure.step("验证响应字段")
     def assert_field(self, response: requests.Response, field: str, expected: Any):
         data = response.json()
-        actual = self._get_nested_field(data, field)
+        actual = self._get_nested_field(data, field, default=_MISSING)
+        assert actual is not _MISSING, f"Field {field} not found in response"
         assert actual == expected, f"Field {field}: expected {expected}, got {actual}"
         return self
 
     @allure.step("验证响应字段存在")
     def assert_field_exists(self, response: requests.Response, field: str):
+        """
+        验证字段存在。
+
+        注意：字段值为 null 时视为「存在」——不能用 is not None 判断，
+        否则 {"a": null} 会被误报为字段缺失。
+        """
         data = response.json()
-        actual = self._get_nested_field(data, field)
-        assert actual is not None, f"Field {field} not found in response"
+        actual = self._get_nested_field(data, field, default=_MISSING)
+        assert actual is not _MISSING, f"Field {field} not found in response"
         return self
 
     @allure.step("验证响应字段包含")
     def assert_field_contains(self, response: requests.Response, field: str, expected: Any):
         data = response.json()
-        actual = self._get_nested_field(data, field)
+        actual = self._get_nested_field(data, field, default=_MISSING)
+        assert actual is not _MISSING, f"Field {field} not found in response"
         assert expected in str(actual), f"Field {field} does not contain {expected}"
         return self
 
@@ -253,28 +328,28 @@ class APIClient:
 
     def _filter_sensitive_info(self, data: Any) -> Any:
         """递归过滤敏感信息"""
-        sensitive_keys = {"password", "token", "secret", "key", "auth", "authorization"}
-
         if isinstance(data, dict):
             return {
-                k: "***" if k.lower() in sensitive_keys else self._filter_sensitive_info(v)
+                k: "***" if self._is_sensitive_key(k) else self._filter_sensitive_info(v)
                 for k, v in data.items()
             }
-        elif isinstance(data, list):
+        if isinstance(data, list):
             return [self._filter_sensitive_info(item) for item in data]
-        elif isinstance(data, str):
-            return data
-        else:
-            return data
+        return data
 
     @staticmethod
-    def _get_nested_field(data: Dict, field: str) -> Any:
-        """获取嵌套字段值"""
-        keys = field.split(".")
-        result = data
-        for key in keys:
+    def _get_nested_field(data: Dict, field: str, default: Any = None) -> Any:
+        """
+        获取嵌套字段值（支持 a.b.c 形式）。
+
+        Args:
+            default: 字段不存在时返回的值。配合 _MISSING 哨兵可区分
+                     「字段缺失」与「字段值为 None」。
+        """
+        result: Any = data
+        for key in field.split("."):
             if isinstance(result, dict) and key in result:
                 result = result[key]
             else:
-                return None
+                return default
         return result

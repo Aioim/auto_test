@@ -11,6 +11,8 @@
 """
 import os
 import sys
+import time
+import hashlib
 from pathlib import Path
 from typing import Optional, Dict, Any, Final
 from cryptography.fernet import Fernet, InvalidToken
@@ -143,17 +145,22 @@ class SecretsManager:
                 "Policy: Production environments MUST have pre-generated keys"
             )
 
-        if not SecurityConfig.AUTO_GENERATE_IN_PROD:
-            self._generate_dev_key()
-            security_logger.warning(
-                "\n⚠️  AUTO-GENERATED DEVELOPMENT KEY\n"
-                "   Location: %s\n"
-                "   ⚠️  CRITICAL: Add to .gitignore IMMEDIATELY",
-                SecurityConfig.KEY_FILE
-            )
+        # 非生产环境：自动生成开发密钥（生产分支已在上面拦截）
+        self._generate_dev_key()
+        security_logger.warning(
+            "\n⚠️  AUTO-GENERATED DEVELOPMENT KEY\n"
+            "   Location: %s\n"
+            "   ⚠️  CRITICAL: Add to .gitignore IMMEDIATELY",
+            SecurityConfig.KEY_FILE,
+        )
 
     def _handle_invalid_key(self, exc: Exception) -> None:
-        """处理无效密钥"""
+        """
+        处理无效密钥。
+
+        重要：这里 **不会删除** 原密钥文件。旧密钥可能仍在加密着历史数据，
+        直接 unlink 会造成不可逆的数据销毁；改为重命名为 .invalid.<ts> 备份。
+        """
         if SecurityConfig.IS_PRODUCTION and not SecurityConfig.IS_CI:
             self._panic_and_exit(
                 f"INVALID KEY IN PRODUCTION: {SecurityConfig.KEY_FILE}\n"
@@ -161,16 +168,24 @@ class SecretsManager:
                 "Policy: Production keys must be pre-validated"
             )
 
+        # 输出诊断信息，便于定位是换行符还是截断问题
         try:
-            with open(SecurityConfig.KEY_FILE, 'rb') as f:
+            with open(SecurityConfig.KEY_FILE, "rb") as f:
                 raw = f.read()
-            diagnosis = _analyze_key_integrity(raw)
-            logger.warning("Key file diagnosis:\n%s", diagnosis)
+            logger.warning("Key file diagnosis:\n%s", _analyze_key_integrity(raw))
         except Exception:
             pass
 
+        # 开发/CI：备份损坏密钥后再生成新密钥
         if not SecurityConfig.IS_PRODUCTION or SecurityConfig.IS_CI:
-            SecurityConfig.KEY_FILE.unlink(missing_ok=True)
+            try:
+                backup = SecurityConfig.KEY_FILE.with_name(
+                    f"{SecurityConfig.KEY_FILE.name}.invalid.{int(time.time())}"
+                )
+                SecurityConfig.KEY_FILE.rename(backup)
+                logger.warning("已备份损坏的密钥文件到: %s（未删除，便于排查/恢复）", backup)
+            except Exception as e:
+                logger.warning("备份损坏密钥失败，将直接生成新密钥: %s", e)
             self._generate_dev_key()
 
     def _handle_initialization_error(self, exc: Exception) -> None:
@@ -356,9 +371,10 @@ def generate_key_file(filepath: Optional[str] = None) -> str:
     if os.name != 'nt':
         key_path.chmod(0o600)
 
-    fingerprint = key.hex()[:16]
+    # 只输出密钥的 SHA-256 摘要前缀（不可逆），不要打印密钥原文的任何片段
+    fingerprint = hashlib.sha256(key).hexdigest()[:12]
     print(f"\n✓ Encryption key generated: {key_path.resolve()}")
-    print(f"✓ Key fingerprint: {fingerprint}")
+    print(f"✓ Key fingerprint (sha256): {fingerprint}")
     print(f"\n⚠️  CRITICAL NEXT STEPS:")
     print(f"   1. Add to .gitignore: echo '.secret_key' >> .gitignore")
     print(f"   2. Securely distribute to production hosts")

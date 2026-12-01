@@ -16,7 +16,7 @@ from typing import (
 from urllib.parse import urljoin, urlencode, urlparse, parse_qs, urlunparse
 
 from playwright.sync_api import (
-    Page, Locator, Response, Frame, TimeoutError as PlaywrightTimeoutError, expect as playwright_expect
+    Page, Locator, Response, TimeoutError as PlaywrightTimeoutError, expect as playwright_expect
 )
 
 from config import settings
@@ -30,7 +30,43 @@ class FrameNotFoundError(Exception):
     pass
 
 
+class PageActionError(Exception):
+    """页面操作失败（区别于 AssertionError 的框架级异常基类）"""
+
+
+class NetworkActionError(PageActionError):
+    """网络请求/响应相关操作失败"""
+
+
+class FrameContextUnsupportedError(PageActionError):
+    """在 Frame 上下文中调用了仅 Page 支持的能力"""
+
+
 SelectorArg = Union[str, Locator]
+
+# 选择器中出现这些词时，视为敏感输入框，日志中不打印真实值
+_SENSITIVE_SELECTOR_HINTS = (
+    "password", "passwd", "pwd", "secret", "token",
+    "apikey", "api_key", "credit", "cvv", "otp", "captcha",
+)
+
+# 仅 Page 支持、Frame 不支持的能力，用于 _require_page() 的错误提示
+
+
+def _is_sensitive_selector(selector: SelectorArg) -> bool:
+    """判断选择器是否指向敏感输入框"""
+    text = str(selector).lower()
+    return any(hint in text for hint in _SENSITIVE_SELECTOR_HINTS)
+
+
+def _mask_value(value: str, visible: int = 3) -> str:
+    """日志用的值掩码：只保留首尾少量字符"""
+    if value is None:
+        return ""
+    text = str(value)
+    if len(text) <= visible * 2:
+        return "*" * max(len(text), 6)
+    return f"{text[:visible]}{'*' * 6}{text[-visible:]}"
 
 
 # ============================================================================
@@ -91,10 +127,20 @@ class ElementActionsMixin:
              backoff_factor: float = 2.0,
              max_delay: float = 5.0,
              **kwargs) -> Locator:
-        """查找元素并等待到指定状态，支持重试退避"""
+        """
+        查找元素并等待到指定状态，支持重试退避。
+
+        注意：``**kwargs`` 仅为兼容旧调用签名而保留。Playwright 的 wait_for
+        不接受额外参数，因此这里会显式记录被忽略的参数（而非静默吞掉）。
+        """
+        if kwargs:
+            logger.debug(
+                "find() 忽略了不支持的参数 %s（selector=%s）", list(kwargs), selector
+            )
+
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         retries = retries if retries is not None else self.DEFAULT_RETRIES
-        last_exc = None
+        last_exc: Optional[BaseException] = None
 
         for attempt in range(1, max(1, retries) + 1):
             loc = self.resolve(selector)
@@ -195,23 +241,44 @@ class ElementActionsMixin:
              wait_for: str = "visible",
              timeout: Optional[int] = None,
              retries: Optional[int] = None,
+             sensitive: Optional[bool] = None,
              **kwargs) -> None:
-        """填充输入框（先清空再输入）"""
+        """
+        填充输入框（先清空再输入）。
+
+        Args:
+            sensitive: 是否敏感字段。为 None 时按选择器自动判断
+                       （password / token / secret 等关键词），
+                       敏感字段在日志中只输出掩码值。
+        """
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         retries = retries if retries is not None else self.DEFAULT_RETRIES
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, retries=retries, **kwargs)
-        logger.debug(f"Filling element with value: {value[:50]}")
+
+        is_sensitive = _is_sensitive_selector(selector) if sensitive is None else sensitive
+        if is_sensitive:
+            logger.debug("Filling element %s with value: %s", selector, _mask_value(value))
+        else:
+            logger.debug("Filling element %s with value: %s", selector, value[:50])
         locator.fill(value, timeout=timeout)
 
     def type(self, selector: SelectorArg, text: str,
              wait_for: str = "visible",
              timeout: Optional[int] = None,
              delay: int = 0,
+             sensitive: Optional[bool] = None,
              **kwargs) -> None:
-        """逐字符输入"""
+        """
+        逐字符输入（等价于 Playwright 的 press_sequentially）。
+
+        注意：本方法仅为向后兼容保留，新代码建议直接用 press_sequentially()。
+        """
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
-        logger.debug(f"Typing text: {text[:50]}")
+
+        is_sensitive = _is_sensitive_selector(selector) if sensitive is None else sensitive
+        logged = _mask_value(text) if is_sensitive else text[:50]
+        logger.debug("Typing text into %s: %s", selector, logged)
         locator.type(text, delay=delay, timeout=timeout)
 
     def clear(self, selector: SelectorArg,
@@ -452,8 +519,13 @@ class FrameMixin:
                       frame_url: Optional[str] = None) -> Generator[None, None, None]:
         """
         切换到指定 Frame 的上下文管理器。
-        在此上下文中，self.page 会临时替换为 Frame 对象，所有操作将在该 Frame 内执行。
-        退出后自动恢复原 Page。
+
+        在此上下文中，``self.page`` 会临时替换为 Frame 对象，元素操作将在该
+        Frame 内执行；退出后自动恢复原 Page。
+
+        注意：Frame 不支持 request / expect_response / expect_download 等
+        Page 级 API。在上下文中调用这些方法会抛出
+        ``FrameContextUnsupportedError``，而不是难懂的 AttributeError。
         """
         if frame_name:
             frame = self.page.frame(name=frame_name)
@@ -463,12 +535,23 @@ class FrameMixin:
             raise ValueError("Either frame_name or frame_url must be provided")
         if not frame:
             raise FrameNotFoundError(f"Frame not found: {frame_name or frame_url}")
+
         original_page = self.page
         self.page = frame  # 临时替换为 Frame
+        self._frame_depth += 1
         try:
             yield
         finally:
+            self._frame_depth -= 1
             self.page = original_page  # 恢复
+
+    def _require_page(self, capability: str) -> None:
+        """断言当前不在 Frame 上下文中（Frame 不具备 Page 级能力）"""
+        if getattr(self, "_frame_depth", 0) > 0:
+            raise FrameContextUnsupportedError(
+                f"'{capability}' 仅支持 Page，当前处于 frame 上下文。"
+                f"请在 frame_context 之外调用，或改用 locator 级操作。"
+            )
 
 
 class NetworkMixin:
@@ -486,7 +569,8 @@ class NetworkMixin:
         """
         执行触发操作并等待匹配的网络响应。
         """
-        timeout = timeout or self.DEFAULT_TIMEOUT
+        self._require_page("get_api_response")
+        timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         logger.debug(
             "[API Wait] Waiting for response matching %s while performing: %s (args=%s, kwargs=%s)",
             url_matcher, description, args, kwargs
@@ -510,6 +594,7 @@ class NetworkMixin:
     @contextmanager
     def capture_requests(self, urls: List[str]) -> Generator[List[Dict[str, Any]], None, None]:
         """捕获指定 URL 的请求数据"""
+        self._require_page("capture_requests")
         captured = []
 
         def handler(request):
@@ -529,7 +614,8 @@ class NetworkMixin:
         try:
             yield captured
         finally:
-            self.page.off("request", handler)
+            # Playwright 的 Page 只有 remove_listener，没有 off()
+            self.page.remove_listener("request", handler)
 
     def download_file(self, selector: SelectorArg,
                       wait_for: str = "visible",
@@ -539,6 +625,7 @@ class NetworkMixin:
         下载文件并返回临时路径。
         注意：该临时文件在测试结束后可能被 Playwright 自动删除，建议立即读取或使用 download_file_to()。
         """
+        self._require_page("download_file")
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         with self.page.expect_download(timeout=timeout) as download_info:
             self.click(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -552,6 +639,7 @@ class NetworkMixin:
                          timeout: Optional[int] = None,
                          **kwargs) -> str:
         """下载文件并保存到指定路径"""
+        self._require_page("download_file_to")
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         with self.page.expect_download(timeout=timeout) as download_info:
             self.click(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -566,6 +654,7 @@ class NetworkMixin:
                      headers: Optional[Dict[str, str]] = None,
                      timeout: Optional[int] = None) -> Response:
         """发送 HTTP 请求（使用浏览器上下文）"""
+        self._require_page("send_request")
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         if not url.startswith(("http://", "https://")) and self.base_url:
             url = urljoin(self.base_url, url)
@@ -600,7 +689,7 @@ class NetworkMixin:
         response = self.send_request("POST", url, data=data, headers=default_headers, timeout=timeout)
         if response.status < 200 or response.status >= 300:
             logger.error(f"POST request failed with status {response.status}: {response.text()}")
-            raise Exception(f"Request failed with status {response.status}")
+            raise NetworkActionError(f"POST {url} failed with status {response.status}")
         try:
             return response.json()
         except Exception as e:
@@ -618,7 +707,7 @@ class NetworkMixin:
         response = self.send_request("GET", url, headers=headers, timeout=timeout)
         if response.status < 200 or response.status >= 300:
             logger.error(f"GET request failed with status {response.status}: {response.text()}")
-            raise Exception(f"Request failed with status {response.status}")
+            raise NetworkActionError(f"GET {url} failed with status {response.status}")
         try:
             return response.json()
         except Exception as e:
@@ -657,10 +746,17 @@ class DialogMixin:
         dialog.dismiss()
 
     def get_dialog_message(self, timeout: Optional[int] = None) -> str:
+        """
+        获取对话框消息并立即关闭对话框。
+
+        注意：dialog 事件如果不 accept/dismiss，后续页面操作会被浏览器阻塞，
+        因此这里读取消息后必须关闭。若需要自定义处理，请使用 expect_dialog()。
+        """
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         dialog = self.page.wait_for_event("dialog", timeout=timeout)
         message = dialog.message
         logger.info(f"Got dialog message: {message}")
+        dialog.dismiss()  # 必须关闭，否则阻塞后续操作
         return message
 
     def handle_dialog(self, accept: bool = True, timeout: Optional[int] = None) -> str:
@@ -689,7 +785,8 @@ class ScrollMixin:
         locator.scroll_into_view_if_needed(timeout=timeout)
 
     def scroll_by(self, x: int = 0, y: int = 0) -> None:
-        self.page.evaluate(f"window.scrollBy({x}, {y})")
+        # 强制转 int，避免将外部字符串直接拼进 JS 造成注入
+        self.page.evaluate("([dx, dy]) => window.scrollBy(dx, dy)", [int(x), int(y)])
 
     def scroll_to_top(self) -> None:
         self.page.evaluate("window.scrollTo(0, 0)")
@@ -892,15 +989,25 @@ class BasePage(
 
         Args:
             page: Playwright Page 对象
-            base_url: 基础 URL（可选）
+            base_url: 基础 URL（可选，默认取配置中的 base_url）
         """
         self.page = page
-        self.base_url = base_url or getattr(settings, "BASE_URL", None)
-        # 移除了未使用的 self.screenshot_helper
+        # 修复：配置键统一为小写 base_url。
+        # 原实现取大写 "BASE_URL"，而 AppConfig/YAML 中都是小写，导致该值恒为 None，
+        # 相对路径跳转与 send_request 的域名拼接全部失效。
+        self.base_url = base_url or settings.get("base_url") or ""
 
         # 页面元数据
         self._page_name = self.__class__.__name__
         self._load_time: Optional[float] = None
+
+        # frame 上下文深度（0 表示当前操作的是真实 Page）
+        self._frame_depth = 0
+
+        # 超时配置化：与 environments/*.yaml 的 timeouts.element_wait 联动
+        element_wait = settings.get("timeouts.element_wait")
+        if isinstance(element_wait, int) and element_wait > 0:
+            self.DEFAULT_TIMEOUT = element_wait
 
         # 控制台日志（可选监听）
         self._console_logs: List[str] = []

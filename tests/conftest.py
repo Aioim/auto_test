@@ -20,7 +20,12 @@ from data.yaml_cases_loader import InvalidYamlFormatError, load_yaml_file
 from logger import logger
 
 # ==================== 常量 ====================
-TEST_DATA_DIR = Path(getattr(settings, "test_data_dir", PROJECT_ROOT / "test_data/test_cases/")).resolve()
+TEST_DATA_DIR = Path(settings.get("test_data_dir") or (PROJECT_ROOT / "test_data/test_cases")).resolve()
+
+# 可用环境列表：从 environments/*.yaml 自动发现，避免硬编码与目录不同步
+AVAILABLE_ENVS = sorted(
+    p.stem for p in (PROJECT_ROOT / "environments").glob("*.yaml") if p.stem != "base"
+) or ["beta"]
 
 
 # ==================== 命令行选项 ====================
@@ -29,9 +34,22 @@ def pytest_addoption(parser):
         "--env",
         action="store",
         default=os.getenv("ENV", "beta"),
-        choices=["alpha", "beta", "prod"],
-        help="指定测试环境：alpha, beta, prod"
+        choices=AVAILABLE_ENVS,
+        help=f"指定测试环境，可选: {', '.join(AVAILABLE_ENVS)}",
     )
+
+
+def pytest_configure(config):
+    """
+    把 --env 真正写入配置系统。
+
+    历史问题：--env 只用于标记跳过判断，从未回写到 settings，
+    导致 `pytest --env prod` 实际仍加载 ENV 环境变量/YAML 里的配置。
+    """
+    env = config.getoption("--env", default=None)
+    if env:
+        settings.apply_overrides(f"env={env}")
+        settings.reload()
 
 
 def pytest_collection_modifyitems(config, items):
@@ -89,29 +107,41 @@ def _extract_yaml_param_names(metafunc, first_case: Dict[str, Any]) -> List[str]
 
 def _mark_test_skip_due_to_no_cases(metafunc, reason: str = "No valid YAML test cases found") -> None:
     """
-    标记测试为跳过，并为所有 fixture 参数生成占位参数化，
-    避免 pytest 因缺少参数而报错。
+    标记测试为跳过，并仅为「未被任何 fixture 覆盖的参数」生成占位参数化。
+
+    历史问题：原实现对所有 fixturenames 做 parametrize，会把 page / request
+    等内置 fixture 一起覆盖成 None，引发难以定位的收集期错误。
     """
     metafunc.definition.add_marker(pytest.mark.skip(reason=reason))
 
-    # 关键修复：为所有 fixture 参数生成一个占位参数化，确保 pytest 不会因为参数未参数化而失败
-    if metafunc.fixturenames:
-        dummy_values = [None] * len(metafunc.fixturenames)
-        metafunc.parametrize(",".join(metafunc.fixturenames), [dummy_values])
+    fixturenames = list(metafunc.fixturenames)
+    if not fixturenames:
+        return
+
+    # _arg2fixturedefs 记录了已存在的 fixture，只在「无 fixture 定义」的参数上补占位
+    known = set((getattr(metafunc, "_arg2fixturedefs", None) or {}).keys())
+    uncovered = [name for name in fixturenames if name not in known]
+    if uncovered:
+        metafunc.parametrize(
+            ",".join(uncovered),
+            [tuple(None for _ in uncovered)],
+        )
 
 
 def _check_path_traversal(base_dir: Path, file_name: str) -> Path:
     """
     检查文件路径是否在允许的基础目录内，防止路径遍历攻击。
-    返回规范化的绝对路径。
+
+    使用 Path.is_relative_to 做语义比较，而非字符串前缀比较
+    （字符串比较下 /data/cases_evil 会被误判为在 /data/cases 内）。
     """
-    # 先拼接再解析，得到真实路径
-    target_path = (base_dir / file_name).resolve()
-    # 确保解析后的路径仍在基础目录内
-    if not str(target_path).startswith(str(base_dir)):
+    base_resolved = base_dir.resolve()
+    target_path = (base_resolved / file_name).resolve()
+
+    if not target_path.is_relative_to(base_resolved):
         raise ValueError(
             f"非法的文件路径 (路径遍历尝试): '{file_name}'。"
-            f"所有测试数据必须位于 {base_dir} 内。"
+            f"所有测试数据必须位于 {base_resolved} 内。"
         )
     return target_path
 

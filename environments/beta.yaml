@@ -1,26 +1,25 @@
-# 开发环境配置
+# ============================================================
+# 本地开发环境（dev / beta）
+# 仅覆盖与 base.yaml 不同的部分
+# ============================================================
 base_url: "https://dev.example.com"
 api_base_url: "https://api-dev.example.com"
 login_url: "https://dev.example.com/login"
 
 timeouts:
-  page_load: 45000   # 开发环境更长的超时
+  page_load: 45000          # 开发环境网络较慢，放宽超时
 
-logging:
-  level: "debug"     # 详细日志
+log:
+  log_level: "debug"        # 本地开发输出详细日志
 
-# 开发特定配置
+# ---- 以下是环境特有扩展（AppConfig 通过 extra=allow 承载）----
 debug_mode:
-  preserve_context_on_failure: true # 失败时保留上下文
-  show_console_logs: true           # 显示控制台日志
+  preserve_context_on_failure: true   # 失败时保留浏览器上下文
+  show_console_logs: true             # 实时打印页面控制台输出
 
-# 测试数据配置
 test_data:
   encryption_key_path: "test_data/credentials/encryption.key"
   mock_dir: "test_data/mock"
-  visual_baseline_dir: "test_data/visual/baseline"
 
-# 本地服务配置
 services:
   mock_server_port: 8080
-  visual_validation_threshold: 0.92

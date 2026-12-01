@@ -1,84 +1,177 @@
 """
-配置管理模块 - 生产级多语言代码分析平台
-支持：YAML 基础配置、环境变量覆盖（无前缀，双下划线表示嵌套）、命令行覆盖
-"""
+配置管理模块
 
+分层加载顺序（后者覆盖前者）：
+    1. environments/base.yaml          基础配置
+    2. environments/{env}.yaml         环境配置
+    3. 操作系统环境变量 / .env          环境变量覆盖
+    4. apply_overrides()               命令行覆盖（优先级最高）
+
+约定：
+    * 配置键统一使用 **小写 + 下划线**（``base_url`` / ``log_level``）
+    * 嵌套覆盖使用双下划线（``BASE_URL`` 覆盖顶层，``BROWSER__HEADLESS=true`` 覆盖嵌套）
+    * 只接受「已知配置名 + 显式别名」，系统环境变量（PATH/HOSTNAME 等）不再污染配置
+"""
+from __future__ import annotations
+
+import difflib
 import os
 import sys
+import warnings
 from pathlib import Path
-from typing import Any, Dict, Optional, List, ClassVar, Set
-from datetime import datetime
-from functools import lru_cache
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Set
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, SecretStr
+from dotenv import load_dotenv
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
 from config.path import PROJECT_ROOT
 from config.yaml_loader import YamlLoader
+
+# ============================================================================
+# .env 统一加载入口
+#
+# 之前 load_dotenv 散落在 cache_utils / env_encryptor / secure_env_loader 三处，
+# 而主配置链路从未调用，导致 .env 里的 BASE_URL / 凭证全部不生效。
+# 这里在 config 包导入时加载一次；override=False 表示不覆盖真实环境变量。
+# ============================================================================
+_DOTENV_PATH = PROJECT_ROOT / ".env"
+if _DOTENV_PATH.exists():
+    load_dotenv(_DOTENV_PATH, override=False)
+
+# 记录 .env 中显式定义的键值：用于区分「用户主动配置」与「系统环境变量撞名」。
+# 由于 load_dotenv(override=False) 不会覆盖已存在的系统变量（如 Windows 的
+# USERNAME），高风险裸名必须回读 .env 原始值，否则会拿到系统登录用户名。
+try:
+    from dotenv import dotenv_values as _dotenv_values
+
+    _DOTENV_VALUES: Dict[str, str] = {
+        str(k).lower(): str(v)
+        for k, v in (_dotenv_values(_DOTENV_PATH) or {}).items()
+        if v is not None
+    }
+except Exception:  # pragma: no cover - .env 缺失或格式异常时不影响启动
+    _DOTENV_VALUES = {}
+
+_DOTENV_KEYS: frozenset = frozenset(_DOTENV_VALUES)
+
+
+def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """递归合并两个字典（override 优先），不修改入参"""
+    result = dict(base)
+    for key, value in override.items():
+        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+            result[key] = deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
 
 
 # ============================================================================
 # 配置模型定义
 # ============================================================================
 class ProjectConfig(BaseModel):
-    """项目基础配置"""
-    name: str = "code-graph-analyzer"
+    """项目基础信息"""
+
+    name: str = "auto_test"
     root: Path = PROJECT_ROOT
-    version: str = "1.0.0"
+    version: str = "0.1.0"
 
     model_config = ConfigDict(extra="allow")
 
 
-class LanguagesConfig(BaseModel):
-    """启用的分析语言"""
-    enabled: List[str] = Field(default_factory=lambda: ["python"])
+class TimeoutsConfig(BaseModel):
+    """超时配置（单位：毫秒）"""
+
+    page_load: int = 30000
+    element_wait: int = 10000
+    api: int = 15000
+    navigation: int = 30000
 
     model_config = ConfigDict(extra="allow")
 
 
-class PythonConfig(BaseModel):
-    """Python 语言特定配置"""
-    external_lib_paths: List[Path] = Field(default_factory=list)
-    ignore_patterns: List[str] = Field(default_factory=list)
+class ViewportConfig(BaseModel):
+    """浏览器视口尺寸"""
 
-    @field_validator("external_lib_paths", mode="before")
-    @classmethod
-    def validate_paths(cls, v):
-        if isinstance(v, list):
-            return [Path(p) for p in v]
-        return v
+    width: int = 1920
+    height: int = 1080
 
     model_config = ConfigDict(extra="allow")
 
 
-class Neo4jConfig(BaseModel):
-    """Neo4j 连接配置"""
-    uri: str = "bolt://localhost:7687"
-    user: str = "neo4j"
-    password: SecretStr = Field(default=SecretStr("neo4j"), exclude=True)
-    database: str = "neo4j"
+class GeolocationConfig(BaseModel):
+    """地理定位坐标"""
+
+    latitude: float = 0.0
+    longitude: float = 0.0
 
     model_config = ConfigDict(extra="allow")
 
 
-class SQLiteConfig(BaseModel):
-    """SQLite 元数据存储配置"""
-    path: Path = PROJECT_ROOT / "analysis_meta.db"
+class BrowserConfig(BaseModel):
+    """浏览器行为配置"""
+
+    type: Literal["chromium", "firefox", "webkit"] = "chromium"
+    headless: bool = False
+    enable_js: bool = True
+    permissions: List[str] = Field(
+        default_factory=lambda: ["geolocation", "notifications", "clipboard-read"]
+    )
+    locale: str = "zh-CN"
+    geolocation: GeolocationConfig = Field(default_factory=GeolocationConfig)
+    viewport: ViewportConfig = Field(default_factory=ViewportConfig)
+    auth_dir: str = "output/auth_dir"
+    cache_dir: str = ".browser_cache"
+    slow_mo: int = 0
+    args: List[str] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="allow")
 
 
-class StorageConfig(BaseModel):
-    """存储后端总配置"""
-    neo4j: Neo4jConfig = Field(default_factory=Neo4jConfig)
-    sqlite: SQLiteConfig = Field(default_factory=SQLiteConfig)
+class AllureConfig(BaseModel):
+    """Allure 报告配置"""
+
+    auto_clean: bool = True
+    results_dir: str = "output/allure-results"
+    report_dir: str = "output/allure-report"
+    default_severity: str = "normal"
+
+    model_config = ConfigDict(extra="allow")
+
+
+class VisualConfig(BaseModel):
+    """视觉回归配置"""
+
+    baseline_dir: str = "test_data/visual/baseline"
+    diff_dir: str = "test_data/visual/diff"
+    screenshot_dir: str = "output/screenshots"
+    threshold: float = 0.92
+    algorithm: str = "ssim"
+
+    model_config = ConfigDict(extra="allow")
+
+
+class ResourceCleanupConfig(BaseModel):
+    """资源清理配置"""
+
+    timeout: int = 5
+    max_memory_mb: int = 1024
 
     model_config = ConfigDict(extra="allow")
 
 
 class LogConfig(BaseModel):
-    """日志配置 - 与现有 logger 模块兼容"""
+    """日志配置（与 logger 模块兼容）"""
+
     log_dir: Path = PROJECT_ROOT / "logs"
     log_level: str = "INFO"
-    log_file: str = "code_graph.log"
+    log_file: str = "auto_test.log"
     backup_count: int = 7
     max_bytes: int = 10 * 1024 * 1024
     perf_max_bytes: int = 5 * 1024 * 1024
@@ -86,14 +179,30 @@ class LogConfig(BaseModel):
     enable_emergency_response: bool = False
     quiet: bool = False
     replace_main_with_filename: bool = True
-    structured: bool = True  # 是否输出结构化日志（JSON）
+    structured: bool = False  # 是否输出结构化日志（JSON）
 
+    # 敏感字段名集合（供 masking 复用，避免与 api_client 重复定义）
     SENSITIVE_KEYS: ClassVar[Set[str]] = {
         "password", "pwd", "pass", "secret", "token", "api_key", "apikey",
         "authorization", "cookie", "x-api-key", "access_token", "refresh_token",
         "new_password", "old_password", "confirm_password", "credit_card",
-        "ssn", "social_security", "passport", "cvv", "pin", "private_key"
+        "ssn", "social_security", "passport", "cvv", "pin", "private_key",
     }
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_level_alias(cls, data: Any) -> Any:
+        """
+        兼容 YAML 里常见的 ``log.level`` 写法。
+
+        模型字段叫 ``log_level``，但配置文件和文档一直写 ``level``，
+        导致 ``log: {level: debug}`` 被静默忽略 —— 这里做一次别名归一化。
+        """
+        if isinstance(data, dict):
+            data = dict(data)
+            if "level" in data and "log_level" not in data:
+                data["log_level"] = data.pop("level")
+        return data
 
     @field_validator("log_level")
     @classmethod
@@ -112,82 +221,215 @@ class LogConfig(BaseModel):
             if not self.quiet:
                 print(f"⚠️ 无法创建日志目录: {e}", file=sys.stderr)
 
-    model_config = ConfigDict(protected_namespaces=())
+    model_config = ConfigDict(protected_namespaces=(), extra="allow")
 
 
 class AppConfig(BaseModel):
-    """应用主配置 - 支持环境变量覆盖（无前缀要求，使用双下划线表示嵌套）"""
-    # 核心配置
+    """应用主配置"""
+
+    # ----- 运行时 -----
     env: str = "beta"
-    project: ProjectConfig = Field(default_factory=ProjectConfig)
-    languages: LanguagesConfig = Field(default_factory=LanguagesConfig)
-    python: PythonConfig = Field(default_factory=PythonConfig)
-    storage: StorageConfig = Field(default_factory=StorageConfig)
-    log: LogConfig = Field(default_factory=LogConfig)
-
-    # 运行时信息
-    time_now: datetime = Field(default_factory=datetime.now)
-
-    # 可选全局设置
     debug: bool = False
+
+    # ----- 服务端点 -----
+    base_url: str = ""
+    api_base_url: str = ""
+    login_url: str = ""
+
+    # ----- 子配置 -----
+    project: ProjectConfig = Field(default_factory=ProjectConfig)
+    timeouts: TimeoutsConfig = Field(default_factory=TimeoutsConfig)
+    browser: BrowserConfig = Field(default_factory=BrowserConfig)
+    allure: AllureConfig = Field(default_factory=AllureConfig)
+    log: LogConfig = Field(default_factory=LogConfig)
+    visual: VisualConfig = Field(default_factory=VisualConfig)
+    resource_cleanup: ResourceCleanupConfig = Field(default_factory=ResourceCleanupConfig)
+
+    # ----- 行为开关 -----
+    selector_strategy: str = "lenient"
+    video_recording: str = "failed"
+    enable_network_tracing: bool = False
+
+    # ----- 凭据（exclude=True：不参与 model_dump / to_yaml，避免泄露）-----
+    username: Optional[str] = Field(default=None, exclude=True)
+    password: Optional[str] = Field(default=None, exclude=True)
+    api_secret_key: Optional[str] = Field(default=None, exclude=True)
+    oauth_client_id: Optional[str] = None
+    oauth_client_secret: Optional[str] = Field(default=None, exclude=True)
+
+    # ----- 登录与缓存（cache_utils / smart_login 消费）-----
+    login_enabled: bool = True
+    login_success_selector: Optional[str] = None
+    login_timeout: int = 10000
+    auth_cookie_names: List[str] = Field(
+        default_factory=lambda: ["sessionid", "token", "auth_token", "jwt"]
+    )
+    browser_state_cache_enabled: bool = True
+
+    # 环境变量前缀：AUTOTEST_BROWSER__HEADLESS=true
+    ENV_PREFIX: ClassVar[str] = "autotest_"
+
+    # 高风险裸变量名：与操作系统内置变量同名（Windows 的 USERNAME、
+    # Linux 的 ENV/PATH 等）。除非 .env 里显式定义，否则一律不采纳，
+    # 否则会把「当前登录用户」误当成测试账号。
+    UNSAFE_BARE_NAMES: ClassVar[frozenset] = frozenset({
+        "username", "user", "password", "passwd", "pwd",
+        "api_secret_key", "oauth_client_id", "oauth_client_secret",
+        "env", "debug", "path", "home", "lang", "tmp", "temp",
+        "shell", "term", "hostname", "cookie",
+    })
+
+    # 显式别名：环境变量名 -> 配置路径（点号表示嵌套）
+    # 仅白名单内的变量才会进入配置，避免 PATH/HOSTNAME 等系统变量污染
+    ENV_ALIASES: ClassVar[Dict[str, str]] = {
+        "admin_username": "username",
+        "admin_password": "password",
+        "api_secret_key": "api_secret_key",
+        "oauth_client_id": "oauth_client_id",
+        "oauth_client_secret": "oauth_client_secret",
+        "visual_threshold": "visual.threshold",
+        "visual_baseline_dir": "visual.baseline_dir",
+        "visual_diff_dir": "visual.diff_dir",
+        "screenshot_dir": "visual.screenshot_dir",
+    }
+
+    # ----- 向后兼容属性：visual_validator 等模块按顶层名访问 -----
+    @property
+    def screenshot_dir(self) -> str:
+        return self.visual.screenshot_dir
+
+    @property
+    def visual_baseline_dir(self) -> str:
+        return self.visual.baseline_dir
+
+    @property
+    def visual_diff_dir(self) -> str:
+        return self.visual.diff_dir
+
+    @property
+    def visual_threshold(self) -> float:
+        return self.visual.threshold
 
     @field_validator("env")
     @classmethod
     def validate_env(cls, v: str) -> str:
-        return v.lower()
+        return v.lower().strip()
+
+    # ----- 环境变量解析 -----
+    @staticmethod
+    def _assign(target: Dict[str, Any], path: List[str], value: Any) -> None:
+        """按路径把值写入嵌套字典"""
+        cursor = target
+        for part in path[:-1]:
+            nxt = cursor.setdefault(part, {})
+            if not isinstance(nxt, dict):  # 防御：路径冲突时放弃
+                return
+            cursor = nxt
+        cursor[path[-1]] = value
 
     @classmethod
     def from_env(cls) -> Dict[str, Any]:
         """
-        从环境变量构建配置字典（无前缀要求，读取所有环境变量）。
-        支持嵌套：使用双下划线 __ 表示嵌套层级，例如 PROJECT__NAME=foo 映射到 project.name。
+        从环境变量构建配置覆盖字典。
+
+        只接受三类变量（其余一律忽略，不再把整个 os.environ 塞进配置）：
+            1. 带前缀：AUTOTEST_BASE_URL / AUTOTEST_BROWSER__HEADLESS
+            2. 显式别名：ADMIN_USERNAME / ADMIN_PASSWORD …
+            3. 与顶层字段同名：ENV / BASE_URL / DEBUG / USERNAME
         """
-        env_data = {}
-        for key, value in os.environ.items():
-            clean_key = key.lower()
-            if "__" in clean_key:
-                parts = clean_key.split("__")
-                current = env_data
-                for part in parts[:-1]:
-                    current = current.setdefault(part, {})
-                current[parts[-1]] = cls._parse_env_value(value)
-            else:
-                env_data[clean_key] = cls._parse_env_value(value)
-        return env_data
+        known = set(cls.model_fields.keys())
+        env_data: Dict[str, Any] = {}
+        # ADMIN_* 别名代表管理员专用凭据，优先级高于普通同名变量
+        admin_data: Dict[str, Any] = {}
+
+        for key, raw in os.environ.items():
+            low = key.lower()
+            value = cls._parse_env_value(raw)
+
+            # 1) 带前缀：AUTOTEST_*
+            if low.startswith(cls.ENV_PREFIX):
+                raw_path = low[len(cls.ENV_PREFIX):]
+                if raw_path:
+                    cls._assign(env_data, raw_path.split("__"), value)
+                continue
+
+            # 2) 显式别名
+            if low in cls.ENV_ALIASES:
+                target = cls.ENV_ALIASES[low].split(".")
+                bucket = admin_data if low.startswith("admin_") else env_data
+                cls._assign(bucket, target, value)
+                continue
+
+            # 3) 顶层字段同名（高风险裸名只从 .env 原始值读取）
+            if low in known:
+                if low in cls.UNSAFE_BARE_NAMES:
+                    if low in _DOTENV_VALUES:
+                        env_data[low] = cls._parse_env_value(_DOTENV_VALUES[low])
+                    continue
+                env_data[low] = value
+                continue
+
+            # 3b) 顶层字段同名 + 嵌套（BROWSER__HEADLESS）
+            if "__" in low:
+                head, _, rest = low.partition("__")
+                if head in known and rest:
+                    cls._assign(env_data, [head, *rest.split("__")], value)
+                    continue
+
+            # 其余系统环境变量忽略
+        return deep_merge(env_data, admin_data)
 
     @staticmethod
     def _parse_env_value(value: str) -> Any:
-        """将环境变量字符串转换为合适类型"""
-        low = value.lower()
+        """将环境变量字符串转换为合适的 Python 类型"""
+        if not isinstance(value, str):
+            return value
+        low = value.strip().lower()
         if low in ("true", "false"):
             return low == "true"
+        if low in ("null", "none"):
+            return None
+
+        text = value.strip()
         try:
-            if "." in value:
-                return float(value)
-            return int(value)
+            return int(text)
         except ValueError:
             pass
-        return value
+        try:
+            # 仅当整体是合法浮点数时才转换，避免 "v2024.01" 之类被误判
+            return float(text)
+        except ValueError:
+            return value
 
     @classmethod
     def from_env_full(cls) -> "AppConfig":
-        """从环境变量构建完整的 AppConfig 实例（包含默认值），主要用于测试"""
-        env_dict = cls.from_env()
+        """从环境变量构建完整 AppConfig（含默认值），主要用于测试"""
         default_instance = cls()
-        merged = cls._deep_merge(default_instance.model_dump(), env_dict)
+        merged = deep_merge(default_instance.model_dump(), cls.from_env())
         return cls(**merged)
 
-    @staticmethod
-    def _deep_merge(base: Dict, override: Dict) -> Dict:
-        result = base.copy()
-        for key, value in override.items():
-            if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-                result[key] = AppConfig._deep_merge(result[key], value)
-            else:
-                result[key] = value
-        return result
+    @classmethod
+    def find_suspicious_keys(cls, data: Dict[str, Any]) -> Dict[str, str]:
+        """
+        找出疑似拼错的顶层键（如把 ``log`` 写成 ``logging``）。
 
-    model_config = ConfigDict(protected_namespaces=(), extra="allow")
+        Returns:
+            {错误键: 最接近的正确键}
+        """
+        known = set(cls.model_fields.keys())
+        suspicious: Dict[str, str] = {}
+        for key in data:
+            if key in known or key.startswith("_"):
+                continue
+            matches = difflib.get_close_matches(key, known, n=1, cutoff=0.75)
+            if matches:
+                suspicious[key] = matches[0]
+        return suspicious
+
+    model_config = ConfigDict(
+        protected_namespaces=(),
+        extra="allow",  # 允许环境特有扩展（security / monitoring / restrictions…）
+    )
 
 
 # ============================================================================
@@ -198,68 +440,91 @@ class ConfigManager:
 
     _instance: ClassVar[Optional["ConfigManager"]] = None
 
-    def __new__(cls):
+    def __new__(cls) -> "ConfigManager":
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._config: Optional[AppConfig] = None
-            cls._instance._yaml_loader = YamlLoader()
-            cls._instance._overrides: Dict[str, Any] = {}
-            cls._instance._initialized = False
+            instance = super().__new__(cls)
+            instance._config = None
+            instance._yaml_loader = YamlLoader()
+            instance._overrides = {}
+            instance._initialized = False
+            cls._instance = instance
         return cls._instance
 
     def _load_full_config(self) -> AppConfig:
         """加载并合并所有配置源"""
-        # 1. 加载 YAML 基础配置（按环境）
-        env_name = self._overrides.get("env") or os.getenv("ENV", "beta")
+        # 1. 决定环境名：命令行 > 环境变量 > 默认
+        env_name = str(self._overrides.get("env") or os.getenv("ENV") or "beta").lower()
+
+        # 1b. 校验环境配置文件存在，避免系统 ENV 变量（如 sh 的 ENV=/etc/profile）
+        #     被误当作环境名，导致静默加载不到任何环境配置
+        env_file = self._yaml_loader.config_dir / f"{env_name}.yaml"
+        if not env_file.exists():
+            fallback = "beta" if (self._yaml_loader.config_dir / "beta.yaml").exists() else "base"
+            warnings.warn(
+                f"[配置] 环境 '{env_name}' 无对应配置文件 {env_file.name}，已回退到 '{fallback}'",
+                UserWarning,
+                stacklevel=2,
+            )
+            env_name = fallback
+
+        # 2. 加载 YAML（base + {env}）
         yaml_config = self._yaml_loader.load_environment(env=env_name)
 
-        # 2. 从环境变量获取覆盖字典
+        # 3. 兼容历史写法：beta.yaml 用的是 logging.level
+        if "logging" in yaml_config and "log" not in yaml_config:
+            yaml_config = dict(yaml_config)
+            yaml_config["log"] = yaml_config.pop("logging")
+
+        # 4. 环境变量覆盖
         env_overrides = AppConfig.from_env()
 
-        # 3. 深度合并：YAML 被环境变量覆盖
-        merged_dict = self._deep_merge(yaml_config, env_overrides)
+        # 5. 深度合并（YAML <- env <- 命令行）
+        merged = deep_merge(yaml_config, env_overrides)
+        final = deep_merge(merged, self._overrides)
 
-        # 4. 应用命令行覆盖（优先级最高）
-        final_dict = self._deep_merge(merged_dict, self._overrides)
+        # 6. env 以实际选中的环境名为准（YAML 里通常不写 env）
+        final["env"] = env_name
 
-        # 5. 验证并返回最终配置
-        return AppConfig(**final_dict)
+        # 7. 提示疑似拼错的键，避免配置静默失效
+        suspicious = AppConfig.find_suspicious_keys(final)
+        if suspicious:
+            hints = ", ".join(f"'{k}' 是否应为 '{v}'？" for k, v in suspicious.items())
+            warnings.warn(f"[配置] 检测到疑似拼错的配置项: {hints}", UserWarning, stacklevel=2)
 
-    @staticmethod
-    def _deep_merge(base: Dict, override: Dict) -> Dict:
-        result = base.copy()
-        for key, value in override.items():
-            if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-                result[key] = ConfigManager._deep_merge(result[key], value)
-            else:
-                result[key] = value
-        return result
+        return AppConfig(**final)
 
     def initialize(self) -> None:
         """显式初始化（通常由属性访问自动触发）"""
         if not self._initialized:
             try:
                 self._config = self._load_full_config()
-                # 初始化日志目录
                 self._config.log.initialize()
                 self._initialized = True
             except Exception as e:
                 raise RuntimeError(f"配置加载失败: {e}") from e
 
     def __getattr__(self, name: str) -> Any:
+        # 关键防御：下划线开头的内部属性若尚未初始化，直接抛 AttributeError，
+        # 否则访问 self._config 会再次触发 __getattr__，造成无限递归。
+        if name.startswith("_"):
+            raise AttributeError(name)
+
         if self._config is None:
             self.initialize()
+
         try:
             return getattr(self._config, name)
         except AttributeError:
-            available = [attr for attr in dir(self._config) if not attr.startswith("_")]
-            raise AttributeError(f"配置中不存在属性 '{name}'. 可用属性: {', '.join(available[:20])}")
+            available = [a for a in dir(self._config) if not a.startswith("_")]
+            raise AttributeError(
+                f"配置中不存在属性 '{name}'. 可用属性: {', '.join(available[:20])}"
+            ) from None
 
     def get(self, path: str, default: Any = None) -> Any:
-        """通过点号路径获取嵌套配置，如 settings.get('storage.neo4j.uri')"""
+        """通过点号路径获取嵌套配置，如 settings.get('browser.viewport.width')"""
         if self._config is None:
             self.initialize()
-        current = self._config.model_dump()
+        current: Any = self._config.model_dump()
         for key in path.split("."):
             if isinstance(current, dict) and key in current:
                 current = current[key]
@@ -272,16 +537,12 @@ class ConfigManager:
         if not overrides_str:
             return
         self._overrides = {}
-        pairs = overrides_str.split(",")
-        for pair in pairs:
+        for pair in overrides_str.split(","):
             if "=" not in pair:
                 continue
             key, value = pair.split("=", 1)
             keys = [k.strip() for k in key.strip().split(".")]
-            current = self._overrides
-            for k in keys[:-1]:
-                current = current.setdefault(k, {})
-            current[keys[-1]] = self._parse_override_value(value.strip())
+            AppConfig._assign(self._overrides, keys, self._parse_override_value(value.strip()))
 
     @staticmethod
     def _parse_override_value(value: str) -> Any:
@@ -290,28 +551,35 @@ class ConfigManager:
         if low in ("true", "false"):
             return low == "true"
         try:
-            if "." in value:
-                return float(value)
             return int(value)
+        except ValueError:
+            pass
+        try:
+            return float(value)
         except ValueError:
             pass
         if value.startswith("[") and value.endswith("]"):
             items = value[1:-1].split(",")
-            return [ConfigManager._parse_override_value(it.strip()) for it in items if it.strip()]
+            return [
+                ConfigManager._parse_override_value(it.strip())
+                for it in items
+                if it.strip()
+            ]
         if value.startswith("{") and value.endswith("}"):
-            result = {}
+            result: Dict[str, Any] = {}
             content = value[1:-1].strip()
             if content:
                 for item in content.split(","):
                     if ":" in item:
                         k, v = item.split(":", 1)
-                        result[k.strip().strip('"\'')] = ConfigManager._parse_override_value(v.strip())
+                        result[k.strip().strip("\"'")] = ConfigManager._parse_override_value(v.strip())
             return result
         return value
 
     def load_from_file(self, config_path: Path) -> None:
         """直接加载指定的配置文件（忽略环境区分）"""
         import yaml
+
         if not config_path.exists():
             raise FileNotFoundError(f"配置文件不存在: {config_path}")
         with open(config_path, "r", encoding="utf-8") as f:
@@ -326,12 +594,12 @@ class ConfigManager:
             self.initialize()
 
     def to_yaml(self) -> str:
-        """导出当前配置为 YAML（隐藏敏感字段）"""
+        """导出当前配置为 YAML（敏感字段已在模型中 exclude）"""
+        import yaml
+
         if self._config is None:
             self.initialize()
-        # 排除密码字段
-        data = self._config.model_dump(exclude={"storage": {"neo4j": {"password"}}})
-        import yaml
+        data = self._config.model_dump()
         return yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def reload(self) -> None:
@@ -347,25 +615,33 @@ class ConfigManager:
 # ============================================================================
 settings = ConfigManager()
 
-# 为了兼容直接导入配置模型的需求，也可以导出模型类
 __all__ = [
     "settings",
+    "ConfigManager",
     "AppConfig",
     "ProjectConfig",
-    "LanguagesConfig",
-    "PythonConfig",
-    "Neo4jConfig",
-    "SQLiteConfig",
-    "StorageConfig",
+    "TimeoutsConfig",
+    "ViewportConfig",
+    "GeolocationConfig",
+    "BrowserConfig",
+    "AllureConfig",
+    "VisualConfig",
+    "ResourceCleanupConfig",
     "LogConfig",
+    "deep_merge",
 ]
 
+
 if __name__ == "__main__":
-    # 简单测试
-    print("=== 配置测试 ===")
-    print(f"项目名称: {settings.project.name}")
-    print(f"项目根目录: {settings.project.root}")
-    print(f"环境: {settings.env}")
-    print(f"日志级别: {settings.log.log_level}")
-    print(f"Neo4j URI: {settings.storage.neo4j.uri}")
-    print(f"密码（隐藏）: {settings.storage.neo4j.password}")
+    print("=== 配置自检 ===")
+    print(f"环境        : {settings.env}")
+    print(f"项目        : {settings.project.name} v{settings.project.version}")
+    print(f"基础 URL    : {settings.base_url}")
+    print(f"API URL     : {settings.api_base_url}")
+    print(f"浏览器      : {settings.browser.type} headless={settings.browser.headless}")
+    print(f"视口        : {settings.browser.viewport.width}x{settings.browser.viewport.height}")
+    print(f"超时(ms)    : page_load={settings.timeouts.page_load} element_wait={settings.timeouts.element_wait}")
+    print(f"日志级别    : {settings.log.log_level}")
+    print(f"日志目录    : {settings.log.log_dir}")
+    print(f"截图目录    : {settings.visual.screenshot_dir}")
+    print(f"脱敏字段数  : {len(settings.log.SENSITIVE_KEYS)}")

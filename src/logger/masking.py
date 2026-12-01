@@ -3,12 +3,15 @@
 提供高性能的敏感信息掩码功能，支持缓存和流式处理
 """
 import re
-import hashlib
 from functools import lru_cache
+from typing import Optional
 
 from config import settings
 
-LogConfig = settings.log
+# 延迟到使用时读取，避免模块导入期就固定配置（配置 reload 后仍然生效）
+def _log_config():
+    return settings.log
+
 
 class MaskingEngine:
     """高性能脱敏引擎"""
@@ -37,32 +40,31 @@ class MaskingEngine:
         ],
         'pii': [
             # 电子邮箱
-            (re.compile(r'(?i)([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})'), r'***@\2'),
+            (re.compile(r'(?i)\b([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b'), r'***@\2'),
+            # 身份证号码（18位）—— 放在手机号之前，避免长号码被截断误判
+            (re.compile(
+                r'(?<!\d)([1-9]\d{5})(18|19|20)\d{2}(0[1-9]|1[0-2])'
+                r'(0[1-9]|[12]\d|3[01])(\d{3})([0-9Xx])(?!\d)'
+            ), r'\1**********\6'),
             # 手机号码（中国大陆）
-            (re.compile(r'(?i)(1[3-9]\d)(\d{4})(\d{4})'), r'\1****\3'),
-            # 身份证号码（18位）
-            (re.compile(r'(?i)([1-9]\d{5})(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(\d{3})([0-9Xx])'),
-             r'\1**********\6'),
-            # 银行卡号（16-19位）
-            (re.compile(r'(?i)(\d{4})(\d{8,11})(\d{4})'), r'\1******\3'),
+            # (?<!\d)/(?!\d) 保证前后不紧邻数字，避免咬住订单号/时间戳中的 11 位子串
+            (re.compile(r'(?<!\d)(1[3-9]\d)(\d{4})(\d{4})(?!\d)'), r'\1****\3'),
+            # 注意：这里刻意不做「16~19 位裸数字 = 银行卡」的推断。
+            # 订单号、流水号、雪花 ID 同样是 16~19 位数字，一律脱敏会让日志失去
+            # 可诊断性。银行卡改为只按字段名识别，见 _PATTERNS['credit_card']。
         ],
         'credit_card': [
-            # JSON 格式
-            (re.compile(r'(?i)("credit_card"\s*:\s*")[^"]+(")'), r'\1******\2'),
+            # JSON 字段名
+            (re.compile(r'(?i)("(?:credit_card|card_no|card_number|pan)"\s*:\s*")[^"]+(")'),
+             r'\1******\2'),
             # 查询参数
-            (re.compile(r'(?i)(credit_card=)[^&\s]+'), r'\1******'),
-            # 直接卡号模式
-            (re.compile(r'(?i)(\d{4})[ -]?(\d{4})[ -]?(\d{4})[ -]?(\d{4})'), r'\1**** ****\4'),
+            (re.compile(r'(?i)((?:credit_card|card_no|card_number|pan)=)[^&\s]+'), r'\1******'),
         ],
     }
 
     @staticmethod
-    @lru_cache(maxsize=256)
-    def _cached_mask(text: str) -> str:
-        """
-        缓存的脱敏方法（仅以原始文本为键）
-        注意：lru_cache 要求参数可哈希，字符串天然满足
-        """
+    def _apply(text: str) -> str:
+        """按顺序应用全部脱敏规则（唯一实现，供直接/缓存两条路径复用）"""
         result = text
         for category in MaskingEngine._PATTERNS.values():
             for pattern, repl in category:
@@ -70,10 +72,33 @@ class MaskingEngine:
                     result = pattern.sub(repl, result)
         return result
 
+    @staticmethod
+    @lru_cache(maxsize=256)
+    def _cached_mask(text: str) -> str:
+        """缓存的脱敏方法（适用于长文本，如完整响应体）"""
+        return MaskingEngine._apply(text)
+
     @classmethod
     def clear_cache(cls) -> None:
         """清空内部缓存"""
         cls._cached_mask.cache_clear()
+
+    @staticmethod
+    def is_sensitive_key(key: str, sensitive_keys: Optional[set] = None) -> bool:
+        """
+        判断字段名是否为敏感字段。
+
+        规则：精确命中敏感集合，或以常见敏感后缀结尾。
+        避免用子串匹配（否则 monkey 会因为包含 key 被误判）。
+        """
+        k = str(key).lower()
+        keys = sensitive_keys if sensitive_keys is not None else _log_config().SENSITIVE_KEYS
+        if k in keys:
+            return True
+        return any(
+            k.endswith(suffix)
+            for suffix in ("_token", "_secret", "_password", "_pwd", "_key", "_apikey")
+        )
 
     @staticmethod
     def mask(text: str) -> str:
@@ -89,20 +114,9 @@ class MaskingEngine:
         if not isinstance(text, str) or not text:
             return text
 
-        length = len(text)
-        if length < MaskingEngine._SHORT_THRESHOLD:
-            return MaskingEngine._direct_mask(text)
+        if len(text) < MaskingEngine._SHORT_THRESHOLD:
+            return MaskingEngine._apply(text)
         return MaskingEngine._cached_mask(text)
-
-    @staticmethod
-    def _direct_mask(text: str) -> str:
-        """直接应用所有脱敏规则（适用于短文本）"""
-        result = text
-        for category in MaskingEngine._PATTERNS.values():
-            for pattern, repl in category:
-                if pattern.search(result):
-                    result = pattern.sub(repl, result)
-        return result
 
 def mask_sensitive_data(message):
     """
@@ -130,11 +144,11 @@ def mask_dict_values(data: dict, sensitive_keys: set = None) -> dict:
         新字典，敏感字段值替换为 '******'
     """
     if sensitive_keys is None:
-        sensitive_keys = set(LogConfig.SENSITIVE_KEYS)
+        sensitive_keys = set(_log_config().SENSITIVE_KEYS)
 
     result = {}
     for key, value in data.items():
-        if any(s in str(key).lower() for s in sensitive_keys):
+        if MaskingEngine.is_sensitive_key(key, sensitive_keys):
             result[key] = "******"
         elif isinstance(value, dict):
             result[key] = mask_dict_values(value, sensitive_keys)
