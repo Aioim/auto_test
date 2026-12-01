@@ -14,10 +14,9 @@
     $ python -m security.env_encrypt --decrypt ENC[gAAAA...]
 """
 import argparse
-import sys
 import os
+import sys
 from pathlib import Path
-from typing import Optional
 
 from .secrets_manager import SecretsManager
 from .secure_env_loader import SecureEnvLoader
@@ -93,27 +92,27 @@ def fetch_and_decrypt_env_var(env_var: str) -> str:
         'mysecretpassword'
     """
     from dotenv import load_dotenv
-    
+
     # 加载 .env 文件
     load_dotenv()
-    
+
     # 获取环境变量值
     encrypted_value = os.getenv(env_var)
     if encrypted_value is None:
         raise ValueError(f"Environment variable '{env_var}' not found")
-    
+
     # 检查是否为空值
     if not encrypted_value.strip():
         raise ValueError(f"Environment variable '{env_var}' is empty")
-    
+
     try:
         # 解密值
         return decrypt_value(encrypted_value)
     except ValueError as e:
         # 重新抛出带有更详细信息的异常
-        raise ValueError(f"Failed to decrypt '{env_var}': {str(e)}")
+        raise ValueError(f"Failed to decrypt '{env_var}': {str(e)}") from e
     except Exception as e:
-        raise RuntimeError(f"Error decrypting '{env_var}': {str(e)}")
+        raise RuntimeError(f"Error decrypting '{env_var}': {str(e)}") from e
 
 
 def decrypt_env_key(env_var: str) -> str:
@@ -126,7 +125,7 @@ def decrypt_env_key(env_var: str) -> str:
     )
     return fetch_and_decrypt_env_var(env_var)
 
-def process_env_file(input_path: str, output_path: Optional[str] = None):
+def process_env_file(input_path: str, output_path: str | None = None):
     """
     加密 .env 文件中的敏感字段
 
@@ -150,7 +149,7 @@ def process_env_file(input_path: str, output_path: Optional[str] = None):
     sensitive_keys = SecureEnvLoader.SECRET_KEY_PATTERNS
     encrypted_count = 0
 
-    with open(input_file, 'r', encoding='utf-8') as f_in:
+    with open(input_file, encoding='utf-8') as f_in:
         lines = f_in.readlines()
 
     with open(output_file, 'w', encoding='utf-8') as f_out:
@@ -199,14 +198,14 @@ def process_env_file(input_path: str, output_path: Optional[str] = None):
     print(f"\n✅ Encrypted {encrypted_count} fields")
     print(f"   Input:  {input_file.resolve()}")
     print(f"   Output: {output_file.resolve()}")
-    print(f"\n⚠️  CRITICAL NEXT STEPS:")
+    print("\n⚠️  CRITICAL NEXT STEPS:")
     print(f"   1. Verify output: diff {input_file.name} {output_file.name}")
     print(f"   2. NEVER commit {input_file.name} to Git")
     print(f"   3. Add to .gitignore: echo '{input_file.name}' >> .gitignore")
     print(f"   4. Deploy {output_file.name} as .env to production")
 
 
-def encrypt_env_file(input_path: str, output_path: Optional[str] = None):
+def encrypt_env_file(input_path: str, output_path: str | None = None):
     """已弃用：使用 process_env_file 替代"""
     import warnings
     warnings.warn(

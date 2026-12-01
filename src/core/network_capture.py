@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 网络请求捕获工具
 支持：URL过滤、请求/响应体截断、JSON自动解析、同一接口多次调用检测、
@@ -9,12 +8,15 @@ from __future__ import annotations
 
 import fnmatch
 import json
-import logging
-import re
 import time
 from collections import defaultdict
-from typing import Any, Callable, Dict, List, Optional, Set, Union, Pattern
-from playwright.sync_api import Page, Request, Response, TimeoutError as PlaywrightTimeoutError
+from collections.abc import Callable
+from re import Pattern
+from typing import Any
+
+from playwright.sync_api import Page, Request, Response
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
 from logger import logger
 from utils import attach_json
 
@@ -52,17 +54,16 @@ class NetworkCapture:
     def __init__(
             self,
             page: Page,
-            url_filters: Optional[
-                Union[str, Pattern, Callable[[str], bool], List[Union[str, Pattern, Callable[[str], bool]]]]] = None,
-            max_response_body_size: Optional[int] = 10240,
-            max_request_body_size: Optional[int] = 1024,
-            binary_mime_types: Optional[Set[str]] = None,
+            url_filters: str | Pattern | Callable[[str], bool] | list[str | Pattern | Callable[[str], bool]] | None = None,
+            max_response_body_size: int | None = 10240,
+            max_request_body_size: int | None = 1024,
+            binary_mime_types: set[str] | None = None,
             wait_timeout: int = 15000,
             final_delay: float = 0,
             auto_attach: bool = True,
             parse_json: bool = True,
             track_duplicates: bool = True,
-            url_normalizer: Optional[Callable[[str], str]] = None
+            url_normalizer: Callable[[str], str] | None = None
     ):
         """
         初始化捕获器。
@@ -94,14 +95,14 @@ class NetworkCapture:
         else:
             self.binary_mime_types = binary_mime_types
 
-        self._filters: List[Callable[[str], bool]] = []
+        self._filters: list[Callable[[str], bool]] = []
         if url_filters is not None:
             self.set_filters(url_filters)
 
-        self._requests: Dict[Request, Dict] = {}
-        self._responses: Dict[Request, Dict] = {}
+        self._requests: dict[Request, dict] = {}
+        self._responses: dict[Request, dict] = {}
         # 内部响应体缓存，避免重复读取
-        self._response_body_cache: Dict[Response, Optional[Union[str, Any]]] = {}
+        self._response_body_cache: dict[Response, str | Any | None] = {}
 
         self._listeners_attached = False
 
@@ -130,8 +131,7 @@ class NetworkCapture:
             logger.debug("Listener 'response' not found or already removed")
         self._listeners_attached = False
 
-    def set_filters(self, filters: Union[
-        str, Pattern, Callable[[str], bool], List[Union[str, Pattern, Callable[[str], bool]]]]):
+    def set_filters(self, filters: str | Pattern | Callable[[str], bool] | list[str | Pattern | Callable[[str], bool]]):
         """设置 URL 过滤规则。"""
         if not isinstance(filters, list):
             filters = [filters]
@@ -140,7 +140,7 @@ class NetworkCapture:
             self._filters.append(self._compile_filter(f))
 
     @staticmethod
-    def _compile_filter(pattern: Union[str, Pattern, Callable[[str], bool]]) -> Callable[[str], bool]:
+    def _compile_filter(pattern: str | Pattern | Callable[[str], bool]) -> Callable[[str], bool]:
         if callable(pattern) and not isinstance(pattern, (str, Pattern)):
             return pattern
         elif isinstance(pattern, Pattern):
@@ -170,7 +170,7 @@ class NetworkCapture:
         ct = content_type.lower()
         return ct.startswith('application/json') or '+json' in ct
 
-    def _try_parse_json(self, body: str, content_type: str) -> Optional[Union[str, Any]]:
+    def _try_parse_json(self, body: str, content_type: str) -> str | Any | None:
         """
         尝试将 body 解析为 JSON。如果解析成功且内容未被截断，返回解析后的对象；
         否则返回原始字符串（可能已截断）。注意：截断后的字符串通常不是合法 JSON，直接返回截断字符串。
@@ -187,7 +187,7 @@ class NetworkCapture:
         except json.JSONDecodeError:
             return body
 
-    def _safe_get_post_data(self, request: Request) -> Optional[Union[str, Any]]:
+    def _safe_get_post_data(self, request: Request) -> str | Any | None:
         try:
             body = request.post_data
             if body is None:
@@ -209,7 +209,7 @@ class NetworkCapture:
             logger.warning(f"Failed to read request body for {request.url}: {e}")
             return None
 
-    def _safe_get_response_body(self, response: Response) -> Optional[Union[str, Any]]:
+    def _safe_get_response_body(self, response: Response) -> str | Any | None:
         if response in self._response_body_cache:
             return self._response_body_cache[response]
 
@@ -284,7 +284,7 @@ class NetworkCapture:
         self._responses.clear()
         self._response_body_cache.clear()
 
-    def _merge_results(self) -> List[Dict]:
+    def _merge_results(self) -> list[dict]:
         results = []
         for req, req_info in self._requests.items():
             resp_info = self._responses.get(req, {})
@@ -296,7 +296,7 @@ class NetworkCapture:
         results.sort(key=lambda x: x['timestamp'])
         return results
 
-    def _build_entry_from_response(self, response: Response) -> Dict:
+    def _build_entry_from_response(self, response: Response) -> dict:
         """从 Response 对象构建完整的请求-响应条目（用于显式等待但未匹配过滤器的响应）。"""
         request = response.request
         req_info = {
@@ -326,7 +326,7 @@ class NetworkCapture:
             merged['body_truncated'] = False
         return merged
 
-    def _update_explicit_response_bodies(self, merged: List[Dict], matched_responses: List[Optional[Response]],
+    def _update_explicit_response_bodies(self, merged: list[dict], matched_responses: list[Response | None],
                                          debug: bool):
         """
         对于显式等待到的响应，更新或补充其响应体。
@@ -370,7 +370,7 @@ class NetworkCapture:
 
         merged.sort(key=lambda x: x.get('timestamp', 0))
 
-    def _enrich_with_duplicate_info(self, entries: List[Dict]) -> List[Dict]:
+    def _enrich_with_duplicate_info(self, entries: list[dict]) -> list[dict]:
         """
         为每个条目添加重复调用信息：occurrence（当前是第几次）、total_occurrences（总次数）。
         使用标准化后的 URL（如果提供了 url_normalizer）和 HTTP 方法作为键。
@@ -408,12 +408,12 @@ class NetworkCapture:
     def capture(
             self,
             action: Callable[[], Any],
-            timeout: Optional[int] = None,
-            wait_for_responses: Optional[Union[str, Pattern, List[Union[str, Pattern]]]] = "*",
-            additional_wait: Optional[Callable[[], None]] = None,
+            timeout: int | None = None,
+            wait_for_responses: str | Pattern | list[str | Pattern] | None = "*",
+            additional_wait: Callable[[], None] | None = None,
             ensure_response_body: bool = True,
             debug: bool = False
-    ) -> List[Dict]:
+    ) -> list[dict]:
         """
         在执行 action 期间捕获所有网络请求。
 
@@ -447,7 +447,7 @@ class NetworkCapture:
                     raise TypeError(f"Unsupported wait_for_responses type: {type(pattern)}")
 
         effective_timeout = timeout if timeout is not None else self.wait_timeout
-        matched_responses: List[Optional[Response]] = []
+        matched_responses: list[Response | None] = []
         contexts = []
         futures = []
 
@@ -521,14 +521,14 @@ class NetworkCapture:
         self.cleanup()
 
     @property
-    def requests(self) -> Dict[Request, Dict]:
+    def requests(self) -> dict[Request, dict]:
         return self._requests.copy()
 
     @property
-    def responses(self) -> Dict[Request, Dict]:
+    def responses(self) -> dict[Request, dict]:
         return self._responses.copy()
 
-    def get_captured_data(self) -> List[Dict]:
+    def get_captured_data(self) -> list[dict]:
         data = self._merge_results()
         if self.track_duplicates:
             data = self._enrich_with_duplicate_info(data)

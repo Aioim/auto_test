@@ -45,15 +45,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from playwright.sync_api import sync_playwright
+
 from config import settings
-from pages.components.login_page import login_page
 from core.cache_utils import (
-    load_env_by_name,
     get_all_accounts_from_env,
+    get_storage_state_path,
+    load_env_by_name,
     save_storage_state,
     wait_for_login_success,
-    get_storage_state_path,
 )
+from pages.components.login_page import login_page
 
 
 def generate_single(username: str, password: str, env: str) -> bool:

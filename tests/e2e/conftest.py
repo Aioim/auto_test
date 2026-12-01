@@ -9,10 +9,11 @@ E2E 测试专用 fixtures（基于 Playwright）
 - multi_users_pages
 """
 import os
-from typing import Any, Dict, Generator, Optional
+from collections.abc import Generator
+from typing import Any
 
 import pytest
-from playwright.sync_api import sync_playwright, Browser, BrowserContext, Page
+from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
 
 from config import settings
 from core.cache_utils import (
@@ -130,7 +131,7 @@ def logged_in_page(browser: Browser, request) -> Generator[Page, Any, None]:
 
 # ==================== 多角色页面 fixture ====================
 @pytest.fixture(scope="function")
-def multi_users_pages(browser: Browser, request) -> Generator[Dict[str, Page], Any, None]:
+def multi_users_pages(browser: Browser, request) -> Generator[dict[str, Page], Any, None]:
     """
     为多个角色创建独立的已登录页面对象。
     支持两种输入方式（通过 request.param）：
@@ -151,8 +152,8 @@ def multi_users_pages(browser: Browser, request) -> Generator[Dict[str, Page], A
     if not multi_users:
         pytest.skip("multi_users_pages 需要 multi_users 或 roles 参数")
 
-    contexts: Dict[str, BrowserContext] = {}
-    pages: Dict[str, Page] = {}
+    contexts: dict[str, BrowserContext] = {}
+    pages: dict[str, Page] = {}
     failed: list[str] = []
 
     try:
@@ -164,7 +165,7 @@ def multi_users_pages(browser: Browser, request) -> Generator[Dict[str, Page], A
                 continue
 
             storage_path = get_storage_state_path(username)
-            context: Optional[BrowserContext] = None
+            context: BrowserContext | None = None
             try:
                 if storage_path and is_storage_state_valid(storage_path):
                     context = browser.new_context(storage_state=str(storage_path), **CONTEXT_KWARGS)
@@ -193,7 +194,7 @@ def multi_users_pages(browser: Browser, request) -> Generator[Dict[str, Page], A
                     context.close()
 
         if failed:
-            pytest.fail(f"以下角色登录失败：\n" + "\n".join(failed))
+            pytest.fail("以下角色登录失败：\n" + "\n".join(failed))
 
         yield pages
 

@@ -1,7 +1,6 @@
 import json
 import os
-from functools import wraps
-from typing import Any, Optional, Union
+from typing import Any
 from xml.etree import ElementTree as ET
 
 import allure
@@ -69,17 +68,16 @@ class AllureAttachment:
         :param ensure_ascii: Whether to escape non-ASCII characters
         """
         try:
-            if isinstance(data, str):
-                # Assume it's already a valid JSON string, attach directly
-                json_str = data
-            else:
-                json_str = json.dumps(data, indent=indent, ensure_ascii=ensure_ascii)
+            # Assume it's already a valid JSON string, attach directly
+            json_str = data if isinstance(data, str) else json.dumps(
+                data, indent=indent, ensure_ascii=ensure_ascii
+            )
             allure.attach(json_str, name=name, attachment_type=allure.attachment_type.JSON)
         except Exception as e:
             AllureAttachment._attach_error(f"JSON serialization failed: {e}", name)
 
     @staticmethod
-    def xml(xml_data: Union[str, bytes, ET.Element], name: str = "XML", pretty_print: bool = True) -> None:
+    def xml(xml_data: str | bytes | ET.Element, name: str = "XML", pretty_print: bool = True) -> None:
         """
         Attach XML data with optional pretty-printing.
 
@@ -116,7 +114,7 @@ class AllureAttachment:
             AllureAttachment._attach_error(f"XML attachment failed: {e}", name)
 
     @staticmethod
-    def file(file_path: str, name: Optional[str] = None, attachment_type: Optional[allure.attachment_type] = None) -> None:
+    def file(file_path: str, name: str | None = None, attachment_type: allure.attachment_type | None = None) -> None:
         """
         Attach a file. Type is auto-detected from extension if not provided.
 
@@ -143,7 +141,7 @@ class AllureAttachment:
             AllureAttachment._attach_error(f"Failed to read file: {e}\nPath: {file_path}", name or "file")
 
     @staticmethod
-    def image(data: Union[bytes, str], name: str = "Image", img_type: str = "png") -> None:
+    def image(data: bytes | str, name: str = "Image", img_type: str = "png") -> None:
         """
         Attach an image. Supports raw bytes or file path.
 
@@ -167,12 +165,12 @@ class AllureAttachment:
 
     # Convenience methods
     @staticmethod
-    def png(data: Union[bytes, str], name: str = "Screenshot") -> None:
+    def png(data: bytes | str, name: str = "Screenshot") -> None:
         """Attach a PNG image."""
         AllureAttachment.image(data, name=name, img_type="png")
 
     @staticmethod
-    def jpg(data: Union[bytes, str], name: str = "Image") -> None:
+    def jpg(data: bytes | str, name: str = "Image") -> None:
         """Attach a JPG/JPEG image."""
         AllureAttachment.image(data, name=name, img_type="jpg")
 
@@ -186,21 +184,21 @@ def attach_json(data: Any, name: str = "JSON", indent: int = 2, ensure_ascii: bo
     AllureAttachment.json(data, name, indent, ensure_ascii)
 
 
-def attach_xml(xml_data: Union[str, bytes, ET.Element], name: str = "XML", pretty_print: bool = True) -> None:
+def attach_xml(xml_data: str | bytes | ET.Element, name: str = "XML", pretty_print: bool = True) -> None:
     AllureAttachment.xml(xml_data, name, pretty_print)
 
 
-def attach_file(file_path: str, name: Optional[str] = None) -> None:
+def attach_file(file_path: str, name: str | None = None) -> None:
     AllureAttachment.file(file_path, name)
 
 
-def attach_image(data: Union[bytes, str], name: str = "Image", img_type: str = "png") -> None:
+def attach_image(data: bytes | str, name: str = "Image", img_type: str = "png") -> None:
     AllureAttachment.image(data, name, img_type)
 
 
-def attach_png(data: Union[bytes, str], name: str = "Screenshot") -> None:
+def attach_png(data: bytes | str, name: str = "Screenshot") -> None:
     AllureAttachment.png(data, name)
 
 
-def attach_jpg(data: Union[bytes, str], name: str = "Image") -> None:
+def attach_jpg(data: bytes | str, name: str = "Image") -> None:
     AllureAttachment.jpg(data, name)

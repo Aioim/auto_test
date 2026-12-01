@@ -9,18 +9,20 @@
 ✅ 防内存转储（加密数据 + 禁止 pickle）
 ✅ 防时序攻击（恒定时间比较）
 """
+import hashlib
 import os
 import sys
 import time
-import hashlib
 from pathlib import Path
-from typing import Optional, Dict, Any, Final
-from cryptography.fernet import Fernet, InvalidToken
-from cryptography.exceptions import InvalidSignature
+from typing import Any, Final
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.fernet import Fernet, InvalidToken
+
+from config import PROJECT_ROOT
 from logger import logger, security_logger
 from security.secret_str import SecretStr
-from config import PROJECT_ROOT
+
 
 # ==================== 安全配置 ====================
 class SecurityConfig:
@@ -95,8 +97,8 @@ class SecretsManager:
     """
 
     def __init__(self):
-        self._fernet: Optional[Fernet] = None
-        self._encrypted_cache: Dict[str, bytes] = {}
+        self._fernet: Fernet | None = None
+        self._encrypted_cache: dict[str, bytes] = {}
 
         try:
             self._load_key_file()
@@ -251,9 +253,9 @@ class SecretsManager:
     def get_secret(
             self,
             name: str,
-            default: Optional[str] = None,
+            default: str | None = None,
             required: bool = False
-    ) -> Optional[SecretStr]:
+    ) -> SecretStr | None:
         encrypted = self._encrypted_cache.get(name)
         if encrypted is None:
             if required:
@@ -282,7 +284,7 @@ class SecretsManager:
     def is_encrypted(self) -> bool:
         return self._fernet is not None
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         return {
             "encrypted": self.is_encrypted(),
             "environment": "production" if SecurityConfig.IS_PRODUCTION else "development",
@@ -312,7 +314,7 @@ except Exception as e:
             def set_secret(self, name: str, value: str) -> None:
                 logger.debug("[INSECURE] Secret ignored in fallback mode: %s", name)
 
-            def get_secret(self, name: str, default=None, required=False) -> Optional[SecretStr]:
+            def get_secret(self, name: str, default=None, required=False) -> SecretStr | None:
                 val = os.getenv(name, default)
                 if required and val is None:
                     raise KeyError(f"Missing required env: {name}")
@@ -342,7 +344,7 @@ except Exception as e:
 
 # ==================== 便捷 API ====================
 
-def get_secret(name: str, default: Optional[str] = None, required: bool = False) -> Optional[str]:
+def get_secret(name: str, default: str | None = None, required: bool = False) -> str | None:
     secret_obj = secrets.get_secret(name, default=default, required=required)
     return secret_obj.get() if secret_obj else None
 
@@ -353,7 +355,7 @@ def set_secret(name: str, value: str) -> None:
 
 # ==================== 密钥管理工具 ====================
 
-def generate_key_file(filepath: Optional[str] = None) -> str:
+def generate_key_file(filepath: str | None = None) -> str:
     if SecurityConfig.IS_PRODUCTION and not SecurityConfig.IS_CI:
         raise RuntimeError("Key generation forbidden in production environment")
 
@@ -375,9 +377,9 @@ def generate_key_file(filepath: Optional[str] = None) -> str:
     fingerprint = hashlib.sha256(key).hexdigest()[:12]
     print(f"\n✓ Encryption key generated: {key_path.resolve()}")
     print(f"✓ Key fingerprint (sha256): {fingerprint}")
-    print(f"\n⚠️  CRITICAL NEXT STEPS:")
-    print(f"   1. Add to .gitignore: echo '.secret_key' >> .gitignore")
-    print(f"   2. Securely distribute to production hosts")
-    print(f"   3. NEVER commit to version control\n")
+    print("\n⚠️  CRITICAL NEXT STEPS:")
+    print("   1. Add to .gitignore: echo '.secret_key' >> .gitignore")
+    print("   2. Securely distribute to production hosts")
+    print("   3. NEVER commit to version control\n")
 
     return str(key_path.resolve())

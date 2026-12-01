@@ -2,16 +2,17 @@
 诊断工具模块
 提供日志系统状态检查和格式验证
 """
-import re
 import logging
+import re
 from pathlib import Path
-from typing import Dict, Any, Tuple
+from typing import Any
 
 from config import settings
+
 LogConfig = settings.log
 
 
-def diagnose_logger(logger_name: str = "automation") -> Dict[str, Any]:
+def diagnose_logger(logger_name: str = "automation") -> dict[str, Any]:
     """诊断日志器配置"""
     logger = logging.getLogger(logger_name)
     return {
@@ -45,7 +46,7 @@ def print_logger_diagnosis(logger_name: str = "automation"):
     print()
 
 
-def verify_api_logging() -> Tuple[bool, str]:
+def verify_api_logging() -> tuple[bool, str]:
     """验证API日志格式是否正确"""
     try:
         api_log = LogConfig.log_dir / "api.log"
@@ -53,7 +54,7 @@ def verify_api_logging() -> Tuple[bool, str]:
             return False, "api.log not found"
 
         content = api_log.read_text(encoding='utf-8')
-        lines = [l.strip() for l in content.splitlines() if l.strip()]
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
 
         if not lines:
             return False, "api.log is empty"
@@ -75,7 +76,7 @@ def verify_api_logging() -> Tuple[bool, str]:
         return True, f"✅ All {len(last_lines)} lines have correct format"
     except Exception as e:
         return False, f"Error verifying API logging: {e}"
-    
+
 if __name__ == "__main__":
     print_logger_diagnosis()
     verify_api_logging()

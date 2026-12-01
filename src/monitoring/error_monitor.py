@@ -18,18 +18,19 @@ v2 优化：
 - 优化监听器移除的异常处理，避免误捕获
 """
 
-from functools import wraps
-from typing import Optional, List, Callable, Dict, Any
-from pathlib import Path
+import re
 import time
 import traceback
-import re
 from collections import deque
+from collections.abc import Callable
+from functools import wraps
+from typing import Any
 
-from playwright.sync_api import Page, Error as PlaywrightError
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page
+
+from core.screenshot import ScreenshotHelper, ScreenshotMetadata, ScreenshotType
 from logger import logger
-from core.screenshot import ScreenshotHelper, ScreenshotType, ScreenshotMetadata
 
 
 class ErrorMonitor:
@@ -42,12 +43,12 @@ class ErrorMonitor:
     def __init__(
         self,
         page: Page,
-        screenshot_helper: Optional[ScreenshotHelper] = None,
+        screenshot_helper: ScreenshotHelper | None = None,
         screenshot_on_error: bool = True,
         screenshot_dir: str = "errors",
         func_name: str = "unknown",
         max_errors: int = 100,
-        ignore_errors: Optional[List[str]] = None,
+        ignore_errors: list[str] | None = None,
         interactive_mode: bool = False,
         auto_continue_after_screenshot: bool = False,
         log_immediately: bool = False,          # 新增：是否实时输出错误日志
@@ -87,7 +88,7 @@ class ErrorMonitor:
         self.screenshot_on_error = screenshot_on_error
         self.screenshot_helper = screenshot_helper
         self.screenshot_taken = False
-        self.screenshot_metadata: Optional[ScreenshotMetadata] = None
+        self.screenshot_metadata: ScreenshotMetadata | None = None
 
         # 如果启用了截图但未提供 helper，则创建默认实例
         if self.screenshot_on_error and self.screenshot_helper is None:
@@ -215,7 +216,7 @@ class ErrorMonitor:
             # 其他未知异常，记录警告但不抛出
             logger.warning(f"移除监听器时发生未预期异常: {e}")
 
-    def _take_error_screenshot(self, error_type: str, error_message: str = "") -> Optional[ScreenshotMetadata]:
+    def _take_error_screenshot(self, error_type: str, error_message: str = "") -> ScreenshotMetadata | None:
         """
         使用 ScreenshotHelper 截取错误截图
 
@@ -248,8 +249,8 @@ class ErrorMonitor:
 
     def check_errors(
         self,
-        error_selectors: Optional[List[str]] = None,
-    ) -> Dict[str, Any]:
+        error_selectors: list[str] | None = None,
+    ) -> dict[str, Any]:
         """
         检查各类错误（不再支持 selector_timeout，因为使用批量 evaluate 无超时）
 
@@ -268,7 +269,7 @@ class ErrorMonitor:
         logger.debug(f"开始检查错误 (func={self.func_name})...")
 
         # 收集页面错误元素（一次性 evaluate，性能最优）
-        page_errors: List[Dict[str, str]] = []
+        page_errors: list[dict[str, str]] = []
         if error_selectors:
             try:
                 js_code = """
@@ -328,12 +329,12 @@ class ErrorMonitor:
 
         # 交互模式：如果有错误且未自动继续，则等待用户确认
         if has_any_error and self.interactive_mode and not self.auto_continue_after_screenshot:
-            input(f"\n⚠️ 检测到错误，截图已保存。按 Enter 继续执行...")
+            input("\n⚠️ 检测到错误，截图已保存。按 Enter 继续执行...")
 
         logger.debug(f"错误检查完成：has_error={has_any_error}, screenshot={result['screenshot']}")
         return result
 
-    def format_error_message(self, errors: Dict[str, Any]) -> str:
+    def format_error_message(self, errors: dict[str, Any]) -> str:
         """格式化错误信息，生成清晰的错误报告"""
         error_summary = []
 
@@ -374,15 +375,15 @@ class ErrorMonitor:
 
 def monitor_errors(
     page: Page,
-    error_selectors: Optional[List[str]] = None,
+    error_selectors: list[str] | None = None,
     raise_on_error: bool = True,
     screenshot_on_error: bool = True,
     screenshot_dir: str = "errors",
     interactive_mode: bool = False,
     auto_continue_after_screenshot: bool = False,
     max_errors: int = 100,
-    ignore_errors: Optional[List[str]] = None,
-    screenshot_helper: Optional[ScreenshotHelper] = None,
+    ignore_errors: list[str] | None = None,
+    screenshot_helper: ScreenshotHelper | None = None,
     log_immediately: bool = False,      # 新增
     fast_screenshot: bool = False,      # 新增
 ):
@@ -425,7 +426,7 @@ def monitor_errors(
                 fast_screenshot=fast_screenshot,
             )
 
-            errors: Dict[str, Any] = {}
+            errors: dict[str, Any] = {}
             try:
                 # 执行被装饰的函数
                 result = func(*args, **kwargs)
@@ -528,10 +529,10 @@ from utils.screenshot_helper import ScreenshotHelper
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=False)
     page = browser.new_page()
-    
+
     # 推荐：创建共享的 ScreenshotHelper 实例
     screenshot_helper = ScreenshotHelper(page, screenshot_dir="screenshots")
-    
+
     @monitor_errors(
         page=page,
         screenshot_helper=screenshot_helper,
@@ -548,7 +549,7 @@ with sync_playwright() as p:
         page.fill("#password", "wrong")
         page.click("#login-button")
         page.wait_for_selector(".error-message", timeout=3000)
-    
+
     test_login()
     browser.close()
     """)

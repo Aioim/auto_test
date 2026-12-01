@@ -2,16 +2,14 @@
 
 import inspect
 from pathlib import Path
-from typing import Tuple, Any
-import sys
-from functools import lru_cache
+from typing import Any
 
 # ==================== 辅助函数：精准获取调用位置（跳过框架层） ====================
 # 缓存：保存调用者信息
 _caller_info_cache = {}
 
 
-def _get_caller_info(skip_frames: int = 2) -> Tuple[str, str, int]:
+def _get_caller_info(skip_frames: int = 2) -> tuple[str, str, int]:
     """
     获取调用者信息（智能跳过框架层）
 
@@ -29,11 +27,11 @@ def _get_caller_info(skip_frames: int = 2) -> Tuple[str, str, int]:
             code = frame.f_code
             # 生成缓存键：基于文件名和行号
             cache_key = (code.co_filename, frame.f_lineno)
-            
+
             # 尝试从缓存获取
             if cache_key in _caller_info_cache:
                 return _caller_info_cache[cache_key]
-            
+
             filename = Path(code.co_filename).name
 
             # 跳过标准库/框架文件

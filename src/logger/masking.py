@@ -4,9 +4,9 @@
 """
 import re
 from functools import lru_cache
-from typing import Optional
 
 from config import settings
+
 
 # 延迟到使用时读取，避免模块导入期就固定配置（配置 reload 后仍然生效）
 def _log_config():
@@ -84,7 +84,7 @@ class MaskingEngine:
         cls._cached_mask.cache_clear()
 
     @staticmethod
-    def is_sensitive_key(key: str, sensitive_keys: Optional[set] = None) -> bool:
+    def is_sensitive_key(key: str, sensitive_keys: set | None = None) -> bool:
         """
         判断字段名是否为敏感字段。
 

@@ -14,15 +14,15 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Optional, Dict
 
+from dotenv import load_dotenv
 from filelock import FileLock
 from playwright.sync_api import Page
-from dotenv import load_dotenv
 
 from config import settings
 from logger import logger
-from security import decrypt_env_key, SecureEnvLoader
+from security import SecureEnvLoader, decrypt_env_key
+
 # ==================== 配置常量（优先从 settings 读取，提供默认值） ====================
 BROWSER_CACHE_DIR = Path(getattr(settings.browser, "cache_dir", ".browser_cache"))
 BROWSER_STATE_CACHE_ENABLED = getattr(settings, "browser_state_cache_enabled", True)
@@ -33,14 +33,14 @@ LOGIN_TIMEOUT = getattr(settings, "login_timeout", 10000)  # 登录等待超时�
 
 
 # ==================== 缓存路径管理 ====================
-def get_storage_state_path(username: str, env: str = None) -> Optional[Path]:
+def get_storage_state_path(username: str, env: str = None) -> Path | None:
     """
     生成 storage_state 缓存文件路径（与环境绑定）
-    
+
     Args:
         username: 用户名
         env: 环境标识（如 beta, prod），默认从 settings.ENV 获取
-    
+
     Returns:
         缓存文件路径，若缓存被禁用则返回 None
     """
@@ -67,7 +67,7 @@ def is_storage_state_valid(storage_path: Path) -> bool:
     if not storage_path.exists():
         return False
     try:
-        with open(storage_path, 'r') as f:
+        with open(storage_path) as f:
             state = json.load(f)
         cookies = state.get('cookies', [])
         now = time.time()
@@ -85,14 +85,14 @@ def is_storage_state_valid(storage_path: Path) -> bool:
 def wait_for_login_success(page: Page, timeout: int = None) -> None:
     """
     等待页面登录成功
-    
+
     优先使用 settings.LOGIN_SUCCESS_SELECTOR（SPA 场景），
     否则等待 URL 变化（非 SPA 场景）。
-    
+
     Args:
         page: Playwright Page 对象
         timeout: 超时时间（毫秒），默认使用 LOGIN_TIMEOUT
-    
+
     Raises:
         TimeoutError: 超时未检测到登录成功
     """
@@ -110,7 +110,7 @@ def wait_for_login_success(page: Page, timeout: int = None) -> None:
 def save_storage_state(page: Page, username: str, env: str = None) -> None:
     """
     保存当前页面的登录状态到缓存文件（线程安全，使用文件锁）
-    
+
     Args:
         page: 已登录的 Playwright Page 对象
         username: 用户名
@@ -133,9 +133,9 @@ def save_storage_state(page: Page, username: str, env: str = None) -> None:
 def load_env_by_name(env_name: str) -> None:
     """
     根据环境名加载对应的 .env 文件
-    
+
     优先加载 .env.<env_name>，若不存在则尝试加载 .env
-    
+
     Args:
         env_name: 环境标识（如 beta, prod）
     """
@@ -153,22 +153,22 @@ def load_env_by_name(env_name: str) -> None:
 
 
 # ==================== 从环境变量获取角色凭证 ====================
-def get_role_credentials(role: str, env: str = None) -> Dict[str, str]:
+def get_role_credentials(role: str, env: str = None) -> dict[str, str]:
     """
     根据角色名从环境变量获取用户名密码。
-    
+
     环境变量命名规则（以 beta 环境为例）：
         BETA_{role}_USER, BETA_{role}_PASS
     或回退到单账号变量：
         BETA_USERNAME, BETA_PASSWORD
-    
+
     Args:
         role: 角色名（如 employee, manager, admin）
         env: 环境标识，默认从 settings.ENV 获取
-    
+
     Returns:
         包含 username 和 password 的字典
-    
+
     Raises:
         ValueError: 未找到对应的环境变量配置
     """
@@ -195,21 +195,21 @@ def get_role_credentials(role: str, env: str = None) -> Dict[str, str]:
 def get_all_accounts_from_env(env_name: str) -> list:
     """
     从环境变量中提取所有账号（用于 generate_login_state 多账号模式）
-    
+
     支持三种命名模式：
     1. 数字后缀多账号：{ENV}_USER_1, {ENV}_PASS_1, {ENV}_USER_2, ...
     2. 单账号：{ENV}_USERNAME, {ENV}_PASSWORD
     3. 特定角色：{ENV}_ADMIN_USER, {ENV}_ADMIN_PASS（可扩展）
-    
+
     Args:
         env_name: 环境标识
-    
+
     Returns:
         账号字典列表 [{"username": "...", "password": "..."}, ...]
     """
     accounts = []
     prefix = env_name.upper()
-    
+
     # 方式1：数字后缀多账号
     idx = 1
     while True:
@@ -224,14 +224,14 @@ def get_all_accounts_from_env(env_name: str) -> list:
         else:
             logger.warning(f"跳过不完整的账号组: {user_key}/{pass_key}")
         idx += 1
-    
+
     # 方式2：单账号变量
     single_user = os.getenv(f"{prefix}_USERNAME")
     single_pass = os.getenv(f"{prefix}_PASSWORD")
     if single_user and single_pass:
         password = decrypt_env_key(f"{prefix}_PASSWORD")
         accounts.append({"username": single_user, "password": single_pass})
-    
+
     # 方式3：特定角色（可在此扩展，例如 admin, manager, employee）
     for role in ["admin", "manager", "employee"]:
         try:
@@ -241,7 +241,7 @@ def get_all_accounts_from_env(env_name: str) -> list:
                 accounts.append(cred)
         except ValueError:
             pass
-    
+
     # 去重（基于 (username, password) 元组）
     seen = set()
     unique = []
@@ -256,10 +256,7 @@ def get_all_accounts_from_env(env_name: str) -> list:
 # ==================== 辅助：清理缓存 ====================
 def clear_all_browser_caches(env: str = None) -> None:
     """清除指定环境（或所有环境）的浏览器缓存文件"""
-    if env:
-        pattern = f"*_{env}.json"
-    else:
-        pattern = "*.json"
+    pattern = f"*_{env}.json" if env else "*.json"
     for cache_file in BROWSER_CACHE_DIR.glob(pattern):
         cache_file.unlink()
         logger.info(f"已删除缓存: {cache_file}")

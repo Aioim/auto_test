@@ -9,10 +9,11 @@
 • 自动清零（del时覆盖内存）
 • 防内存转储（__slots__ 限制属性）
 """
-import importlib
 import contextlib
+import importlib
+from typing import Any
+
 secrets_lib = importlib.import_module('secrets')
-from typing import Any, Optional
 
 
 class SecretStr:

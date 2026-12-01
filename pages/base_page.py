@@ -6,21 +6,22 @@ BasePage - Page Object Pattern 基类（重构版）
 """
 from __future__ import annotations
 
-import time
-import re
 import os
+import re
+import time
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import (
-    Any, Callable, Dict, Generator, List, Literal, Optional, Union, Pattern
-)
-from urllib.parse import urljoin, urlencode, urlparse, parse_qs, urlunparse
+from re import Pattern
+from typing import Any, Literal
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
-from playwright.sync_api import (
-    Page, Locator, Response, TimeoutError as PlaywrightTimeoutError, expect as playwright_expect
-)
+from playwright.sync_api import Locator, Page, Response
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import expect as playwright_expect
 
 from config import settings
 from logger import logger
+
 # ============================================================================
 # 本地定义（原 core.selector 迁移）
 # ============================================================================
@@ -42,7 +43,7 @@ class FrameContextUnsupportedError(PageActionError):
     """在 Frame 上下文中调用了仅 Page 支持的能力"""
 
 
-SelectorArg = Union[str, Locator]
+SelectorArg = str | Locator
 
 # 选择器中出现这些词时，视为敏感输入框，日志中不打印真实值
 _SENSITIVE_SELECTOR_HINTS = (
@@ -76,8 +77,8 @@ def _mask_value(value: str, visible: int = 3) -> str:
 class NavigationMixin:
     """导航相关功能"""
 
-    def goto(self, url: str, timeout: Optional[int] = None,
-             wait_until: Literal["load", "domcontentloaded", "networkidle", "commit"] = "load") -> Optional[Response]:
+    def goto(self, url: str, timeout: int | None = None,
+             wait_until: Literal["load", "domcontentloaded", "networkidle", "commit"] = "load") -> Response | None:
         """导航到指定 URL（支持相对路径拼接 base_url）"""
         if not url.startswith(("http://", "https://")) and self.base_url:
             url = urljoin(self.base_url, url)
@@ -88,16 +89,16 @@ class NavigationMixin:
         logger.info(f"Page loaded in {self._load_time:.2f}s")
         return response
 
-    def reload(self, timeout: Optional[int] = None,
-               wait_until: str = "load") -> Optional[Response]:
+    def reload(self, timeout: int | None = None,
+               wait_until: str = "load") -> Response | None:
         logger.info("Reloading page...")
         return self.page.reload(timeout=timeout, wait_until=wait_until)
 
-    def go_back(self, timeout: Optional[int] = None) -> None:
+    def go_back(self, timeout: int | None = None) -> None:
         logger.info("Going back...")
         self.page.go_back(timeout=timeout)
 
-    def go_forward(self, timeout: Optional[int] = None) -> None:
+    def go_forward(self, timeout: int | None = None) -> None:
         logger.info("Going forward...")
         self.page.go_forward(timeout=timeout)
 
@@ -121,8 +122,8 @@ class ElementActionsMixin:
     # ----- 查找与等待 -----
     def find(self, selector: SelectorArg,
              wait_for: Literal["visible", "hidden", "attached", "detached"] = "visible",
-             timeout: Optional[int] = None,
-             retries: Optional[int] = None,
+             timeout: int | None = None,
+             retries: int | None = None,
              initial_delay: float = 0.5,
              backoff_factor: float = 2.0,
              max_delay: float = 5.0,
@@ -140,7 +141,7 @@ class ElementActionsMixin:
 
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         retries = retries if retries is not None else self.DEFAULT_RETRIES
-        last_exc: Optional[BaseException] = None
+        last_exc: BaseException | None = None
 
         for attempt in range(1, max(1, retries) + 1):
             loc = self.resolve(selector)
@@ -160,8 +161,8 @@ class ElementActionsMixin:
         ) from last_exc
 
     def exists(self, selector: SelectorArg,
-               timeout: Optional[int] = None,
-               retries: Optional[int] = None,
+               timeout: int | None = None,
+               retries: int | None = None,
                **kwargs) -> bool:
         """
         检查元素是否存在（快速检查）
@@ -178,8 +179,8 @@ class ElementActionsMixin:
             return False
 
     def wait_for(self, selector: SelectorArg,
-                 state: Optional[Literal["attached", "detached", "hidden", "visible"]] = None,
-                 timeout: Optional[int] = None) -> Locator:
+                 state: Literal["attached", "detached", "hidden", "visible"] | None = None,
+                 timeout: int | None = None) -> Locator:
         """等待元素达到指定状态"""
         locator = self.resolve(selector)
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
@@ -189,12 +190,12 @@ class ElementActionsMixin:
     # ----- 点击操作 -----
     def click(self, selector: SelectorArg,
               wait_for: str = "visible",
-              timeout: Optional[int] = None,
-              retries: Optional[int] = None,
+              timeout: int | None = None,
+              retries: int | None = None,
               force: bool = False,
               no_wait_after: bool = False,
-              position: Optional[Dict[str, float]] = None,
-              modifiers: Optional[List[str]] = None,
+              position: dict[str, float] | None = None,
+              modifiers: list[str] | None = None,
               **kwargs) -> None:
         """点击元素"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
@@ -210,7 +211,7 @@ class ElementActionsMixin:
 
     def double_click(self, selector: SelectorArg,
                      wait_for: str = "visible",
-                     timeout: Optional[int] = None,
+                     timeout: int | None = None,
                      force: bool = False,
                      **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
@@ -220,7 +221,7 @@ class ElementActionsMixin:
 
     def right_click(self, selector: SelectorArg,
                     wait_for: str = "visible",
-                    timeout: Optional[int] = None,
+                    timeout: int | None = None,
                     **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -229,7 +230,7 @@ class ElementActionsMixin:
 
     def hover(self, selector: SelectorArg,
               wait_for: str = "visible",
-              timeout: Optional[int] = None,
+              timeout: int | None = None,
               **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -239,9 +240,9 @@ class ElementActionsMixin:
     # ----- 输入操作 -----
     def fill(self, selector: SelectorArg, value: str,
              wait_for: str = "visible",
-             timeout: Optional[int] = None,
-             retries: Optional[int] = None,
-             sensitive: Optional[bool] = None,
+             timeout: int | None = None,
+             retries: int | None = None,
+             sensitive: bool | None = None,
              **kwargs) -> None:
         """
         填充输入框（先清空再输入）。
@@ -264,9 +265,9 @@ class ElementActionsMixin:
 
     def type(self, selector: SelectorArg, text: str,
              wait_for: str = "visible",
-             timeout: Optional[int] = None,
+             timeout: int | None = None,
              delay: int = 0,
-             sensitive: Optional[bool] = None,
+             sensitive: bool | None = None,
              **kwargs) -> None:
         """
         逐字符输入（等价于 Playwright 的 press_sequentially）。
@@ -283,7 +284,7 @@ class ElementActionsMixin:
 
     def clear(self, selector: SelectorArg,
               wait_for: str = "visible",
-              timeout: Optional[int] = None,
+              timeout: int | None = None,
               **kwargs) -> None:
         """清空输入框"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
@@ -293,7 +294,7 @@ class ElementActionsMixin:
 
     def press(self, selector: SelectorArg, key: str,
               wait_for: str = "visible",
-              timeout: Optional[int] = None,
+              timeout: int | None = None,
               **kwargs) -> None:
         """按下键盘按键"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
@@ -303,7 +304,7 @@ class ElementActionsMixin:
 
     def press_sequentially(self, selector: SelectorArg, text: str,
                            wait_for: str = "visible",
-                           timeout: Optional[int] = None,
+                           timeout: int | None = None,
                            delay: int = 100,
                            **kwargs) -> None:
         """
@@ -317,7 +318,7 @@ class ElementActionsMixin:
     # ----- 获取文本与属性 -----
     def text(self, selector: SelectorArg,
              wait_for: str = "visible",
-             timeout: Optional[int] = None,
+             timeout: int | None = None,
              **kwargs) -> str:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -325,24 +326,24 @@ class ElementActionsMixin:
 
     def all_texts(self, selector: SelectorArg,
                   wait_for: str = "attached",
-                  timeout: Optional[int] = None,
-                  **kwargs) -> List[str]:
+                  timeout: int | None = None,
+                  **kwargs) -> list[str]:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
         return locator.all_inner_texts()
 
     def attribute(self, selector: SelectorArg, name: str,
                   wait_for: str = "visible",
-                  timeout: Optional[int] = None,
-                  **kwargs) -> Optional[str]:
+                  timeout: int | None = None,
+                  **kwargs) -> str | None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
         return locator.get_attribute(name)
 
     def all_attributes(self, selector: SelectorArg, name: str,
                        wait_for: str = "attached",
-                       timeout: Optional[int] = None,
-                       **kwargs) -> List[Optional[str]]:
+                       timeout: int | None = None,
+                       **kwargs) -> list[str | None]:
         """获取所有匹配元素的指定属性值列表"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -352,7 +353,7 @@ class ElementActionsMixin:
 
     # ----- 状态检查 -----
     def is_checked(self, selector: SelectorArg,
-                   timeout: Optional[int] = None) -> bool:
+                   timeout: int | None = None) -> bool:
         """检查复选框/单选框是否选中（超时返回 False）"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.resolve(selector)
@@ -363,7 +364,7 @@ class ElementActionsMixin:
             return False
 
     def is_visible(self, selector: SelectorArg,
-                   timeout: Optional[int] = None) -> bool:
+                   timeout: int | None = None) -> bool:
         """检查元素是否可见（超时返回 False）"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.resolve(selector)
@@ -374,7 +375,7 @@ class ElementActionsMixin:
             return False
 
     def is_enabled(self, selector: SelectorArg,
-                   timeout: Optional[int] = None) -> bool:
+                   timeout: int | None = None) -> bool:
         """检查元素是否启用（超时返回 False）"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.resolve(selector)
@@ -385,14 +386,14 @@ class ElementActionsMixin:
             return False
 
     def is_disabled(self, selector: SelectorArg,
-                    timeout: Optional[int] = None) -> bool:
+                    timeout: int | None = None) -> bool:
         return not self.is_enabled(selector, timeout)
 
     # ----- 表单操作 -----
     def select_option(self, selector: SelectorArg,
-                      value: Union[str, List[str]],
+                      value: str | list[str],
                       wait_for: str = "visible",
-                      timeout: Optional[int] = None,
+                      timeout: int | None = None,
                       **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -402,9 +403,9 @@ class ElementActionsMixin:
         locator.select_option(value, timeout=timeout)
 
     def upload_file(self, selector: SelectorArg,
-                    file_path: Union[str, List[str]],
+                    file_path: str | list[str],
                     wait_for: str = "visible",
-                    timeout: Optional[int] = None,
+                    timeout: int | None = None,
                     **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -415,7 +416,7 @@ class ElementActionsMixin:
 
     def clear_file(self, selector: SelectorArg,
                    wait_for: str = "visible",
-                   timeout: Optional[int] = None,
+                   timeout: int | None = None,
                    **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -427,32 +428,32 @@ class AssertionMixin:
     """断言功能"""
 
     def assert_exists(self, selector: SelectorArg,
-                      message: Optional[str] = None,
-                      timeout: Optional[int] = None) -> None:
+                      message: str | None = None,
+                      timeout: int | None = None) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         exists = self.exists(selector, timeout=timeout, retries=1)  # 使用传入的 timeout
         msg = message or f"Element should exist: {selector}"
         assert exists, msg
 
     def assert_not_exists(self, selector: SelectorArg,
-                          message: Optional[str] = None,
-                          timeout: Optional[int] = None) -> None:
+                          message: str | None = None,
+                          timeout: int | None = None) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         exists = self.exists(selector, timeout=timeout, retries=1)
         msg = message or f"Element should not exist: {selector}"
         assert not exists, msg
 
     def assert_visible(self, selector: SelectorArg,
-                       message: Optional[str] = None,
-                       timeout: Optional[int] = None) -> None:
+                       message: str | None = None,
+                       timeout: int | None = None) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         visible = self.is_visible(selector, timeout=timeout)
         msg = message or f"Element should be visible: {selector}"
         assert visible, msg
 
     def assert_hidden(self, selector: SelectorArg,
-                      message: Optional[str] = None,
-                      timeout: Optional[int] = None) -> None:
+                      message: str | None = None,
+                      timeout: int | None = None) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         visible = self.is_visible(selector, timeout=timeout)
         msg = message or f"Element should be hidden: {selector}"
@@ -461,8 +462,8 @@ class AssertionMixin:
     def assert_text(self, selector: SelectorArg,
                     expected: str,
                     exact: bool = False,
-                    message: Optional[str] = None,
-                    timeout: Optional[int] = None,
+                    message: str | None = None,
+                    timeout: int | None = None,
                     **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         actual = self.text(selector, timeout=timeout, **kwargs)
@@ -476,8 +477,8 @@ class AssertionMixin:
     def assert_attribute(self, selector: SelectorArg,
                          name: str,
                          expected: str,
-                         message: Optional[str] = None,
-                         timeout: Optional[int] = None,
+                         message: str | None = None,
+                         timeout: int | None = None,
                          **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         actual = self.attribute(selector, name, timeout=timeout, **kwargs)
@@ -488,7 +489,7 @@ class AssertionMixin:
 class WaitMixin:
     """等待相关功能"""
 
-    def wait_for_url(self, url: Union[str, Pattern], timeout: Optional[int] = None) -> None:
+    def wait_for_url(self, url: str | Pattern, timeout: int | None = None) -> None:
         """
         等待 URL 匹配（支持字符串或正则表达式）
         注意：不支持 Callable，如需复杂匹配请使用 wait_for_function。
@@ -497,13 +498,13 @@ class WaitMixin:
         self.page.wait_for_url(url, timeout=timeout)
 
     def wait_for_load_state(self, state: Literal["load", "domcontentloaded", "networkidle"] = "networkidle",
-                            timeout: Optional[int] = None) -> None:
+                            timeout: int | None = None) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         self.page.wait_for_load_state(state, timeout=timeout)
 
     def wait_for_function(self, expression: str,
-                          timeout: Optional[int] = None,
-                          polling: Union[int, str] = "raf") -> Any:
+                          timeout: int | None = None,
+                          polling: int | str = "raf") -> Any:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         return self.page.wait_for_function(expression, timeout=timeout, polling=polling)
 
@@ -515,8 +516,8 @@ class FrameMixin:
     """Frame 处理 - 支持上下文自动切换"""
 
     @contextmanager
-    def frame_context(self, frame_name: Optional[str] = None,
-                      frame_url: Optional[str] = None) -> Generator[None, None, None]:
+    def frame_context(self, frame_name: str | None = None,
+                      frame_url: str | None = None) -> Generator[None, None, None]:
         """
         切换到指定 Frame 的上下文管理器。
 
@@ -559,10 +560,10 @@ class NetworkMixin:
 
     def get_api_response(
             self,
-            url_matcher: Union[str, Pattern, Callable[[str], bool]],
+            url_matcher: str | Pattern | Callable[[str], bool],
             trigger_action: Callable[..., Any],
             *args: Any,
-            timeout: Optional[float] = None,
+            timeout: float | None = None,
             description: str = "unknown action",
             **kwargs: Any,
     ) -> Response:
@@ -592,7 +593,7 @@ class NetworkMixin:
         return response
 
     @contextmanager
-    def capture_requests(self, urls: List[str]) -> Generator[List[Dict[str, Any]], None, None]:
+    def capture_requests(self, urls: list[str]) -> Generator[list[dict[str, Any]], None, None]:
         """捕获指定 URL 的请求数据"""
         self._require_page("capture_requests")
         captured = []
@@ -619,7 +620,7 @@ class NetworkMixin:
 
     def download_file(self, selector: SelectorArg,
                       wait_for: str = "visible",
-                      timeout: Optional[int] = None,
+                      timeout: int | None = None,
                       **kwargs) -> str:
         """
         下载文件并返回临时路径。
@@ -636,7 +637,7 @@ class NetworkMixin:
     def download_file_to(self, selector: SelectorArg,
                          target_path: str,
                          wait_for: str = "visible",
-                         timeout: Optional[int] = None,
+                         timeout: int | None = None,
                          **kwargs) -> str:
         """下载文件并保存到指定路径"""
         self._require_page("download_file_to")
@@ -650,9 +651,9 @@ class NetworkMixin:
 
     # ----- 发送请求（共享浏览器上下文）-----
     def send_request(self, method: str, url: str,
-                     data: Optional[Dict[str, Any]] = None,
-                     headers: Optional[Dict[str, str]] = None,
-                     timeout: Optional[int] = None) -> Response:
+                     data: dict[str, Any] | None = None,
+                     headers: dict[str, str] | None = None,
+                     timeout: int | None = None) -> Response:
         """发送 HTTP 请求（使用浏览器上下文）"""
         self._require_page("send_request")
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
@@ -670,7 +671,7 @@ class NetworkMixin:
         logger.info(f"Request completed with status: {response.status}")
         return response
 
-    def _add_params_to_url(self, url: str, params: Dict[str, Any]) -> str:
+    def _add_params_to_url(self, url: str, params: dict[str, Any]) -> str:
         """安全地向 URL 添加查询参数（保留原有参数）"""
         parsed = urlparse(url)
         query = parse_qs(parsed.query)
@@ -680,9 +681,9 @@ class NetworkMixin:
         new_query = urlencode(query, doseq=True)
         return urlunparse(parsed._replace(query=new_query))
 
-    def post_json(self, url: str, data: Dict[str, Any],
-                  headers: Optional[Dict[str, str]] = None,
-                  timeout: Optional[int] = None) -> Dict[str, Any]:
+    def post_json(self, url: str, data: dict[str, Any],
+                  headers: dict[str, str] | None = None,
+                  timeout: int | None = None) -> dict[str, Any]:
         default_headers = {"Content-Type": "application/json"}
         if headers:
             default_headers.update(headers)
@@ -697,9 +698,9 @@ class NetworkMixin:
             raise
 
     def get_json(self, url: str,
-                 params: Optional[Dict[str, Any]] = None,
-                 headers: Optional[Dict[str, str]] = None,
-                 timeout: Optional[int] = None) -> Dict[str, Any]:
+                 params: dict[str, Any] | None = None,
+                 headers: dict[str, str] | None = None,
+                 timeout: int | None = None) -> dict[str, Any]:
         if not url.startswith(("http://", "https://")) and self.base_url:
             url = urljoin(self.base_url, url)
         if params:
@@ -719,7 +720,7 @@ class DialogMixin:
     """弹窗处理"""
 
     @contextmanager
-    def expect_dialog(self, timeout: Optional[int] = None) -> Generator[Any, None, None]:
+    def expect_dialog(self, timeout: int | None = None) -> Generator[Any, None, None]:
         """
         等待对话框出现的上下文管理器。
         用法：
@@ -732,20 +733,20 @@ class DialogMixin:
         with self.page.expect_event("dialog", timeout=timeout) as dialog_info:
             yield dialog_info
 
-    def accept_dialog(self, timeout: Optional[int] = None) -> None:
+    def accept_dialog(self, timeout: int | None = None) -> None:
         """接受对话框（需在触发对话框后调用）"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         dialog = self.page.wait_for_event("dialog", timeout=timeout)
         logger.info(f"Accepting dialog with message: {dialog.message}")
         dialog.accept()
 
-    def dismiss_dialog(self, timeout: Optional[int] = None) -> None:
+    def dismiss_dialog(self, timeout: int | None = None) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         dialog = self.page.wait_for_event("dialog", timeout=timeout)
         logger.info(f"Dismissing dialog with message: {dialog.message}")
         dialog.dismiss()
 
-    def get_dialog_message(self, timeout: Optional[int] = None) -> str:
+    def get_dialog_message(self, timeout: int | None = None) -> str:
         """
         获取对话框消息并立即关闭对话框。
 
@@ -759,7 +760,7 @@ class DialogMixin:
         dialog.dismiss()  # 必须关闭，否则阻塞后续操作
         return message
 
-    def handle_dialog(self, accept: bool = True, timeout: Optional[int] = None) -> str:
+    def handle_dialog(self, accept: bool = True, timeout: int | None = None) -> str:
         """处理对话框并返回消息"""
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         dialog = self.page.wait_for_event("dialog", timeout=timeout)
@@ -778,7 +779,7 @@ class ScrollMixin:
 
     def scroll_to(self, selector: SelectorArg,
                   wait_for: str = "visible",
-                  timeout: Optional[int] = None,
+                  timeout: int | None = None,
                   **kwargs) -> None:
         timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         locator = self.find(selector, wait_for=wait_for, timeout=timeout, **kwargs)
@@ -798,9 +799,9 @@ class ScrollMixin:
 class ScreenshotMixin:
     """截图与调试"""
 
-    def screenshot(self, path: Optional[str] = None,
+    def screenshot(self, path: str | None = None,
                    full_page: bool = False,
-                   selector: Optional[SelectorArg] = None,
+                   selector: SelectorArg | None = None,
                    **kwargs) -> bytes:
         if selector:
             locator = self.resolve(selector)
@@ -832,7 +833,7 @@ class ScreenshotMixin:
             self.screenshot_on_failure(name=name)
             raise
 
-    def debug_info(self, selector: SelectorArg) -> Dict[str, Any]:
+    def debug_info(self, selector: SelectorArg) -> dict[str, Any]:
         """获取选择器的调试信息"""
         try:
             loc = self.resolve(selector)
@@ -869,35 +870,35 @@ class ExpectMixin:
         return playwright_expect(locator, **kwargs)
 
     # ----- 常用断言快捷方法 -----
-    def expect_visible(self, selector: SelectorArg, message: Optional[str] = None) -> None:
+    def expect_visible(self, selector: SelectorArg, message: str | None = None) -> None:
         """断言元素可见"""
         if message:
             self.expect(selector).to_be_visible(message=message)
         else:
             self.expect(selector).to_be_visible()
 
-    def expect_hidden(self, selector: SelectorArg, message: Optional[str] = None) -> None:
+    def expect_hidden(self, selector: SelectorArg, message: str | None = None) -> None:
         """断言元素不可见"""
         if message:
             self.expect(selector).to_be_hidden(message=message)
         else:
             self.expect(selector).to_be_hidden()
 
-    def expect_enabled(self, selector: SelectorArg, message: Optional[str] = None) -> None:
+    def expect_enabled(self, selector: SelectorArg, message: str | None = None) -> None:
         """断言元素启用"""
         if message:
             self.expect(selector).to_be_enabled(message=message)
         else:
             self.expect(selector).to_be_enabled()
 
-    def expect_disabled(self, selector: SelectorArg, message: Optional[str] = None) -> None:
+    def expect_disabled(self, selector: SelectorArg, message: str | None = None) -> None:
         """断言元素禁用"""
         if message:
             self.expect(selector).to_be_disabled(message=message)
         else:
             self.expect(selector).to_be_disabled()
 
-    def expect_checked(self, selector: SelectorArg, message: Optional[str] = None) -> None:
+    def expect_checked(self, selector: SelectorArg, message: str | None = None) -> None:
         """断言复选框/单选框选中"""
         if message:
             self.expect(selector).to_be_checked(message=message)
@@ -905,7 +906,7 @@ class ExpectMixin:
             self.expect(selector).to_be_checked()
 
     def expect_text(self, selector: SelectorArg, expected: str, exact: bool = False,
-                    message: Optional[str] = None) -> None:
+                    message: str | None = None) -> None:
         """断言元素文本包含或精确匹配"""
         locator = self.resolve(selector)
         if exact:
@@ -919,7 +920,7 @@ class ExpectMixin:
             else:
                 playwright_expect(locator).to_contain_text(expected)
 
-    def expect_value(self, selector: SelectorArg, expected: str, message: Optional[str] = None) -> None:
+    def expect_value(self, selector: SelectorArg, expected: str, message: str | None = None) -> None:
         """断言输入框的值"""
         locator = self.resolve(selector)
         if message:
@@ -927,7 +928,7 @@ class ExpectMixin:
         else:
             playwright_expect(locator).to_have_value(expected)
 
-    def expect_count(self, selector: SelectorArg, expected: int, message: Optional[str] = None) -> None:
+    def expect_count(self, selector: SelectorArg, expected: int, message: str | None = None) -> None:
         """断言匹配元素的数量"""
         locator = self.resolve(selector)
         if message:
@@ -935,7 +936,7 @@ class ExpectMixin:
         else:
             playwright_expect(locator).to_have_count(expected)
 
-    def expect_attribute(self, selector: SelectorArg, name: str, value: str, message: Optional[str] = None) -> None:
+    def expect_attribute(self, selector: SelectorArg, name: str, value: str, message: str | None = None) -> None:
         """断言元素属性值"""
         locator = self.resolve(selector)
         if message:
@@ -943,14 +944,14 @@ class ExpectMixin:
         else:
             playwright_expect(locator).to_have_attribute(name, value)
 
-    def expect_url(self, url: Union[str, re.Pattern], message: Optional[str] = None) -> None:
+    def expect_url(self, url: str | re.Pattern, message: str | None = None) -> None:
         """断言当前页面 URL"""
         if message:
             playwright_expect(self.page).to_have_url(url, message=message)
         else:
             playwright_expect(self.page).to_have_url(url)
 
-    def expect_title(self, title: Union[str, re.Pattern], message: Optional[str] = None) -> None:
+    def expect_title(self, title: str | re.Pattern, message: str | None = None) -> None:
         """断言当前页面标题"""
         if message:
             playwright_expect(self.page).to_have_title(title, message=message)
@@ -983,7 +984,7 @@ class BasePage(
     # 默认重试次数
     DEFAULT_RETRIES = 3
 
-    def __init__(self, page: Page, base_url: Optional[str] = None):
+    def __init__(self, page: Page, base_url: str | None = None):
         """
         初始化 BasePage
 
@@ -999,7 +1000,7 @@ class BasePage(
 
         # 页面元数据
         self._page_name = self.__class__.__name__
-        self._load_time: Optional[float] = None
+        self._load_time: float | None = None
 
         # frame 上下文深度（0 表示当前操作的是真实 Page）
         self._frame_depth = 0
@@ -1010,7 +1011,7 @@ class BasePage(
             self.DEFAULT_TIMEOUT = element_wait
 
         # 控制台日志（可选监听）
-        self._console_logs: List[str] = []
+        self._console_logs: list[str] = []
         self._console_handler = None  # 保存监听器引用，以便移除
 
     # ----- 控制台日志监听（可选）-----
@@ -1031,12 +1032,12 @@ class BasePage(
             self._console_handler = None
             logger.debug("Console listener stopped")
 
-    def console_logs(self) -> List[str]:
+    def console_logs(self) -> list[str]:
         """获取控制台日志（需先启动监听）"""
         return self._console_logs
 
     # ----- 实用工具 -----
-    def get_page_load_time(self) -> Optional[float]:
+    def get_page_load_time(self) -> float | None:
         return self._load_time
 
     def get_page_name(self) -> str:

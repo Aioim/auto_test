@@ -22,18 +22,16 @@ log_monitor.py - 实时日志监控器（密码泄露检测）
   $ nohup python log_monitor.py --log-dir /var/log/myapp > /var/log/log_monitor.log 2>&1 &
 """
 
-import re
-import time
-import sys
-import signal
 import argparse
-import platform
 import os
+import platform
+import re
+import signal
+import sys
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
-from threading import Thread, Event, RLock
-from datetime import datetime, timezone
-from typing import Dict, Optional, Tuple, List
+from threading import Event, RLock, Thread
 
 IS_WINDOWS = platform.system() == "Windows"
 
@@ -76,10 +74,10 @@ class RealtimeLogMonitor:
         self.check_interval = check_interval
         self.running = Event()
         self.running.set()
-        self.thread: Optional[Thread] = None
-        self.file_positions: Dict[Path, int] = {}
-        self.file_inodes: Dict[Path, int] = {}          # 跟踪 inode 用于检测文件轮转
-        self.file_line_numbers: Dict[Path, int] = {}    # 跟踪每个文件已处理的行数（绝对行号）
+        self.thread: Thread | None = None
+        self.file_positions: dict[Path, int] = {}
+        self.file_inodes: dict[Path, int] = {}          # 跟踪 inode 用于检测文件轮转
+        self.file_line_numbers: dict[Path, int] = {}    # 跟踪每个文件已处理的行数（绝对行号）
         self.lock = RLock()  # 保护上述三个字典
 
         # 加载额外白名单（环境变量）
@@ -126,7 +124,7 @@ class RealtimeLogMonitor:
         )
         self.thread.start()
         print(f"✅ Realtime log monitor started (watching {self.log_dir})")
-        print(f"   Press Ctrl+C to stop gracefully\n")
+        print("   Press Ctrl+C to stop gracefully\n")
 
     def stop(self, timeout: float = 2.0):
         """停止监控，并打印最终统计报告"""
@@ -247,7 +245,7 @@ class RealtimeLogMonitor:
         # 逐行读取新增内容，并记录绝对行号
         try:
             line_count = 0
-            with open(log_file, 'r', encoding='utf-8', errors='ignore') as f:
+            with open(log_file, encoding='utf-8', errors='ignore') as f:
                 f.seek(last_pos)
                 # 使用 enumerate 从 current_line+1 开始编号
                 for i, line in enumerate(f, start=current_line + 1):
@@ -267,12 +265,9 @@ class RealtimeLogMonitor:
 
     def _is_whitelisted(self, value: str) -> bool:
         """检查敏感值是否匹配白名单模式（如 UUID）"""
-        for pattern in self.whitelist_patterns:
-            if pattern.fullmatch(value):
-                return True
-        return False
+        return any(pattern.fullmatch(value) for pattern in self.whitelist_patterns)
 
-    def _scan_content(self, line: str, source_file: Path, lineno: int, leak_type: Optional[str] = None):
+    def _scan_content(self, line: str, source_file: Path, lineno: int, leak_type: str | None = None):
         """
         扫描单行内容，检测敏感信息。
         如果匹配到敏感模式，会调用 _handle_password_leak 并传入具体的异常类型。
@@ -298,7 +293,7 @@ class RealtimeLogMonitor:
         with self.stats_lock:
             self.stats['leaks_found'] += 1
 
-        timestamp = datetime.now(timezone.utc).isoformat()
+        timestamp = datetime.now(UTC).isoformat()
 
         # 控制台告警（stderr），不输出敏感值预览，只输出类型和位置
 

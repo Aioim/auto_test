@@ -1,10 +1,10 @@
-import os
 import fnmatch
-from typing import List, Iterator, Tuple, Optional
+import os
+from collections.abc import Iterator
 
 
 class FileFilter:
-    def __init__(self, project_root: str, custom_ignore_patterns: Optional[List[str]] = None):
+    def __init__(self, project_root: str, custom_ignore_patterns: list[str] | None = None):
         self.project_root = os.path.abspath(project_root)
         self.ignore_patterns = self._get_default_ignore_patterns()
 
@@ -15,7 +15,7 @@ class FileFilter:
         if os.path.exists(gitignore_path):
             self.ignore_patterns.extend(self._parse_gitignore(gitignore_path))
 
-    def _get_default_ignore_patterns(self) -> List[str]:
+    def _get_default_ignore_patterns(self) -> list[str]:
         return [
             "venv/",
             ".venv/",
@@ -50,10 +50,10 @@ class FileFilter:
             "*_test.py",
         ]
 
-    def _parse_gitignore(self, gitignore_path: str) -> List[str]:
+    def _parse_gitignore(self, gitignore_path: str) -> list[str]:
         patterns = []
         try:
-            with open(gitignore_path, 'r', encoding='utf-8') as f:
+            with open(gitignore_path, encoding='utf-8') as f:
                 for line in f:
                     line = line.strip()
                     if line and not line.startswith('#'):
@@ -78,7 +78,7 @@ class FileFilter:
 
         return False
 
-    def walk_filtered(self) -> Iterator[Tuple[str, str, str]]:
+    def walk_filtered(self) -> Iterator[tuple[str, str, str]]:
         for root, dirs, files in os.walk(self.project_root):
             dirs[:] = [d for d in dirs if not self._should_ignore_dir(d)]
 
@@ -100,14 +100,14 @@ class FileFilter:
                     return True
         return False
 
-    def get_python_files(self) -> List[str]:
+    def get_python_files(self) -> list[str]:
         python_files = []
         for _, _, full_path in self.walk_filtered():
             if full_path.endswith('.py'):
                 python_files.append(os.path.abspath(full_path))
         return python_files
 
-    def get_dependency_files(self) -> List[str]:
+    def get_dependency_files(self) -> list[str]:
         dep_files = []
         for _, _, full_path in self.walk_filtered():
             filename = os.path.basename(full_path)

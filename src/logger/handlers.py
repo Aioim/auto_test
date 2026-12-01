@@ -1,20 +1,17 @@
 """日志处理器工厂模块"""
 
-import logging
-import time
 import atexit
+import logging
+import os
 import signal
-from pathlib import Path
-from typing import Optional, Dict
 import threading
+from pathlib import Path
 
-# 直接导入依赖模块
 from config import settings
 
-LogConfig = settings.log
 from .formatters import SecurityFormatter
-import os
-import tempfile
+
+LogConfig = settings.log
 
 INITIALIZED_FLAG = "__logger_initialized__"
 
@@ -26,12 +23,12 @@ _initialized_dirs: set = set()
 
 class HandlerFactory:
     """日志处理器工厂"""
-    _handlers: Dict[int, logging.Handler] = {}
-    _refcount: Dict[int, int] = {}
+    _handlers: dict[int, logging.Handler] = {}
+    _refcount: dict[int, int] = {}
     _lock = threading.RLock()
 
     @classmethod
-    def _ensure_log_dir(cls, target_dir: Optional[Path] = None) -> Path:
+    def _ensure_log_dir(cls, target_dir: Path | None = None) -> Path:
         """确保日志目录存在"""
         global _initialized_dirs, _module_initialized, _module_lock, INITIALIZED_FLAG
         log_dir = (target_dir or LogConfig.log_dir).resolve()

@@ -6,14 +6,15 @@
 import json
 import sys
 import time
-from pathlib import Path
-from logger import log_security_event
+
 from config import PROJECT_ROOT
+from logger import log_security_event
+
 
 def verify_security_log():
     # 使用脚本所在目录作为基准，避免 CWD 问题
     sec_file = PROJECT_ROOT / "logs" / "security.log"
-    
+
     print("=" * 70)
     print("✅ Security Log Verification")
     print("=" * 70)
@@ -35,7 +36,7 @@ def verify_security_log():
     print("\n📝 Recording test events...")
     # 定义一个明显的敏感值用于验证掩码
     sensitive_value = "SUPER_SECRET_PASSWORD_123"
-    
+
     events = [
         ("test_event_1", "user1", "resource1", "success", {"key1": "value1"}),
         ("test_event_2", "user2", "resource2", "failed", {"password": sensitive_value, "token": "abc"}),
@@ -46,9 +47,9 @@ def verify_security_log():
 
     # 3. 强制刷新日志缓冲 (关键步骤)
     # 如果 utils.logger 提供了 flush 方法，请在这里调用
-    # 例如：flush_security_handlers() 
+    # 例如：flush_security_handlers()
     # 如果没有，短暂休眠给文件系统一点时间写入
-    time.sleep(0.5) 
+    time.sleep(0.5)
 
     # 4. 验证文件
     print(f"\n🔍 Checking {sec_file.name}...")
@@ -68,19 +69,18 @@ def verify_security_log():
     if len(lines) != len(events):
         print(f"❌ Line count mismatch: Expected {len(events)}, Got {len(lines)}")
         # 不直接返回，继续检查内容以便调试
-        # return False 
+        # return False
 
     # 5. 验证每行内容
     valid = True
     for i, line in enumerate(lines, 1):
         # 检查是否纯 JSON (排除常见的日志前缀)
         # 更稳健的方法是尝试直接解析，如果失败再检查前缀
-        if line.startswith(("WARNING", "INFO", "ERROR", "DEBUG", "[", "202")):
-            # 排除掉 JSON 本身以 [ 或 { 开头的情况，这里主要抓日志级别前缀
-            if not line.startswith("{"):
-                print(f"❌ Line {i}: Has log prefix (not pure JSON): {line[:50]}...")
-                valid = False
-                continue
+        # 排除掉 JSON 本身以 [ 或 { 开头的情况，这里主要抓日志级别前缀
+        if line.startswith(("WARNING", "INFO", "ERROR", "DEBUG", "[", "202")) and not line.startswith("{"):
+            print(f"❌ Line {i}: Has log prefix (not pure JSON): {line[:50]}...")
+            valid = False
+            continue
 
         # 验证 JSON 格式
         try:
@@ -103,9 +103,9 @@ def verify_security_log():
             # 如果存在 password 键，确认它被掩码了 (可选)
             if "password" in event:
                 val = event["password"]
-                if val != "***" and val != "******" and len(val) > 0: 
+                if val != "***" and val != "******" and len(val) > 0:
                     # 根据实际掩码策略调整，这里假设掩码后不是原值即可
-                    pass 
+                    pass
             print(f"✅ Line {i}: Valid JSON (action={event.get('action')})")
 
     # 6. 最终结果

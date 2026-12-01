@@ -1,8 +1,8 @@
 """指标收集模块"""
 
-import time
 import threading
-from typing import Dict, Any
+import time
+from typing import Any
 
 
 class LogMetrics:
@@ -24,7 +24,7 @@ class LogMetrics:
             cls._stats[key] = cls._stats.get(key, 0) + value
 
     @classmethod
-    def get_snapshot(cls) -> Dict[str, Any]:
+    def get_snapshot(cls) -> dict[str, Any]:
         """获取指标快照"""
         with cls._lock:
             uptime = time.time() - cls._start_time

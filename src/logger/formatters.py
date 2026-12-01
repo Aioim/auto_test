@@ -2,18 +2,20 @@
 日志格式化器模块
 提供安全格式化、彩色输出、JSON格式等
 """
+import inspect
+import json
 import logging
 import re
-import json
-from datetime import datetime, timezone
-from typing import Any
-import inspect
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from config import settings
-LogConfig = settings.log
+
 from .masking import mask_sensitive_data
 from .metrics import LogMetrics
+
+LogConfig = settings.log
 
 
 class SecurityFormatter(logging.Formatter):
@@ -123,7 +125,7 @@ class JSONFormatter(logging.Formatter):
         SecurityFormatter().format(safe_record)
 
         log_data = {
-            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": mask_sensitive_data(safe_record.getMessage()),
@@ -146,7 +148,7 @@ class JSONFormatter(logging.Formatter):
             return json.dumps({
                 "error": "JSON serialization failed",
                 "raw_msg": str(record.msg)[:200],
-                "timestamp": datetime.now(timezone.utc).isoformat()
+                "timestamp": datetime.now(UTC).isoformat()
             }, ensure_ascii=False)
 
 

@@ -92,9 +92,8 @@ auto_test/
 │   ├── beta.yaml          # 公测环境
 │   └── prod.yaml          # 生产环境
 ├── pages/                 # 页面对象层
-│   ├── components/        # 可复用组件
-│   │   ├── base_component.py
-│   │   ├── header.py
+│   ├── components/        # 可复用组件（附着于页面的局部 UI，无独立 URL）
+│   │   ├── __init__.py
 │   │   └── login_page.py
 │   ├── __init__.py
 │   ├── baidu_page.py      # 百度搜索页（含选择器与页面对象）
@@ -172,8 +171,8 @@ auto_test/
 │   │   ├── test_cache_utils.py
 │   │   ├── test_db_helper.py
 │   │   └── test_lazy_logger.py
-│   ├── conftest.py        # pytest 全局配置
-│   └── conftest1.py
+│   ├── conftest.py        # pytest 全局配置（--env、YAML 数据驱动）
+│   └── ...
 ├── .gitignore
 ├── README.md
 └── pyproject.toml         # 项目配置（包含pytest配置）
@@ -397,22 +396,46 @@ def test_with_error_monitoring(page):
 
 ### 环境变量
 
-支持以下环境变量：
+配置加载优先级（后者覆盖前者）：
+
+```
+environments/base.yaml  →  environments/{env}.yaml  →  环境变量/.env  →  命令行
+```
+
+环境变量只接受以下三类，其余系统变量（PATH/HOSTNAME/USERNAME 等）**不会**污染配置：
+
+| 形式 | 示例 | 说明 |
+|------|------|------|
+| 带前缀 | `AUTOTEST_BASE_URL` | 推荐写法，最安全 |
+| 带前缀+嵌套 | `AUTOTEST_BROWSER__HEADLESS=true` | 双下划线表示嵌套层级 |
+| 与配置字段同名 | `BASE_URL` / `ENV` | 仅限已知字段名 |
+
+常用变量：
 
 | 环境变量 | 描述 | 默认值 |
 |---------|------|-------|
-| `ENV` | 运行环境 | - |
-| `BASE_URL` | 基础 URL | - |
-| `API_BASE_URL` | API 基础 URL | - |
-| `BROWSER_HEADLESS` | 无头浏览器模式 | `false` |
-| `BROWSER_TYPE` | 浏览器类型 (chromium/webkit/firefox) | `chromium` |
-| `VIEWPORT_WIDTH` | 浏览器视口宽度 | 1920 |
-| `VIEWPORT_HEIGHT` | 浏览器视口高度 | 1080 |
-| `PAGE_LOAD_TIMEOUT` | 页面加载超时 (秒) | 30 |
-| `ELEMENT_WAIT_TIMEOUT` | 元素等待超时 (秒) | 10 |
-| `LOG_LEVEL` | 日志级别 | `info` |
-| `VIDEO_RECORDING` | 视频录制模式 (off/on/failed) | `failed` |
+| `ENV` | 运行环境（对应 `environments/{env}.yaml`） | `beta` |
+| `BASE_URL` | 被测系统基础 URL | 取 YAML |
+| `API_BASE_URL` | API 基础 URL | 取 YAML |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | 测试账号（别名映射到 `username`/`password`） | - |
+| `BROWSER__HEADLESS` | 无头模式 | `false` |
+| `BROWSER__TYPE` | 浏览器类型（chromium/webkit/firefox） | `chromium` |
+| `TIMEOUTS__PAGE_LOAD` | 页面加载超时（毫秒） | `30000` |
+| `TIMEOUTS__ELEMENT_WAIT` | 元素等待超时（毫秒） | `10000` |
+| `LOG__LOG_LEVEL` | 日志级别 | `INFO` |
+| `VIDEO_RECORDING` | 视频录制模式（off/on/failed） | `failed` |
 | `ENABLE_NETWORK_TRACING` | 启用网络跟踪 | `false` |
+
+命令行覆盖（优先级最高）：
+
+```bash
+pytest --env prod                          # 切换环境（会真正重新加载配置）
+```
+
+> **配置约定**：YAML / 环境变量中的键名必须与 `src/config/settings.py` 的
+> Pydantic 模型字段完全一致（小写下划线）。加载时会自动检测「疑似拼错」的键并
+> 发出警告（例如把 `log` 写成 `logging`），避免配置静默失效。
+
 
 ## 报告生成
 

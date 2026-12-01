@@ -1,19 +1,18 @@
-import json
+import asyncio
 import csv
+import json
 import random
 import string
-from datetime import datetime, timezone
-from typing import (
-    Any, Callable, Dict, List, Optional, Union, Protocol, runtime_checkable
-)
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-import asyncio
+from typing import Any, Protocol, runtime_checkable
+
+from faker import Faker
 from tqdm import tqdm as sync_tqdm
 from tqdm.asyncio import tqdm as async_tqdm
-from faker import Faker
 
-from config import settings
 from logger import logger
 
 
@@ -22,7 +21,7 @@ from logger import logger
 class GeneratorStrategy(Protocol):
     """生成策略协议 - 支持自定义生成逻辑"""
 
-    def generate(self, context: Optional[Dict[str, Any]] = None) -> Any:
+    def generate(self, context: dict[str, Any] | None = None) -> Any:
         ...
 
 
@@ -32,7 +31,7 @@ class TestDataGenerator:
 
     def __init__(self, locale: str = 'zh_CN'):
         self.faker: Faker = Faker(locale)
-        self._strategies: Dict[str, GeneratorStrategy] = {}
+        self._strategies: dict[str, GeneratorStrategy] = {}
         logger.info("TestDataGenerator initialized")
 
     # ---------- 基础类型生成 ----------
@@ -59,7 +58,7 @@ class TestDataGenerator:
         return random.random() < true_prob
 
     @staticmethod
-    def random_choice( choices: List[Any], weights: Optional[List[float]] = None) -> Any:
+    def random_choice( choices: list[Any], weights: list[float] | None = None) -> Any:
         """从列表中随机选择"""
         if weights:
             return random.choices(choices, weights=weights, k=1)[0]
@@ -70,7 +69,7 @@ class TestDataGenerator:
         """生成用户名"""
         return self.faker.user_name()
 
-    def generate_email(self, domain: Optional[str] = None) -> str:
+    def generate_email(self, domain: str | None = None) -> str:
         """生成邮箱地址"""
         if domain:
             username = self.faker.user_name()
@@ -93,7 +92,7 @@ class TestDataGenerator:
         """生成职位"""
         return self.faker.job()
 
-    def generate_credit_card(self) -> Dict[str, str]:
+    def generate_credit_card(self) -> dict[str, str]:
         """生成信用卡信息（测试用）"""
         return {
             "number": self.faker.credit_card_number(),
@@ -130,7 +129,7 @@ class TestDataGenerator:
             self,
             start_date: str = "-30y",
             end_date: str = "now",
-            tzinfo: Optional[timezone] = None
+            tzinfo: timezone | None = None
     ) -> datetime:
         """生成随机 datetime"""
         return self.faker.date_time_between(start_date=start_date, end_date=end_date, tzinfo=tzinfo)
@@ -162,9 +161,9 @@ class TestDataGenerator:
     # ---------- 复杂结构生成 ----------
     @staticmethod
     def generate_dict(
-            schema: Dict[str, Callable[[], Any]],
+            schema: dict[str, Callable[[], Any]],
             count: int = 1
-    ) -> Union[Dict[str, Any], List[Dict[str, Any]]]:
+    ) -> dict[str, Any] | list[dict[str, Any]]:
         """根据 schema 生成字典结构"""
 
         def _gen_one():
@@ -179,7 +178,7 @@ class TestDataGenerator:
             item_generator: Callable[[], Any],
             min_len: int = 1,
             max_len: int = 10
-    ) -> List[Any]:
+    ) -> list[Any]:
         """生成随机长度的列表"""
         length = self.random_int(min_len, max_len)
         return [item_generator() for _ in range(length)]
@@ -187,10 +186,10 @@ class TestDataGenerator:
     # ---------- 批量生成（同步）----------
     @staticmethod
     def batch_generate(
-            schema: Dict[str, Callable[[], Any]],
+            schema: dict[str, Callable[[], Any]],
             count: int = 100,
             show_progress: bool = True
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """批量生成结构化数据（同步）"""
         logger.info(f"Starting batch generation of {count} records")
 
@@ -209,17 +208,17 @@ class TestDataGenerator:
     # ---------- 异步批量生成 ----------
     @staticmethod
     async def batch_generate_async(
-            schema: Dict[str, Callable[[], Any]],
+            schema: dict[str, Callable[[], Any]],
             count: int = 100,
             concurrency: int = 10,
             show_progress: bool = True
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """异步批量生成数据，支持并发控制"""
         logger.info(f"Starting async batch generation of {count} records (concurrency={concurrency})")
 
         semaphore = asyncio.Semaphore(concurrency)
 
-        async def _generate_one() -> Dict[str, Any]:
+        async def _generate_one() -> dict[str, Any]:
             async with semaphore:
                 # 让出控制权以支持并发调度
                 await asyncio.sleep(0)
@@ -243,7 +242,7 @@ class TestDataGenerator:
         self._strategies[name] = strategy
         logger.debug(f"Registered custom strategy: {name}")
 
-    def use_strategy(self, name: str, context: Optional[Dict[str, Any]] = None) -> Any:
+    def use_strategy(self, name: str, context: dict[str, Any] | None = None) -> Any:
         """使用已注册的策略生成数据"""
         if name not in self._strategies:
             raise ValueError(f"Strategy '{name}' not registered")
@@ -252,7 +251,7 @@ class TestDataGenerator:
     # ---------- 数据导出 ----------
     @staticmethod
     def export_to_json(
-            data: Union[Dict, List],
+            data: dict | list,
             filepath: Path,
             indent: int = 2,
             ensure_ascii: bool = False
@@ -267,9 +266,9 @@ class TestDataGenerator:
 
     @staticmethod
     def export_to_csv(
-            data: List[Dict],
+            data: list[dict],
             filepath: Path,
-            fieldnames: Optional[List[str]] = None
+            fieldnames: list[str] | None = None
     ) -> None:
         """导出为 CSV 文件（utf-8-sig 兼容 Excel）"""
         if not data:
@@ -382,7 +381,7 @@ if __name__ == "__main__":
         prefix: str = "SEQ"
         counter: int = 0
 
-        def generate(self, context: Optional[Dict[str, Any]] = None) -> str:
+        def generate(self, context: dict[str, Any] | None = None) -> str:
             self.counter += 1
             return f"{self.prefix}{self.counter:06d}"
 

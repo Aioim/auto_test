@@ -4,13 +4,13 @@
 
 import hashlib
 from pathlib import Path
-from typing import List, Optional, Union
-from logger import logger
 
 import pathspec
 
+from logger import logger
 
-def compute_file_hash(file_path: Path, algorithm: str = "sha256") -> Optional[str]:
+
+def compute_file_hash(file_path: Path, algorithm: str = "sha256") -> str | None:
     """
     计算文件的哈希值。
 
@@ -53,7 +53,7 @@ def is_path_under(path: Path, parent: Path) -> bool:
         return False
 
 
-def parse_gitignore(gitignore_path: Path) -> List[str]:
+def parse_gitignore(gitignore_path: Path) -> list[str]:
     """
     解析 .gitignore 文件，返回模式行列表（原始字符串）。
 
@@ -73,7 +73,7 @@ def parse_gitignore(gitignore_path: Path) -> List[str]:
 
     patterns = []
     try:
-        with open(gitignore_path, "r", encoding="utf-8") as f:
+        with open(gitignore_path, encoding="utf-8") as f:
             for line in f:
                 line = line.rstrip("\n\r")
                 # 跳过空行和注释
@@ -86,7 +86,7 @@ def parse_gitignore(gitignore_path: Path) -> List[str]:
     return patterns
 
 
-def load_ignore_spec(project_root: Path, extra_patterns: Optional[List[str]] = None) -> pathspec.PathSpec:
+def load_ignore_spec(project_root: Path, extra_patterns: list[str] | None = None) -> pathspec.PathSpec:
     """
     加载项目的忽略规则规范，合并 .gitignore 与额外追加的模式。
 
@@ -106,7 +106,7 @@ def load_ignore_spec(project_root: Path, extra_patterns: Optional[List[str]] = N
     return pathspec.PathSpec.from_lines("gitwildmatch", patterns)
 
 
-def matches_ignore_pattern(rel_path: str, spec: Union[pathspec.PathSpec, List[str]]) -> bool:
+def matches_ignore_pattern(rel_path: str, spec: pathspec.PathSpec | list[str]) -> bool:
     """
     判断相对路径是否匹配忽略规则。
 
@@ -130,9 +130,9 @@ def matches_ignore_pattern(rel_path: str, spec: Union[pathspec.PathSpec, List[st
 
 def find_files(
         root: Path,
-        patterns: List[str],
-        ignore_spec: Optional[pathspec.PathSpec] = None,
-) -> List[Path]:
+        patterns: list[str],
+        ignore_spec: pathspec.PathSpec | None = None,
+) -> list[Path]:
     """
     在根目录下递归查找匹配模式的文件，并应用忽略规则。
 
@@ -144,7 +144,7 @@ def find_files(
     Returns:
         符合条件的文件路径列表。
     """
-    files: List[Path] = []
+    files: list[Path] = []
     for pattern in patterns:
         for path in root.rglob(pattern):
             if not path.is_file():

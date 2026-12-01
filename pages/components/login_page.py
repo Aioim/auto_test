@@ -3,8 +3,9 @@
 """
 
 from playwright.sync_api import Page, TimeoutError
-from logger import logger
+
 from config import settings
+from logger import logger
 
 
 def login_page(page: Page, username: str, password: str, env: str = "beta", **kwargs) -> None:
@@ -34,10 +35,10 @@ def login_page(page: Page, username: str, password: str, env: str = "beta", **kw
     # 等待表单加载
     try:
         page.wait_for_selector(username_sel, state="visible", timeout=10000)
-    except TimeoutError:
+    except TimeoutError as e:
         # 可能已被重定向或页面异常，尝试截图
         page.screenshot(path="login_error.png")
-        raise RuntimeError(f"登录表单未加载，当前 URL: {page.url}")
+        raise RuntimeError(f"登录表单未加载，当前 URL: {page.url}") from e
 
     # 填写并提交
     page.fill(username_sel, username)

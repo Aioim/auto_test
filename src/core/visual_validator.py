@@ -3,11 +3,12 @@
 
 提供图像比较、差异分析和视觉回归测试功能
 """
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
 import cv2
 import numpy as np
-from pathlib import Path
-from typing import Optional, Dict, Any, List, Union
-from enum import Enum
 
 # 尝试导入可选依赖
 try:
@@ -16,7 +17,7 @@ try:
 except ImportError:
     _SSIM_AVAILABLE = False
 
-from config import settings, PROJECT_ROOT
+from config import PROJECT_ROOT, settings
 from logger import logger
 
 
@@ -37,10 +38,10 @@ class VisualValidator:
 
     def __init__(
         self,
-        baseline_dir: Optional[str] = None,
-        test_dir: Optional[str] = None,
-        diff_dir: Optional[str] = None,           # 修正类型注解
-        threshold: Optional[float] = None,
+        baseline_dir: str | None = None,
+        test_dir: str | None = None,
+        diff_dir: str | None = None,           # 修正类型注解
+        threshold: float | None = None,
         algorithm: ComparisonAlgorithm = ComparisonAlgorithm.SSIM
     ):
         """
@@ -80,8 +81,8 @@ class VisualValidator:
         threshold: float,
         test_path: Path,
         baseline_path: Path,
-        diff_path: Optional[Path] = None
-    ) -> Dict[str, Any]:
+        diff_path: Path | None = None
+    ) -> dict[str, Any]:
         """构建统一的验证结果字典，减少重复代码"""
         return {
             "success": success,
@@ -96,10 +97,10 @@ class VisualValidator:
     def validate(
         self,
         test_image_name: str,
-        baseline_image_name: Optional[str] = None,
-        threshold: Optional[float] = None,
+        baseline_image_name: str | None = None,
+        threshold: float | None = None,
         generate_diff: bool = True
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         验证测试图像与基准图像的相似度
 
@@ -301,7 +302,7 @@ class VisualValidator:
         return float(np.clip(similarity, 0.0, 1.0))
 
     @staticmethod
-    def _generate_diff_image(img1: np.ndarray, img2: np.ndarray, output_path: Path) -> Optional[Path]:
+    def _generate_diff_image(img1: np.ndarray, img2: np.ndarray, output_path: Path) -> Path | None:
         """
         生成差异图像，兼容灰度图
 
@@ -317,10 +318,7 @@ class VisualValidator:
             diff = cv2.absdiff(img1, img2)
 
             # 处理灰度图
-            if len(diff.shape) == 3:
-                gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
-            else:
-                gray = diff
+            gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY) if len(diff.shape) == 3 else diff
 
             _, thresh = cv2.threshold(gray, 30, 255, cv2.THRESH_BINARY)
             contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -349,7 +347,7 @@ class VisualValidator:
             logger.error(f"生成差异图像失败: {e}")
             return None
 
-    def update_baseline(self, test_image_name: str, baseline_image_name: Optional[str] = None) -> bool:
+    def update_baseline(self, test_image_name: str, baseline_image_name: str | None = None) -> bool:
         """将测试图像更新为基准图像"""
         if not baseline_image_name:
             baseline_image_name = test_image_name
@@ -373,7 +371,7 @@ class VisualValidator:
             logger.error(f"更新基准图像失败: {e}", exc_info=True)
             return False
 
-    def validate_directory(self, threshold: Optional[float] = None) -> Dict[str, Any]:
+    def validate_directory(self, threshold: float | None = None) -> dict[str, Any]:
         """验证整个目录中的图像"""
         test_images = [f for f in self.test_dir.iterdir() if f.suffix.lower() in ('.png', '.jpg', '.jpeg')]
         results = []
@@ -400,11 +398,11 @@ class VisualValidator:
             f"目录验证完成: 总计 {len(test_images)}, 通过 {passed}, 失败 {failed}, 通过率 {summary['pass_rate']:.2f}%")
         return summary
 
-    def get_baseline_images(self) -> List[str]:
+    def get_baseline_images(self) -> list[str]:
         """获取所有基准图像文件名"""
         return [f.name for f in self.baseline_dir.iterdir() if f.suffix.lower() in ('.png', '.jpg', '.jpeg')]
 
-    def get_test_images(self) -> List[str]:
+    def get_test_images(self) -> list[str]:
         """获取所有测试图像文件名"""
         return [f.name for f in self.test_dir.iterdir() if f.suffix.lower() in ('.png', '.jpg', '.jpeg')]
 
@@ -412,9 +410,9 @@ class VisualValidator:
 # 便捷函数
 def validate_screenshot(
     screenshot_path: str,
-    baseline_path: Optional[str] = None,
+    baseline_path: str | None = None,
     threshold: float = 0.92
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """便捷函数：验证单个截图"""
     validator = VisualValidator()
     screenshot_name = Path(screenshot_path).name
@@ -424,7 +422,7 @@ def validate_screenshot(
 
 def update_baseline(
     screenshot_path: str,
-    baseline_path: Optional[str] = None
+    baseline_path: str | None = None
 ) -> bool:
     """便捷函数：更新基准图像"""
     validator = VisualValidator()

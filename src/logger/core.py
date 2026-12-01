@@ -6,29 +6,30 @@
 - 修复 log_security_event 的 JSON 序列化问题
 """
 import hashlib
-import time
-import sys
-import traceback
 import json
+import os
+import sys
+import time
+import traceback
+from collections.abc import Callable
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from functools import wraps
-from contextlib import contextmanager
-from typing import Optional, Dict, Any, Callable, Tuple
-from urllib.parse import urlparse, parse_qs
 from typing import NamedTuple
+from urllib.parse import parse_qs, urlparse
+
+from config import settings
+
+from .helpers import _get_actual_module_name, _get_caller_info
+from .lazy import LazyLogger
+
+LogConfig = settings.log
 
 
 class ParsedURL(NamedTuple):
     path: str
     params: dict
     full: str
-import os
-from datetime import datetime, timezone
-
-from config import settings
-LogConfig = settings.log
-from .masking import mask_sensitive_data
-from .helpers import _get_actual_module_name, _get_caller_info
-from .lazy import LazyLogger
 
 
 class RequestLogger:
@@ -39,7 +40,7 @@ class RequestLogger:
         self.logger = logger or LazyLogger.get("api")
 
     @staticmethod
-    def _get_business_caller() -> Tuple[str, str, int]:
+    def _get_business_caller() -> tuple[str, str, int]:
         """
         精准获取业务代码调用位置（跳过框架层）
         优化：使用 inspect.getmodule 判断模块名，避免路径字符串误判
@@ -112,7 +113,7 @@ class RequestLogger:
         return ParsedURL(parsed_url.path or '/', params, url)
 
     @staticmethod
-    def _format_params(params: Dict, max_len: int = 80) -> str:
+    def _format_params(params: dict, max_len: int = 80) -> str:
         if not params:
             return ""
 
@@ -162,16 +163,14 @@ def log_performance(
                 msg = f"{actual_module}.{func.__name__} {duration_ms:.2f}ms"
                 if mark_slow and duration_ms >= threshold_ms:
                     msg += " [SLOW]"
-                try:
+                # 避免日志记录失败影响业务
+                with suppress(Exception):
                     log.log(level, msg)
-                except Exception:
-                    # 避免日志记录失败影响业务
-                    pass
         return wrapper
     return decorator
 
 
-def log_exception(logger_param=None, exc: Optional[Exception] = None, context: str = ""):
+def log_exception(logger_param=None, exc: Exception | None = None, context: str = ""):
     log = logger_param or LazyLogger.get("automation")
     try:
         if exc is None:
@@ -193,7 +192,7 @@ def log_security_event(
     user: str = "unknown",
     resource: str = "",
     status: str = "success",
-    details: Optional[Dict] = None
+    details: dict | None = None
 ) -> bool:
     """安全事件记录（混合格式：前缀 + JSON）"""
     log = LazyLogger.get("security")
@@ -211,7 +210,7 @@ def log_security_event(
             "user": user,
             "resource": resource,
             "status": status,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "ip": os.getenv("CLIENT_IP", "unknown"),
             "env": settings.env,
             "details": safe_details
@@ -262,7 +261,6 @@ def log_duration(step_name: str, logger_param=None, threshold_ms: float = 50.0):
         msg = f"END {step_name} {duration_ms:.2f}ms"
         if duration_ms >= threshold_ms:
             msg += " [SLOW]"
-        try:
+        # 计时收尾的日志失败不应影响被包裹的业务代码
+        with suppress(Exception):
             log.info(msg)
-        except Exception:
-            pass

@@ -2,10 +2,8 @@
 用户管理 API 测试
 演示如何使用 APIClient、fixtures 和 YAML 数据驱动
 """
-import pytest
 import allure
-from jsonschema import validate, ValidationError
-from logger import logger
+import pytest
 
 
 # ==================== 基础功能测试 ====================

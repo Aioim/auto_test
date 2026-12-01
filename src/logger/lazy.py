@@ -3,11 +3,12 @@
 import logging
 import sys
 import threading
-from datetime import datetime, timezone
-from typing import Dict, Any
+from contextlib import suppress
+from datetime import UTC, datetime
+from typing import Any
 
 # 使用模块级别的变量来存储日志实例，这样即使模块被多次导入，这些变量也不会被重新初始化
-_module_instances: Dict[str, Any] = {}
+_module_instances: dict[str, Any] = {}
 _module_lock = threading.Lock()
 
 
@@ -22,14 +23,15 @@ class LazyLogger:
         with _module_lock:
             if name not in _module_instances:
                 # 导入依赖
-                from .handlers import HandlerFactory
-                from .formatters import SecurityFormatter, ColoredFormatter
-                from .filters import SensitiveDataFilter, SecurityAuditFilter
                 from config import settings
+
+                from .filters import SecurityAuditFilter, SensitiveDataFilter
+                from .formatters import SecurityFormatter
+                from .handlers import HandlerFactory
                 LogConfig = settings.log
 
                 logger = logging.getLogger(name)
-                
+
                 # 清理旧处理器
                 if logger.handlers:
                     handlers = logger.handlers[:]
@@ -55,7 +57,7 @@ class LazyLogger:
                     )
                     handler.setFormatter(formatter)
                     logger.addHandler(handler)
-                
+
                 # 添加文件处理器
                 if kwargs.get('log_to_file', True):
                     # 主日志器：test_run.log
@@ -86,7 +88,7 @@ class LazyLogger:
                 if name == "automation" and not LogConfig.quiet:
                     logger.info("=" * 70)
                     logger.info(f"[OK] Secure Logger | Env: {settings.env} | Level: {logging.getLevelName(level)}")
-                    logger.info(f"[TIME] UTC: {datetime.now(timezone.utc).isoformat()}")
+                    logger.info(f"[TIME] UTC: {datetime.now(UTC).isoformat()}")
                     logger.info("=" * 70)
 
                 _module_instances[name] = logger
@@ -100,10 +102,9 @@ class LazyLogger:
             for logger in _module_instances.values():
                 if hasattr(logger, 'handlers'):
                     for handler in logger.handlers:
-                        try:
+                        # 关闭失败不应中断其余 handler 的清理
+                        with suppress(Exception):
                             handler.close()
-                        except Exception:
-                            pass
                 # 从 logging 模块内部注册表中移除
                 if hasattr(logger, 'name'):
                     logging.Logger.manager.loggerDict.pop(logger.name, None)

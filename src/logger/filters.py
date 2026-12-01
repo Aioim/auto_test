@@ -5,6 +5,7 @@
 import logging
 
 from config import settings
+
 from .masking import mask_sensitive_data
 from .metrics import LogMetrics
 

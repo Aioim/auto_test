@@ -12,12 +12,11 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Optional, Tuple, Set
+
 from cryptography.fernet import InvalidToken
 
+from logger import logger, security_logger
 from security.secrets_manager import SecretsManager
-from security.secret_str import SecretStr
-from logger import security_logger, logger
 
 
 class SecureEnvLoader:
@@ -26,19 +25,19 @@ class SecureEnvLoader:
     ENC_PATTERN = re.compile(r'^ENC\[(?P<value>[A-Za-z0-9_\-+=/]+)\]$')
     MAX_ENC_LENGTH = 1024  # Fernet token 通常小于 200 字节
 
-    SECRET_KEY_PATTERNS: Set[str] = {
+    SECRET_KEY_PATTERNS: set[str] = {
         'password', 'pwd', 'secret', 'key', 'token', 'credential',
         'api_key', 'access_key', 'secret_key', 'webhook_secret',
         'private_key', 'cert', 'certificate'
     }
 
-    def __init__(self, env_file: Optional[Path] = None):
+    def __init__(self, env_file: Path | None = None):
         self.env_file = env_file or Path('.env')
         self.secrets_manager = SecretsManager()
-        self._loaded_values: Dict[str, str] = {}
-        self._decryption_errors: Dict[str, str] = {}
+        self._loaded_values: dict[str, str] = {}
+        self._decryption_errors: dict[str, str] = {}
 
-    def load(self, override: bool = False) -> Dict[str, str]:
+    def load(self, override: bool = False) -> dict[str, str]:
         if not self.env_file.exists():
             logger.warning("Env file not found: %s", self.env_file)
             return {}
@@ -84,21 +83,21 @@ class SecureEnvLoader:
 
         return self._loaded_values
 
-    def _read_env_lines(self) -> list[Tuple[int, str]]:
+    def _read_env_lines(self) -> list[tuple[int, str]]:
         lines = []
-        with open(self.env_file, 'r', encoding='utf-8') as f:
+        with open(self.env_file, encoding='utf-8') as f:
             for idx, line in enumerate(f, 1):
                 lines.append((idx, line.rstrip('\n\r')))
         return lines
 
-    def _parse_env_lines(self, lines: list[Tuple[int, str]]) -> Dict[str, str]:
+    def _parse_env_lines(self, lines: list[tuple[int, str]]) -> dict[str, str]:
         env_vars = {}
         current_key = None
         current_value = []
         in_quotes = False
         quote_char = None
 
-        for line_no, line in lines:
+        for _line_no, line in lines:
             stripped = line.strip()
             if not stripped or stripped.startswith('#'):
                 continue
@@ -176,7 +175,7 @@ class SecureEnvLoader:
         # 默认截断
         return value if len(value) < 20 else f"{value[:15]}..."
 
-    def _log_load_summary(self, plain_fields: Dict, encrypted_fields: Dict):
+    def _log_load_summary(self, plain_fields: dict, encrypted_fields: dict):
         total = len(plain_fields) + len(encrypted_fields)
         failed = len(self._decryption_errors)
         success_enc = len(encrypted_fields) - failed
@@ -222,7 +221,7 @@ class SecureEnvLoader:
 
 # ========== 全局便捷函数 ==========
 
-def load_secure_dotenv(dotenv_path: Optional[str] = None, override: bool = False) -> bool:
+def load_secure_dotenv(dotenv_path: str | None = None, override: bool = False) -> bool:
     env_path = Path(dotenv_path) if dotenv_path else Path('.env')
     loader = SecureEnvLoader(env_path)
     loader.load(override=override)

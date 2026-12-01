@@ -1,8 +1,9 @@
 import re
 from enum import Enum
-from typing import Dict, List, Optional, Union
 
-from playwright.sync_api import Page, Locator, TimeoutError as PlaywrightTimeoutError, Error as PlaywrightError
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Locator, Page
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from logger import logger
 
@@ -26,7 +27,7 @@ class TableHelper:
     def _apply_text_filter(
             self,
             locator: Locator,
-            text: Union[str, re.Pattern],
+            text: str | re.Pattern,
             mode: MatchMode
     ) -> Locator:
         """根据匹配模式对定位器应用文本过滤"""
@@ -56,8 +57,8 @@ class TableHelper:
 
     def get_row_locator(
             self,
-            search_conditions: Dict[str, Union[str, re.Pattern]],
-            row_selector: Optional[str] = None,
+            search_conditions: dict[str, str | re.Pattern],
+            row_selector: str | None = None,
             mode: MatchMode = MatchMode.PARTIAL
     ) -> Locator:
         """根据多条件获取行定位器"""
@@ -76,10 +77,10 @@ class TableHelper:
 
     def click_row_action(
             self,
-            search_conditions: Dict[str, Union[str, re.Pattern]],
+            search_conditions: dict[str, str | re.Pattern],
             action_text: str,
-            row_selector: Optional[str] = None,
-            timeout: Optional[float] = 5000,
+            row_selector: str | None = None,
+            timeout: float | None = 5000,
             max_retries: int = 3,
             mode: MatchMode = MatchMode.PARTIAL,
             retry_interval: int = 1000
@@ -115,17 +116,17 @@ class TableHelper:
             if attempt < max_retries:
                 self.page.wait_for_timeout(retry_interval)
             else:
-                logger.error(f"❌ 达到最大重试次数，操作失败")
+                logger.error("❌ 达到最大重试次数，操作失败")
                 raise last_exception or RuntimeError("未知错误导致操作失败")
 
         return False
 
     def click_row_by_columns(
             self,
-            column_conditions: Dict[int, Union[str, re.Pattern]],
+            column_conditions: dict[int, str | re.Pattern],
             action_text: str,
             row_selector: str = "tr",
-            timeout: Optional[float] = 5000,
+            timeout: float | None = 5000,
             mode: MatchMode = MatchMode.EXACT
     ) -> bool:
         """基于列索引精确/部分/正则匹配"""
@@ -153,12 +154,12 @@ class TableHelper:
 
     def get_row_data(
             self,
-            search_conditions: Dict[str, Union[str, re.Pattern]],
-            row_selector: Optional[str] = None,
-            timeout: Optional[float] = 5000,
+            search_conditions: dict[str, str | re.Pattern],
+            row_selector: str | None = None,
+            timeout: float | None = 5000,
             mode: MatchMode = MatchMode.PARTIAL,
-            max_rows: Optional[int] = None
-    ) -> List[List[str]]:
+            max_rows: int | None = None
+    ) -> list[list[str]]:
         """获取所有匹配行的单元格文本数据"""
         if not search_conditions:
             logger.warning("查询条件为空")
@@ -181,9 +182,9 @@ class TableHelper:
 
     def verify_row_exists(
             self,
-            search_conditions: Dict[str, Union[str, re.Pattern]],
-            row_selector: Optional[str] = None,
-            timeout: Optional[float] = 3000,
+            search_conditions: dict[str, str | re.Pattern],
+            row_selector: str | None = None,
+            timeout: float | None = 3000,
             mode: MatchMode = MatchMode.PARTIAL
     ) -> bool:
         """验证行是否存在"""
@@ -205,9 +206,9 @@ class TableHelper:
 
     def count_matching_rows(
             self,
-            search_conditions: Dict[str, Union[str, re.Pattern]],
-            row_selector: Optional[str] = None,
-            timeout: Optional[float] = 3000,
+            search_conditions: dict[str, str | re.Pattern],
+            row_selector: str | None = None,
+            timeout: float | None = 3000,
             mode: MatchMode = MatchMode.PARTIAL
     ) -> int:
         """统计匹配的行数"""
@@ -233,7 +234,7 @@ class TableHelper:
 
 def click_table_row(
         page: Page,
-        conditions: Dict[str, Union[str, re.Pattern]],
+        conditions: dict[str, str | re.Pattern],
         action: str,
         **kwargs
 ) -> bool:

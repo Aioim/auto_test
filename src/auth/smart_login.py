@@ -8,21 +8,22 @@
 - 批量执行任务、装饰器、上下文管理器等便捷用法
 """
 
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional, Any, Tuple, List, Dict
+from typing import Any
 
-from playwright.sync_api import Page, Browser, BrowserContext, sync_playwright, Playwright
+from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 
 from config import settings
-from pages.components.login_page import login_page
-from logger import logger
 from core.cache_utils import (
     get_storage_state_path,
     is_storage_state_valid,
     save_storage_state,
     wait_for_login_success,
 )
+from logger import logger
+from pages.components.login_page import login_page
 
 # 常量定义
 DEFAULT_LOGIN_SUCCESS_TIMEOUT = 3000  # 毫秒
@@ -59,10 +60,10 @@ class SmartLogin:
         self.env = env or getattr(settings, "env", "beta")
 
         # 浏览器相关属性
-        self.playwright: Optional[Playwright] = None
-        self.browser: Optional[Browser] = None
-        self.context: Optional[BrowserContext] = None
-        self.page: Optional[Page] = None
+        self.playwright: Playwright | None = None
+        self.browser: Browser | None = None
+        self.context: BrowserContext | None = None
+        self.page: Page | None = None
         self.is_browser_started = False
 
         # 验证必要配置项
@@ -79,7 +80,7 @@ class SmartLogin:
         # 可以继续添加其他必要配置校验
 
     @staticmethod
-    def _build_context_options() -> Dict[str, Any]:
+    def _build_context_options() -> dict[str, Any]:
         """安全构建浏览器上下文参数，提供合理默认值"""
         browser_cfg = getattr(settings, 'browser', None) or {}
         return {
@@ -236,7 +237,7 @@ class SmartLogin:
             return self.page
         except Exception as e:
             self.stop_browser()
-            raise RuntimeError(f"智能登录失败: {e}")
+            raise RuntimeError(f"智能登录失败: {e}") from e
 
     # ==================== 任务执行便捷方法 ====================
     def execute_with_login(self, task_func: Callable[[Page, BrowserContext, Any], Any], *args, **kwargs) -> Any:
@@ -261,7 +262,7 @@ class SmartLogin:
         finally:
             self.stop_browser()
 
-    def execute_multiple_tasks(self, tasks: List[Callable[[Page, BrowserContext], Any]]) -> List[Dict[str, Any]]:
+    def execute_multiple_tasks(self, tasks: list[Callable[[Page, BrowserContext], Any]]) -> list[dict[str, Any]]:
         """
         批量执行多个任务，每个任务独立启动浏览器（共用账号）
         收集每个任务的结果和异常
@@ -285,7 +286,7 @@ class SmartLogin:
         return results
 
     # ==================== 上下文管理器支持 ====================
-    def __enter__(self) -> Tuple[Page, BrowserContext]:
+    def __enter__(self) -> tuple[Page, BrowserContext]:
         """支持 with 语句：自动登录并返回 (page, context)"""
         try:
             self.start_browser()
@@ -293,7 +294,7 @@ class SmartLogin:
             return page, self.context
         except Exception as e:
             self.stop_browser()
-            raise RuntimeError(f"登录失败: {e}")
+            raise RuntimeError(f"登录失败: {e}") from e
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
         """退出 with 块时自动关闭浏览器"""

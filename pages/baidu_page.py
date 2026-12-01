@@ -144,6 +144,5 @@ if __name__ == '__main__':
         page = context.new_page()
         baidu_page = BaiduPage(page)
         baidu_page.open()
-        baidu_page.search('111111111')
-
-        page.pause()
+        baidu_page.search("Playwright")
+        print("[OK] 搜索结果数:", len(baidu_page.all_texts(search_results)))

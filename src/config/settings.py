@@ -19,7 +19,7 @@ import os
 import sys
 import warnings
 from pathlib import Path
-from typing import Any, ClassVar, Dict, List, Literal, Optional, Set
+from typing import Any, ClassVar, Literal
 
 from dotenv import load_dotenv
 from pydantic import (
@@ -50,7 +50,7 @@ if _DOTENV_PATH.exists():
 try:
     from dotenv import dotenv_values as _dotenv_values
 
-    _DOTENV_VALUES: Dict[str, str] = {
+    _DOTENV_VALUES: dict[str, str] = {
         str(k).lower(): str(v)
         for k, v in (_dotenv_values(_DOTENV_PATH) or {}).items()
         if v is not None
@@ -61,7 +61,7 @@ except Exception:  # pragma: no cover - .env 缺失或格式异常时不影响�
 _DOTENV_KEYS: frozenset = frozenset(_DOTENV_VALUES)
 
 
-def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """递归合并两个字典（override 优先），不修改入参"""
     result = dict(base)
     for key, value in override.items():
@@ -120,7 +120,7 @@ class BrowserConfig(BaseModel):
     type: Literal["chromium", "firefox", "webkit"] = "chromium"
     headless: bool = False
     enable_js: bool = True
-    permissions: List[str] = Field(
+    permissions: list[str] = Field(
         default_factory=lambda: ["geolocation", "notifications", "clipboard-read"]
     )
     locale: str = "zh-CN"
@@ -129,7 +129,7 @@ class BrowserConfig(BaseModel):
     auth_dir: str = "output/auth_dir"
     cache_dir: str = ".browser_cache"
     slow_mo: int = 0
-    args: List[str] = Field(default_factory=list)
+    args: list[str] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="allow")
 
@@ -182,7 +182,7 @@ class LogConfig(BaseModel):
     structured: bool = False  # 是否输出结构化日志（JSON）
 
     # 敏感字段名集合（供 masking 复用，避免与 api_client 重复定义）
-    SENSITIVE_KEYS: ClassVar[Set[str]] = {
+    SENSITIVE_KEYS: ClassVar[set[str]] = {
         "password", "pwd", "pass", "secret", "token", "api_key", "apikey",
         "authorization", "cookie", "x-api-key", "access_token", "refresh_token",
         "new_password", "old_password", "confirm_password", "credit_card",
@@ -251,17 +251,17 @@ class AppConfig(BaseModel):
     enable_network_tracing: bool = False
 
     # ----- 凭据（exclude=True：不参与 model_dump / to_yaml，避免泄露）-----
-    username: Optional[str] = Field(default=None, exclude=True)
-    password: Optional[str] = Field(default=None, exclude=True)
-    api_secret_key: Optional[str] = Field(default=None, exclude=True)
-    oauth_client_id: Optional[str] = None
-    oauth_client_secret: Optional[str] = Field(default=None, exclude=True)
+    username: str | None = Field(default=None, exclude=True)
+    password: str | None = Field(default=None, exclude=True)
+    api_secret_key: str | None = Field(default=None, exclude=True)
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = Field(default=None, exclude=True)
 
     # ----- 登录与缓存（cache_utils / smart_login 消费）-----
     login_enabled: bool = True
-    login_success_selector: Optional[str] = None
+    login_success_selector: str | None = None
     login_timeout: int = 10000
-    auth_cookie_names: List[str] = Field(
+    auth_cookie_names: list[str] = Field(
         default_factory=lambda: ["sessionid", "token", "auth_token", "jwt"]
     )
     browser_state_cache_enabled: bool = True
@@ -281,7 +281,7 @@ class AppConfig(BaseModel):
 
     # 显式别名：环境变量名 -> 配置路径（点号表示嵌套）
     # 仅白名单内的变量才会进入配置，避免 PATH/HOSTNAME 等系统变量污染
-    ENV_ALIASES: ClassVar[Dict[str, str]] = {
+    ENV_ALIASES: ClassVar[dict[str, str]] = {
         "admin_username": "username",
         "admin_password": "password",
         "api_secret_key": "api_secret_key",
@@ -317,7 +317,7 @@ class AppConfig(BaseModel):
 
     # ----- 环境变量解析 -----
     @staticmethod
-    def _assign(target: Dict[str, Any], path: List[str], value: Any) -> None:
+    def _assign(target: dict[str, Any], path: list[str], value: Any) -> None:
         """按路径把值写入嵌套字典"""
         cursor = target
         for part in path[:-1]:
@@ -328,7 +328,7 @@ class AppConfig(BaseModel):
         cursor[path[-1]] = value
 
     @classmethod
-    def from_env(cls) -> Dict[str, Any]:
+    def from_env(cls) -> dict[str, Any]:
         """
         从环境变量构建配置覆盖字典。
 
@@ -338,9 +338,9 @@ class AppConfig(BaseModel):
             3. 与顶层字段同名：ENV / BASE_URL / DEBUG / USERNAME
         """
         known = set(cls.model_fields.keys())
-        env_data: Dict[str, Any] = {}
+        env_data: dict[str, Any] = {}
         # ADMIN_* 别名代表管理员专用凭据，优先级高于普通同名变量
-        admin_data: Dict[str, Any] = {}
+        admin_data: dict[str, Any] = {}
 
         for key, raw in os.environ.items():
             low = key.lower()
@@ -402,14 +402,14 @@ class AppConfig(BaseModel):
             return value
 
     @classmethod
-    def from_env_full(cls) -> "AppConfig":
+    def from_env_full(cls) -> AppConfig:
         """从环境变量构建完整 AppConfig（含默认值），主要用于测试"""
         default_instance = cls()
         merged = deep_merge(default_instance.model_dump(), cls.from_env())
         return cls(**merged)
 
     @classmethod
-    def find_suspicious_keys(cls, data: Dict[str, Any]) -> Dict[str, str]:
+    def find_suspicious_keys(cls, data: dict[str, Any]) -> dict[str, str]:
         """
         找出疑似拼错的顶层键（如把 ``log`` 写成 ``logging``）。
 
@@ -417,7 +417,7 @@ class AppConfig(BaseModel):
             {错误键: 最接近的正确键}
         """
         known = set(cls.model_fields.keys())
-        suspicious: Dict[str, str] = {}
+        suspicious: dict[str, str] = {}
         for key in data:
             if key in known or key.startswith("_"):
                 continue
@@ -438,9 +438,9 @@ class AppConfig(BaseModel):
 class ConfigManager:
     """统一配置管理器 - 聚合 YAML、环境变量、命令行覆盖"""
 
-    _instance: ClassVar[Optional["ConfigManager"]] = None
+    _instance: ClassVar[ConfigManager | None] = None
 
-    def __new__(cls) -> "ConfigManager":
+    def __new__(cls) -> ConfigManager:
         if cls._instance is None:
             instance = super().__new__(cls)
             instance._config = None
@@ -566,7 +566,7 @@ class ConfigManager:
                 if it.strip()
             ]
         if value.startswith("{") and value.endswith("}"):
-            result: Dict[str, Any] = {}
+            result: dict[str, Any] = {}
             content = value[1:-1].strip()
             if content:
                 for item in content.split(","):
@@ -582,7 +582,7 @@ class ConfigManager:
 
         if not config_path.exists():
             raise FileNotFoundError(f"配置文件不存在: {config_path}")
-        with open(config_path, "r", encoding="utf-8") as f:
+        with open(config_path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         self._config = AppConfig(**data)
         self._config.log.initialize()

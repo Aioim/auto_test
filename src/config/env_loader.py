@@ -1,10 +1,10 @@
 """环境变量自适应加载器 - 负责检测运行环境并设置默认环境变量"""
+import logging
 import os
 import platform
-import logging
-from pathlib import Path
-from typing import Optional
+
 from dotenv import load_dotenv
+
 from config.path import PROJECT_ROOT
 
 logger = logging.getLogger(__name__)
@@ -16,7 +16,7 @@ class EnvLoader:
     def __init__(self, enable_auto_optimize: bool = True):
         self.enable_auto_optimize = enable_auto_optimize
         self._loaded = False
-        self._detected_ci: Optional[str] = None
+        self._detected_ci: str | None = None
         self._is_container: bool = False
         self._system_info: dict = {}
 
@@ -138,9 +138,8 @@ class EnvLoader:
         elif system == "darwin":
             os.environ.setdefault("BROWSER_TYPE", "webkit")
 
-        elif system == "linux":
-            if "arm" in machine or "aarch64" in machine:
-                os.environ.setdefault("BROWSER_TYPE", "chromium")
+        elif system == "linux" and ("arm" in machine or "aarch64" in machine):
+            os.environ.setdefault("BROWSER_TYPE", "chromium")
 
     @staticmethod
     def _detect_debug_mode() -> None:

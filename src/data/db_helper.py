@@ -4,9 +4,11 @@
 提供通用的数据库连接和操作方法，支持MySQL、PostgreSQL、SQLite等常见数据库。
 """
 from __future__ import annotations
+
 import re
-from typing import Optional, Dict, Any, List
 from contextlib import contextmanager
+from typing import Any
+
 try:
     import pymysql
 except ImportError:
@@ -23,18 +25,19 @@ except ImportError:
     sqlite3 = None
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
-from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+
 from logger import logger
 
 
 class DatabaseHelper:
     """
     数据库操作辅助类
-    
+
     提供数据库连接、查询、执行等通用方法
     """
-    
+
     # 数据库类型映射
     DB_TYPES = {
         'mysql': 'mysql+pymysql',
@@ -100,7 +103,7 @@ class DatabaseHelper:
 
     @classmethod
     def _validate_condition(cls, condition: str,
-                            params: Optional[Dict[str, Any]] = None) -> None:
+                            params: dict[str, Any] | None = None) -> None:
         """
         校验 UPDATE/DELETE 的 WHERE 条件，防止 SQL 注入。
 
@@ -151,21 +154,21 @@ class DatabaseHelper:
                 "condition 未使用任何绑定参数，但传入了 params=%s，参数将被忽略",
                 sorted(params),
             )
-    
+
     def __init__(self):
         """
         初始化数据库辅助类
         """
-        self._connections: Dict[str, Any] = {}
-        self._engines: Dict[str, Any] = {}
-        self._sessions: Dict[str, Any] = {}
-    
-    def get_connection_string(self, db_type: str, host: Optional[str] = None, port: Optional[int] = None,
-                             database: Optional[str] = None, user: Optional[str] = None,
-                             password: Optional[str] = None, **kwargs) -> str:
+        self._connections: dict[str, Any] = {}
+        self._engines: dict[str, Any] = {}
+        self._sessions: dict[str, Any] = {}
+
+    def get_connection_string(self, db_type: str, host: str | None = None, port: int | None = None,
+                             database: str | None = None, user: str | None = None,
+                             password: str | None = None, **kwargs) -> str:
         """
         生成数据库连接字符串
-        
+
         Args:
             db_type: 数据库类型 (mysql, postgresql, sqlite)
             host: 数据库主机
@@ -174,17 +177,17 @@ class DatabaseHelper:
             user: 数据库用户
             password: 数据库密码
             **kwargs: 其他连接参数
-            
+
         Returns:
             str: 数据库连接字符串
         """
         # 参数验证
         if not db_type:
             raise ValueError("Database type is required")
-        
+
         if db_type not in self.DB_TYPES:
             raise ValueError(f"Unsupported database type: {db_type}")
-        
+
         # 验证必要参数
         if db_type != 'sqlite':
             if not host:
@@ -211,13 +214,13 @@ class DatabaseHelper:
         )
         # hide_password=False：此处生成的是用于建立连接的真实 DSN，必须保留密码
         return url.render_as_string(hide_password=False)
-    
-    def get_engine(self, db_type: str, host: Optional[str] = None, port: Optional[int] = None,
-                  database: Optional[str] = None, user: Optional[str] = None,
-                  password: Optional[str] = None, **kwargs) -> Any:
+
+    def get_engine(self, db_type: str, host: str | None = None, port: int | None = None,
+                  database: str | None = None, user: str | None = None,
+                  password: str | None = None, **kwargs) -> Any:
         """
         获取数据库引擎
-        
+
         Args:
             db_type: 数据库类型 (mysql, postgresql, sqlite)
             host: 数据库主机
@@ -226,7 +229,7 @@ class DatabaseHelper:
             user: 数据库用户
             password: 数据库密码
             **kwargs: 其他连接参数
-            
+
         Returns:
             Any: SQLAlchemy 引擎对象
         """
@@ -234,7 +237,7 @@ class DatabaseHelper:
         conn_str = self.get_connection_string(
             db_type, host, port, database, user, password, **kwargs
         )
-        
+
         # 检查是否已经存在该连接的引擎
         key = f"{db_type}_{host or 'localhost'}_{port or 'default'}_{database or 'default'}"
         if key not in self._engines:
@@ -244,16 +247,16 @@ class DatabaseHelper:
             if db_type != "sqlite":
                 engine_kwargs.update({"pool_size": 10, "max_overflow": 20})
             self._engines[key] = create_engine(conn_str, **engine_kwargs)
-        
+
         return self._engines[key]
-    
+
     @contextmanager
-    def get_session(self, db_type: str, host: Optional[str] = None, port: Optional[int] = None,
-                   database: Optional[str] = None, user: Optional[str] = None,
-                   password: Optional[str] = None, **kwargs) -> Session:
+    def get_session(self, db_type: str, host: str | None = None, port: int | None = None,
+                   database: str | None = None, user: str | None = None,
+                   password: str | None = None, **kwargs) -> Session:
         """
         获取数据库会话（上下文管理器）
-        
+
         Args:
             db_type: 数据库类型 (mysql, postgresql, sqlite)
             host: 数据库主机
@@ -262,18 +265,18 @@ class DatabaseHelper:
             user: 数据库用户
             password: 数据库密码
             **kwargs: 其他连接参数
-            
+
         Yields:
             Session: SQLAlchemy 会话对象
         """
         engine = self.get_engine(
             db_type, host, port, database, user, password, **kwargs
         )
-        
+
         # 创建会话工厂
         SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
         session = SessionLocal()
-        
+
         try:
             yield session
             session.commit()
@@ -283,14 +286,14 @@ class DatabaseHelper:
             raise
         finally:
             session.close()
-    
-    def execute_sql(self, db_type: str, sql: str, params: Optional[Dict[str, Any]] = None,
-                   host: Optional[str] = None, port: Optional[int] = None,
-                   database: Optional[str] = None, user: Optional[str] = None,
-                   password: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:
+
+    def execute_sql(self, db_type: str, sql: str, params: dict[str, Any] | None = None,
+                   host: str | None = None, port: int | None = None,
+                   database: str | None = None, user: str | None = None,
+                   password: str | None = None, **kwargs) -> list[dict[str, Any]]:
         """
         执行SQL语句
-        
+
         Args:
             db_type: 数据库类型 (mysql, postgresql, sqlite)
             sql: SQL语句
@@ -301,7 +304,7 @@ class DatabaseHelper:
             user: 数据库用户
             password: 数据库密码
             **kwargs: 其他连接参数
-            
+
         Returns:
             List[Dict[str, Any]]: 查询结果
         """
@@ -310,26 +313,27 @@ class DatabaseHelper:
         ) as session:
             try:
                 result = session.execute(text(sql), params or {})
-                
+
                 # 处理结果
                 if result.returns_rows:
                     # 查询语句，返回结果集
                     columns = result.keys()
-                    return [dict(zip(columns, row)) for row in result]
+                    # strict=True：列数与结果行宽度理论上恒等，长度不符时立刻报错而非静默截断
+                    return [dict(zip(columns, row, strict=True)) for row in result]
                 else:
                     # 非查询语句，返回空列表
                     return []
             except SQLAlchemyError as e:
                 logger.error(f"SQL execution error: {e}")
                 raise
-    
-    def insert_data(self, db_type: str, table: str, data: Dict[str, Any],
-                   host: Optional[str] = None, port: Optional[int] = None,
-                   database: Optional[str] = None, user: Optional[str] = None,
-                   password: Optional[str] = None, **kwargs) -> int:
+
+    def insert_data(self, db_type: str, table: str, data: dict[str, Any],
+                   host: str | None = None, port: int | None = None,
+                   database: str | None = None, user: str | None = None,
+                   password: str | None = None, **kwargs) -> int:
         """
         插入数据
-        
+
         Args:
             db_type: 数据库类型 (mysql, postgresql, sqlite)
             table: 表名
@@ -340,7 +344,7 @@ class DatabaseHelper:
             user: 数据库用户
             password: 数据库密码
             **kwargs: 其他连接参数
-            
+
         Returns:
             int: 影响的行数
         """
@@ -351,7 +355,7 @@ class DatabaseHelper:
             raise ValueError("data 不能为空")
         # 生成插入语句
         columns = ', '.join(data.keys())
-        placeholders = ', '.join([f':{k}' for k in data.keys()])
+        placeholders = ', '.join([f':{k}' for k in data])
         sql = f"INSERT INTO {table} ({columns}) VALUES ({placeholders})"
 
         with self.get_session(
@@ -364,11 +368,11 @@ class DatabaseHelper:
                 logger.error(f"Insert data error: {e}")
                 raise
 
-    def update_data(self, db_type: str, table: str, data: Dict[str, Any],
-                   condition: str, condition_params: Optional[Dict[str, Any]] = None,
-                   host: Optional[str] = None, port: Optional[int] = None,
-                   database: Optional[str] = None, user: Optional[str] = None,
-                   password: Optional[str] = None, **kwargs) -> int:
+    def update_data(self, db_type: str, table: str, data: dict[str, Any],
+                   condition: str, condition_params: dict[str, Any] | None = None,
+                   host: str | None = None, port: int | None = None,
+                   database: str | None = None, user: str | None = None,
+                   password: str | None = None, **kwargs) -> int:
         """
         Update data.
 
@@ -399,7 +403,7 @@ class DatabaseHelper:
         self._validate_condition(condition, params)
 
         # 生成更新语句
-        set_clause = ', '.join([f"{k} = :{k}" for k in data.keys()])
+        set_clause = ', '.join([f"{k} = :{k}" for k in data])
         sql = f"UPDATE {table} SET {set_clause} WHERE {condition}"
 
         with self.get_session(
@@ -413,10 +417,10 @@ class DatabaseHelper:
                 raise
 
     def delete_data(self, db_type: str, table: str, condition: str,
-                   condition_params: Optional[Dict[str, Any]] = None,
-                   host: Optional[str] = None, port: Optional[int] = None,
-                   database: Optional[str] = None, user: Optional[str] = None,
-                   password: Optional[str] = None, **kwargs) -> int:
+                   condition_params: dict[str, Any] | None = None,
+                   host: str | None = None, port: int | None = None,
+                   database: str | None = None, user: str | None = None,
+                   password: str | None = None, **kwargs) -> int:
         """
         Delete data.
 
@@ -442,7 +446,7 @@ class DatabaseHelper:
 
         # 生成删除语句
         sql = f"DELETE FROM {table} WHERE {condition}"
-        
+
         with self.get_session(
             db_type, host, port, database, user, password, **kwargs
         ) as session:
@@ -452,14 +456,14 @@ class DatabaseHelper:
             except SQLAlchemyError as e:
                 logger.error(f"Delete data error: {e}")
                 raise
-    
-    def batch_insert_data(self, db_type: str, table: str, data_list: List[Dict[str, Any]],
-                        host: Optional[str] = None, port: Optional[int] = None,
-                        database: Optional[str] = None, user: Optional[str] = None,
-                        password: Optional[str] = None, **kwargs) -> int:
+
+    def batch_insert_data(self, db_type: str, table: str, data_list: list[dict[str, Any]],
+                        host: str | None = None, port: int | None = None,
+                        database: str | None = None, user: str | None = None,
+                        password: str | None = None, **kwargs) -> int:
         """
         批量插入数据
-        
+
         Args:
             db_type: 数据库类型 (mysql, postgresql, sqlite)
             table: 表名
@@ -470,7 +474,7 @@ class DatabaseHelper:
             user: 数据库用户
             password: 数据库密码
             **kwargs: 其他连接参数
-            
+
         Returns:
             int: 影响的行数
         """
@@ -494,11 +498,11 @@ class DatabaseHelper:
                     f"多出={sorted(set(row) - expected)}, 缺少={sorted(expected - set(row))}"
                 )
         columns_str = ', '.join(columns)
-        
+
         # 生成占位符
         placeholders = []
         params = {}
-        
+
         for i, data in enumerate(data_list):
             row_placeholders = []
             for col in columns:
@@ -506,11 +510,11 @@ class DatabaseHelper:
                 row_placeholders.append(f":{param_name}")
                 params[param_name] = data[col]
             placeholders.append(f"({', '.join(row_placeholders)})")
-        
+
         # 生成批量插入语句
         placeholders_str = ', '.join(placeholders)
         sql = f"INSERT INTO {table} ({columns_str}) VALUES {placeholders_str}"
-        
+
         with self.get_session(
             db_type, host, port, database, user, password, **kwargs
         ) as session:
@@ -520,13 +524,13 @@ class DatabaseHelper:
             except SQLAlchemyError as e:
                 logger.error(f"Batch insert data error: {e}")
                 raise
-    
-    def get_connection(self, db_type: str, host: Optional[str] = None, port: Optional[int] = None,
-                      database: Optional[str] = None, user: Optional[str] = None,
-                      password: Optional[str] = None, **kwargs) -> Any:
+
+    def get_connection(self, db_type: str, host: str | None = None, port: int | None = None,
+                      database: str | None = None, user: str | None = None,
+                      password: str | None = None, **kwargs) -> Any:
         """
         获取数据库原始连接
-        
+
         Args:
             db_type: 数据库类型 (mysql, postgresql, sqlite)
             host: 数据库主机
@@ -535,17 +539,17 @@ class DatabaseHelper:
             user: 数据库用户
             password: 数据库密码
             **kwargs: 其他连接参数
-            
+
         Returns:
             Any: 数据库连接对象
         """
         # 生成连接键
         key = f"{db_type}_{host or 'localhost'}_{port or 'default'}_{database or 'default'}"
-        
+
         if key not in self._connections:
             # 创建新的连接
             logger.debug(f"Creating new database connection for: {key}")
-            
+
             if db_type == 'mysql':
                 # MySQL 连接
                 if pymysql is None:
@@ -578,9 +582,9 @@ class DatabaseHelper:
                 self._connections[key] = sqlite3.connect(db_path, **kwargs)
             else:
                 raise ValueError(f"Unsupported database type: {db_type}")
-        
+
         return self._connections[key]
-    
+
     def close_connections(self):
         """
         关闭所有数据库连接
@@ -591,10 +595,10 @@ class DatabaseHelper:
                 logger.debug(f"Closed database connection: {key}")
             except Exception as e:
                 logger.warning(f"Error closing connection {key}: {e}")
-        
+
         # 清空连接字典
         self._connections.clear()
-    
+
     def close_engines(self):
         """
         关闭所有数据库引擎
@@ -605,10 +609,10 @@ class DatabaseHelper:
                 logger.debug(f"Disposed database engine: {key}")
             except Exception as e:
                 logger.warning(f"Error disposing engine {key}: {e}")
-        
+
         # 清空引擎字典
         self._engines.clear()
-    
+
     def close_all(self):
         """
         关闭所有数据库连接和引擎
@@ -625,20 +629,20 @@ db_helper = DatabaseHelper()
 def get_db_helper() -> DatabaseHelper:
     """
     获取数据库辅助实例
-    
+
     Returns:
         DatabaseHelper: 数据库辅助实例
     """
     return db_helper
 
 
-def execute_sql(db_type: str, sql: str, params: Optional[Dict[str, Any]] = None,
-               host: Optional[str] = None, port: Optional[int] = None,
-               database: Optional[str] = None, user: Optional[str] = None,
-               password: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:
+def execute_sql(db_type: str, sql: str, params: dict[str, Any] | None = None,
+               host: str | None = None, port: int | None = None,
+               database: str | None = None, user: str | None = None,
+               password: str | None = None, **kwargs) -> list[dict[str, Any]]:
     """
     执行SQL语句的便捷函数
-    
+
     Args:
         db_type: 数据库类型 (mysql, postgresql, sqlite)
         sql: SQL语句
@@ -649,7 +653,7 @@ def execute_sql(db_type: str, sql: str, params: Optional[Dict[str, Any]] = None,
         user: 数据库用户
         password: 数据库密码
         **kwargs: 其他连接参数
-        
+
     Returns:
         List[Dict[str, Any]]: 查询结果
     """
@@ -658,13 +662,13 @@ def execute_sql(db_type: str, sql: str, params: Optional[Dict[str, Any]] = None,
     )
 
 
-def insert_data(db_type: str, table: str, data: Dict[str, Any],
-               host: Optional[str] = None, port: Optional[int] = None,
-               database: Optional[str] = None, user: Optional[str] = None,
-               password: Optional[str] = None, **kwargs) -> int:
+def insert_data(db_type: str, table: str, data: dict[str, Any],
+               host: str | None = None, port: int | None = None,
+               database: str | None = None, user: str | None = None,
+               password: str | None = None, **kwargs) -> int:
     """
     插入数据的便捷函数
-    
+
     Args:
         db_type: 数据库类型 (mysql, postgresql, sqlite)
         table: 表名
@@ -675,7 +679,7 @@ def insert_data(db_type: str, table: str, data: Dict[str, Any],
         user: 数据库用户
         password: 数据库密码
         **kwargs: 其他连接参数
-        
+
     Returns:
         int: 影响的行数
     """
@@ -684,14 +688,14 @@ def insert_data(db_type: str, table: str, data: Dict[str, Any],
     )
 
 
-def update_data(db_type: str, table: str, data: Dict[str, Any],
-               condition: str, condition_params: Optional[Dict[str, Any]] = None,
-               host: Optional[str] = None, port: Optional[int] = None,
-               database: Optional[str] = None, user: Optional[str] = None,
-               password: Optional[str] = None, **kwargs) -> int:
+def update_data(db_type: str, table: str, data: dict[str, Any],
+               condition: str, condition_params: dict[str, Any] | None = None,
+               host: str | None = None, port: int | None = None,
+               database: str | None = None, user: str | None = None,
+               password: str | None = None, **kwargs) -> int:
     """
     更新数据的便捷函数
-    
+
     Args:
         db_type: 数据库类型 (mysql, postgresql, sqlite)
         table: 表名
@@ -704,7 +708,7 @@ def update_data(db_type: str, table: str, data: Dict[str, Any],
         user: 数据库用户
         password: 数据库密码
         **kwargs: 其他连接参数
-        
+
     Returns:
         int: 影响的行数
     """
@@ -714,13 +718,13 @@ def update_data(db_type: str, table: str, data: Dict[str, Any],
 
 
 def delete_data(db_type: str, table: str, condition: str,
-               condition_params: Optional[Dict[str, Any]] = None,
-               host: Optional[str] = None, port: Optional[int] = None,
-               database: Optional[str] = None, user: Optional[str] = None,
-               password: Optional[str] = None, **kwargs) -> int:
+               condition_params: dict[str, Any] | None = None,
+               host: str | None = None, port: int | None = None,
+               database: str | None = None, user: str | None = None,
+               password: str | None = None, **kwargs) -> int:
     """
     删除数据的便捷函数
-    
+
     Args:
         db_type: 数据库类型 (mysql, postgresql, sqlite)
         table: 表名
@@ -732,7 +736,7 @@ def delete_data(db_type: str, table: str, condition: str,
         user: 数据库用户
         password: 数据库密码
         **kwargs: 其他连接参数
-        
+
     Returns:
         int: 影响的行数
     """
@@ -741,12 +745,12 @@ def delete_data(db_type: str, table: str, condition: str,
     )
 
 
-def get_session(db_type: str, host: Optional[str] = None, port: Optional[int] = None,
-               database: Optional[str] = None, user: Optional[str] = None,
-               password: Optional[str] = None, **kwargs) -> Session:
+def get_session(db_type: str, host: str | None = None, port: int | None = None,
+               database: str | None = None, user: str | None = None,
+               password: str | None = None, **kwargs) -> Session:
     """
     获取数据库会话的便捷函数
-    
+
     Args:
         db_type: 数据库类型 (mysql, postgresql, sqlite)
         host: 数据库主机
@@ -755,7 +759,7 @@ def get_session(db_type: str, host: Optional[str] = None, port: Optional[int] = 
         user: 数据库用户
         password: 数据库密码
         **kwargs: 其他连接参数
-        
+
     Returns:
         Session: SQLAlchemy 会话对象
     """
@@ -764,13 +768,13 @@ def get_session(db_type: str, host: Optional[str] = None, port: Optional[int] = 
     )
 
 
-def batch_insert_data(db_type: str, table: str, data_list: List[Dict[str, Any]],
-                     host: Optional[str] = None, port: Optional[int] = None,
-                     database: Optional[str] = None, user: Optional[str] = None,
-                     password: Optional[str] = None, **kwargs) -> int:
+def batch_insert_data(db_type: str, table: str, data_list: list[dict[str, Any]],
+                     host: str | None = None, port: int | None = None,
+                     database: str | None = None, user: str | None = None,
+                     password: str | None = None, **kwargs) -> int:
     """
     批量插入数据的便捷函数
-    
+
     Args:
         db_type: 数据库类型 (mysql, postgresql, sqlite)
         table: 表名
@@ -781,7 +785,7 @@ def batch_insert_data(db_type: str, table: str, data_list: List[Dict[str, Any]],
         user: 数据库用户
         password: 数据库密码
         **kwargs: 其他连接参数
-        
+
     Returns:
         int: 影响的行数
     """

@@ -9,8 +9,6 @@ Integration tests (SQLite in-memory) cover:
 - insert_data, update_data, delete_data, batch_insert_data
 - Identifier validation in CRUD methods
 """
-import re
-from unittest.mock import patch, MagicMock
 
 import pytest
 from sqlalchemy import text
@@ -210,7 +208,9 @@ class TestDatabaseHelperIntegration:
         """insert_data with empty data dict raises ValueError (invalid SQL)."""
         helper = db_helper_instance
 
-        with pytest.raises(Exception):
+        # 断言具体异常类型：裸 Exception 会让任何内部崩溃（AttributeError/KeyError）
+        # 都被误判为"正确的拒绝行为"，从而掩盖回归
+        with pytest.raises(ValueError, match="不能为空"):
             helper.insert_data(
                 "sqlite",
                 "test_users",

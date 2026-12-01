@@ -8,9 +8,9 @@
 import json
 import time
 from pathlib import Path
-from typing import Optional
 
 from filelock import FileLock
+
 from config import settings
 
 # 缓存目录（可从 settings 或环境变量获取）
@@ -30,7 +30,7 @@ def _get_lock_path(key: str) -> Path:
     return TOKEN_CACHE_DIR / f"{key}.lock"
 
 
-def get_token(key: str, max_age: int = None) -> Optional[str]:
+def get_token(key: str, max_age: int = None) -> str | None:
     """
     获取缓存的 token。
 
@@ -49,7 +49,7 @@ def get_token(key: str, max_age: int = None) -> Optional[str]:
     lock = FileLock(_get_lock_path(key))
     with lock:
         try:
-            with open(cache_file, 'r') as f:
+            with open(cache_file) as f:
                 data = json.load(f)
             if time.time() - data.get("timestamp", 0) > max_age:
                 return None
@@ -89,18 +89,18 @@ def clear_all() -> None:
     """清除所有 token 缓存文件及锁文件"""
     for f in TOKEN_CACHE_DIR.glob("*.json"):
         f.unlink()
-    for l in TOKEN_CACHE_DIR.glob("*.lock"):
-        l.unlink()
+    for lock_file in TOKEN_CACHE_DIR.glob("*.lock"):
+        lock_file.unlink()
 
 
 # 可选：提供类封装，便于依赖注入
 class TokenCache:
-    def __init__(self, cache_dir: Optional[Path] = None, max_age: int = TOKEN_MAX_AGE):
+    def __init__(self, cache_dir: Path | None = None, max_age: int = TOKEN_MAX_AGE):
         self.cache_dir = cache_dir or TOKEN_CACHE_DIR
         self.max_age = max_age
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-    def get(self, key: str) -> Optional[str]:
+    def get(self, key: str) -> str | None:
         return get_token(key, self.max_age)
 
     def set(self, key: str, token: str) -> None:

@@ -7,7 +7,7 @@ E2E / API 测试专用 fixtures（基于 Playwright / requests）
 - Playwright 相关（如需）请另行组合
 """
 import os
-from typing import Dict, Generator, Optional
+from collections.abc import Generator
 
 import pytest
 
@@ -34,7 +34,7 @@ def api_client() -> Generator[APIClient, None, None]:
 
 # ==================== 用户凭证 fixture ====================
 @pytest.fixture(scope="function")
-def user_credentials(request) -> Dict[str, str]:
+def user_credentials(request) -> dict[str, str]:
     """获取用户凭证，优先使用参数化传入，否则使用 settings 默认账号"""
     if hasattr(request, "param") and request.param:
         return request.param
@@ -46,7 +46,7 @@ def user_credentials(request) -> Dict[str, str]:
 
 
 # ==================== Token 获取辅助函数 ====================
-def _fetch_token(api_client: APIClient, username: str, password: str) -> Optional[str]:
+def _fetch_token(api_client: APIClient, username: str, password: str) -> str | None:
     """实时获取 token，区分 skip 与 fail"""
     login_endpoint = getattr(settings, "api_login_endpoint", None)
     if not login_endpoint:
@@ -72,8 +72,8 @@ def _fetch_token(api_client: APIClient, username: str, password: str) -> Optiona
 @pytest.fixture(scope="session")
 def auth_token_session(
     api_client: APIClient,
-    user_credentials: Dict[str, str]
-) -> Optional[str]:
+    user_credentials: dict[str, str]
+) -> str | None:
     """
     会话级别的认证 token，支持 pytest-xdist 并行。
     由于 login_cache 使用 filelock，多进程下缓存读写是安全的。

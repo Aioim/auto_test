@@ -14,12 +14,10 @@ Environment Notes:
 - Windows GBK console cannot render emoji; all logger output is captured
   or suppressed via mocks.
 """
-import sys
 import logging
-from unittest.mock import patch, MagicMock, PropertyMock
+from unittest.mock import MagicMock, patch
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -54,10 +52,6 @@ def mock_all_deps():
     real files, real I/O, or the real settings object.
     """
     # Force module loading so the patch targets exist in sys.modules
-    import logger.handlers  # noqa: F811
-    import logger.formatters  # noqa: F811
-    import logger.filters  # noqa: F811
-    import config  # noqa: F811
 
     with patch("logger.handlers.HandlerFactory") as mock_hf, \
             patch("logger.formatters.SecurityFormatter") as mock_sf, \
@@ -111,8 +105,8 @@ class TestLazyLoggerGet:
         We short-circuit the expensive initialisation by pre-populating the
         module-level _module_instances dict manually.
         """
-        from logger.lazy import LazyLogger
         import logger.lazy as lazy_mod
+        from logger.lazy import LazyLogger
 
         fake_logger = MagicMock(spec=logging.Logger)
         with lazy_mod._module_lock:
@@ -136,8 +130,8 @@ class TestLazyLoggerGet:
 
     def test_cleanup_clears_all_instances(self):
         """After cleanup(), get() should create a new instance for the same name."""
-        from logger.lazy import LazyLogger
         import logger.lazy as lazy_mod
+        from logger.lazy import LazyLogger
 
         mock_logger = MagicMock(spec=logging.Logger)
         with lazy_mod._module_lock:
@@ -151,8 +145,8 @@ class TestLazyLoggerGet:
 
     def test_cleanup_calls_handler_close(self):
         """cleanup() should close all handlers on each cached logger."""
-        from logger.lazy import LazyLogger
         import logger.lazy as lazy_mod
+        from logger.lazy import LazyLogger
 
         mock_handler = MagicMock()
         mock_logger = MagicMock(spec=logging.Logger)
@@ -168,8 +162,8 @@ class TestLazyLoggerGet:
 
     def test_cleanup_handles_missing_handlers_attr(self):
         """cleanup() should not crash if a logger lacks a 'handlers' attribute."""
-        from logger.lazy import LazyLogger
         import logger.lazy as lazy_mod
+        from logger.lazy import LazyLogger
 
         bare_obj = MagicMock(spec=[])  # no 'handlers' attribute
         with lazy_mod._module_lock:
@@ -181,8 +175,8 @@ class TestLazyLoggerGet:
 
     def test_cleanup_handles_handler_close_exception(self):
         """cleanup() should not crash if handler.close() raises."""
-        from logger.lazy import LazyLogger
         import logger.lazy as lazy_mod
+        from logger.lazy import LazyLogger
 
         failing_handler = MagicMock()
         failing_handler.close.side_effect = OSError("mock close error")
@@ -199,8 +193,8 @@ class TestLazyLoggerGet:
 
     def test_cleanup_is_idempotent(self):
         """Calling cleanup() twice should be safe."""
-        from logger.lazy import LazyLogger
         import logger.lazy as lazy_mod
+        from logger.lazy import LazyLogger
 
         with lazy_mod._module_lock:
             lazy_mod._module_instances["a"] = MagicMock(spec=logging.Logger)

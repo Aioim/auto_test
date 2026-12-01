@@ -17,15 +17,15 @@
 """
 import os
 import shutil
-import json
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Dict, Tuple
+
 from cryptography.fernet import Fernet
 
-from .secrets_manager import SecretsManager, SecurityConfig
+from logger import security_logger
+
+from .secrets_manager import SecurityConfig
 from .secure_env_loader import SecureEnvLoader
-from logger import security_logger, logger
 
 
 class KeyRotator:
@@ -42,15 +42,15 @@ class KeyRotator:
     def __init__(self):
         """初始化密钥轮换器"""
         self.current_key_path = SecurityConfig.KEY_FILE
-        self._old_fernet: Optional[Fernet] = None
-        self._new_fernet: Optional[Fernet] = None
+        self._old_fernet: Fernet | None = None
+        self._new_fernet: Fernet | None = None
 
     def rotate(
             self,
-            backup_dir: Optional[str] = None,
-            env_files: Optional[List[str]] = None,
+            backup_dir: str | None = None,
+            env_files: list[str] | None = None,
             dry_run: bool = False
-    ) -> Dict[str, any]:
+    ) -> dict[str, any]:
         """
         执行密钥轮换
 
@@ -115,7 +115,7 @@ class KeyRotator:
                 self._rollback_on_failure()
             raise
 
-    def _backup_current_key(self, backup_dir: Optional[str], dry_run: bool) -> Optional[Path]:
+    def _backup_current_key(self, backup_dir: str | None, dry_run: bool) -> Path | None:
         """备份当前密钥"""
         if not self.current_key_path.exists():
             security_logger.warning("No current key to backup")
@@ -140,7 +140,7 @@ class KeyRotator:
 
         return backup_path
 
-    def _generate_new_key(self, dry_run: bool) -> Optional[bytes]:
+    def _generate_new_key(self, dry_run: bool) -> bytes | None:
         """生成新密钥"""
         new_key = Fernet.generate_key()
 
@@ -157,7 +157,7 @@ class KeyRotator:
 
         return new_key if not dry_run else None
 
-    def _reencrypt_env_files(self, env_files: List[str], dry_run: bool) -> List[Dict[str, any]]:
+    def _reencrypt_env_files(self, env_files: list[str], dry_run: bool) -> list[dict[str, any]]:
         """重新加密 .env 文件中的敏感字段"""
         results = []
 
@@ -185,10 +185,10 @@ class KeyRotator:
 
         return results
 
-    def _reencrypt_single_env_file(self, env_path: Path, dry_run: bool) -> Dict[str, any]:
+    def _reencrypt_single_env_file(self, env_path: Path, dry_run: bool) -> dict[str, any]:
         """重新加密单个 .env 文件"""
         # 读取原始文件
-        with open(env_path, 'r', encoding='utf-8') as f:
+        with open(env_path, encoding='utf-8') as f:
             lines = f.readlines()
 
         # 解析并重新加密
@@ -292,10 +292,10 @@ class KeyRotator:
 
     def _generate_rotation_report(
             self,
-            backup_path: Optional[Path],
-            env_results: List[Dict[str, any]],
+            backup_path: Path | None,
+            env_results: list[dict[str, any]],
             dry_run: bool
-    ) -> Dict[str, any]:
+    ) -> dict[str, any]:
         """生成轮换报告"""
         return {
             "timestamp": datetime.now().isoformat(),
@@ -323,7 +323,7 @@ class KeyRotator:
         # 2. 恢复备份的 .env 文件
         security_logger.warning("Rollback mechanism not yet implemented")
 
-    def get_rotation_history(self, backup_dir: str = "./key_backups") -> List[Dict[str, any]]:
+    def get_rotation_history(self, backup_dir: str = "./key_backups") -> list[dict[str, any]]:
         """
         获取密钥轮换历史
 
@@ -358,10 +358,10 @@ class KeyRotator:
 # ========== 便捷函数 ==========
 
 def perform_key_rotation(
-        backup_dir: Optional[str] = None,
-        env_files: Optional[List[str]] = None,
+        backup_dir: str | None = None,
+        env_files: list[str] | None = None,
         dry_run: bool = False
-) -> Dict[str, any]:
+) -> dict[str, any]:
     """
     便捷函数：执行密钥轮换
 
@@ -386,10 +386,10 @@ def perform_key_rotation(
 
 # 保留旧名称别名（向后兼容）
 def rotate_keys(
-        backup_dir: Optional[str] = None,
-        env_files: Optional[List[str]] = None,
+        backup_dir: str | None = None,
+        env_files: list[str] | None = None,
         dry_run: bool = False
-) -> Dict[str, any]:
+) -> dict[str, any]:
     """已弃用：使用 perform_key_rotation 替代"""
     import warnings
     warnings.warn(

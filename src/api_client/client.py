@@ -4,15 +4,15 @@ API 测试客户端
 import json
 import re
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any
 
 import allure
 import requests
 from jsonschema import ValidationError, validate
+from requests.exceptions import RequestException
 
 from config import settings
 from logger import logger
-from requests.exceptions import RequestException
 
 # 统一复用配置中的敏感字段集合，避免各处重复定义且口径不一
 SENSITIVE_KEYS = frozenset(settings.log.SENSITIVE_KEYS)
@@ -30,7 +30,7 @@ class APIClient:
     def __init__(
         self,
         base_url: str,
-        headers: Dict = None,
+        headers: dict = None,
         timeout: int = 30,
         max_tries: int = 3,
         backoff_base: float = 1.0,
@@ -59,12 +59,12 @@ class APIClient:
             self,
             method: str,
             endpoint: str,
-            headers: Dict = None,
-            params: Dict = None,
-            json_data: Dict = None,
+            headers: dict = None,
+            params: dict = None,
+            json_data: dict = None,
             data: Any = None,
-            files: Dict = None,
-            timeout: Optional[int] = None,
+            files: dict = None,
+            timeout: int | None = None,
             **kwargs
     ) -> requests.Response:
         """
@@ -74,7 +74,7 @@ class APIClient:
         避免 POST/PATCH 因超时重试导致重复下单、重复创建等问题。
         """
         method = method.upper()
-        call_kwargs: Dict[str, Any] = {
+        call_kwargs: dict[str, Any] = {
             "headers": headers,
             "params": params,
             "json_data": json_data,
@@ -90,7 +90,7 @@ class APIClient:
 
     def _request_with_retry(self, method: str, endpoint: str, **kwargs) -> requests.Response:
         """带指数退避重试的请求（仅限幂等方法）"""
-        last_exc: Optional[Exception] = None
+        last_exc: Exception | None = None
         for attempt in range(1, self.max_tries + 1):
             try:
                 return self._request_impl(method, endpoint, **kwargs)
@@ -115,11 +115,11 @@ class APIClient:
             self,
             method: str,
             endpoint: str,
-            headers: Dict = None,
-            params: Dict = None,
-            json_data: Dict = None,
+            headers: dict = None,
+            params: dict = None,
+            json_data: dict = None,
             data: Any = None,
-            files: Dict = None,
+            files: dict = None,
             timeout: int = 30,
             **kwargs
     ) -> requests.Response:
@@ -242,7 +242,7 @@ class APIClient:
         return self.request("DELETE", endpoint, **kwargs)
 
     @allure.step("验证响应状态码")
-    def assert_status(self, response: requests.Response, expected: Union[int, List[int]]):
+    def assert_status(self, response: requests.Response, expected: int | list[int]):
         if isinstance(expected, list):
             assert response.status_code in expected, \
                 f"Expected status in {expected}, got {response.status_code}"
@@ -252,7 +252,7 @@ class APIClient:
         return self
 
     @allure.step("验证响应 JSON Schema")
-    def assert_schema(self, response: requests.Response, schema: Dict):
+    def assert_schema(self, response: requests.Response, schema: dict):
         try:
             validate(instance=response.json(), schema=schema)
             logger.info("Schema validation passed")
@@ -338,7 +338,7 @@ class APIClient:
         return data
 
     @staticmethod
-    def _get_nested_field(data: Dict, field: str, default: Any = None) -> Any:
+    def _get_nested_field(data: dict, field: str, default: Any = None) -> Any:
         """
         获取嵌套字段值（支持 a.b.c 形式）。
 

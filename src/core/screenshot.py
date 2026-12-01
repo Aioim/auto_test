@@ -11,23 +11,25 @@ ScreenshotHelper - 截图辅助类（优化版 + 安全增强）
 """
 
 from __future__ import annotations
-import json
+
 import base64
+import json
+import re
 import time
 import warnings
-import re
-import sys
-from typing import Optional, Union, List, Dict, Any, Generator
-from datetime import datetime
-from pathlib import Path
-from enum import Enum
-from contextlib import contextmanager
 from collections import OrderedDict
+from contextlib import contextmanager, suppress
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any
 
-from playwright.sync_api import Page, Locator, ElementHandle
 import allure
+from playwright.sync_api import ElementHandle, Locator, Page
+
 from config import settings
 from logger import logger
+
 # ==================== 常量定义 ====================
 
 class ScreenshotType(Enum):
@@ -102,10 +104,10 @@ class ScreenshotMetadata:
             timestamp: float,
             url: str,
             title: str,
-            viewport: Dict[str, int],
-            size: Optional[int] = None,
-            annotations: Optional[List[Dict[str, Any]]] = None,
-            error_context: Optional[Dict[str, Any]] = None
+            viewport: dict[str, int],
+            size: int | None = None,
+            annotations: list[dict[str, Any]] | None = None,
+            error_context: dict[str, Any] | None = None
     ):
         self.name = name
         self.filepath = str(Path(filepath).as_posix())
@@ -118,7 +120,7 @@ class ScreenshotMetadata:
         self.annotations = annotations or []
         self.error_context = error_context or {}
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         result = {
             "name": self.name,
             "filepath": self.filepath,
@@ -156,7 +158,7 @@ class ScreenshotHelper:
             auto_cleanup: bool = False,
             max_screenshots: int = 100,
             enable_allure: bool = True,
-            context_tags: Optional[Dict[str, str]] = None
+            context_tags: dict[str, str] | None = None
     ):
         self.page = page
         self.screenshot_dir = Path(screenshot_dir)
@@ -166,7 +168,7 @@ class ScreenshotHelper:
         self.context_tags = context_tags or {}
 
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
-        self._history: List[ScreenshotMetadata] = []
+        self._history: list[ScreenshotMetadata] = []
         self._locator_cache: OrderedDict[str, Locator] = OrderedDict()
 
         self._check_compatibility()
@@ -174,7 +176,7 @@ class ScreenshotHelper:
 
     # ==================== 上下文标签管理 ====================
 
-    def set_context_tags(self, tags: Dict[str, str]) -> None:
+    def set_context_tags(self, tags: dict[str, str]) -> None:
         """设置或更新全局上下文标签（合并，覆盖同名键）"""
         self.context_tags.update(tags)
         logger.debug(f"Context tags updated: {self.context_tags}")
@@ -233,7 +235,8 @@ class ScreenshotHelper:
         try:
             filepath.relative_to(self.screenshot_dir.resolve())
         except ValueError:
-            raise ValueError(f"Invalid filename '{name}' - path traversal attempt detected")
+            # relative_to 仅用于路径越界探测，其异常本身无诊断价值，故从链路中隐去
+            raise ValueError(f"Invalid filename '{name}' - path traversal attempt detected") from None
         return filepath
 
     # ==================== 核心截图逻辑 ====================
@@ -241,11 +244,11 @@ class ScreenshotHelper:
     def _capture_screenshot_bytes(
             self,
             screenshot_type: ScreenshotType,
-            selector: Optional[Union[Locator, str, ElementHandle]] = None,
+            selector: Locator | str | ElementHandle | None = None,
             format: ScreenshotFormat = DEFAULT_FORMAT,
-            quality: Optional[int] = None,
-            timeout: Optional[int] = None,
-            annotations: Optional[List[Dict[str, Any]]] = None,
+            quality: int | None = None,
+            timeout: int | None = None,
+            annotations: list[dict[str, Any]] | None = None,
             **kwargs
     ) -> bytes:
         try:
@@ -275,12 +278,12 @@ class ScreenshotHelper:
     def _prepare_screenshot_options(
             self,
             format: ScreenshotFormat,
-            quality: Optional[int],
-            timeout: Optional[int],
+            quality: int | None,
+            timeout: int | None,
             **kwargs
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         timeout = timeout or self.DEFAULT_TIMEOUT
-        screenshot_options: Dict[str, Any] = {
+        screenshot_options: dict[str, Any] = {
             "type": format.value,
             "timeout": timeout,
             **kwargs
@@ -295,19 +298,19 @@ class ScreenshotHelper:
                 screenshot_options["quality"] = self.DEFAULT_QUALITY
         return screenshot_options
 
-    def _capture_full_page_screenshot(self, options: Dict[str, Any]) -> bytes:
+    def _capture_full_page_screenshot(self, options: dict[str, Any]) -> bytes:
         options["full_page"] = True
         return self.page.screenshot(**options)
 
-    def _capture_viewport_screenshot(self, options: Dict[str, Any]) -> bytes:
+    def _capture_viewport_screenshot(self, options: dict[str, Any]) -> bytes:
         options["full_page"] = False
         return self.page.screenshot(**options)
 
     def _capture_element_screenshot(
             self,
-            selector: Optional[Union[Locator, str, ElementHandle]],
-            timeout: Optional[int],
-            options: Dict[str, Any]
+            selector: Locator | str | ElementHandle | None,
+            timeout: int | None,
+            options: dict[str, Any]
     ) -> bytes:
         if selector is None:
             raise ValueError("selector required")
@@ -321,9 +324,9 @@ class ScreenshotHelper:
 
     def _capture_highlighted_element_screenshot(
             self,
-            selector: Optional[Union[Locator, str, ElementHandle]],
-            timeout: Optional[int],
-            options: Dict[str, Any]
+            selector: Locator | str | ElementHandle | None,
+            timeout: int | None,
+            options: dict[str, Any]
     ) -> bytes:
         if selector is None:
             raise ValueError("selector required")
@@ -346,7 +349,7 @@ class ScreenshotHelper:
         with highlight_ctx():
             return element.screenshot(**options)
 
-    def _capture_annotated_screenshot(self, options: Dict[str, Any], annotations: List[Dict[str, Any]]) -> bytes:
+    def _capture_annotated_screenshot(self, options: dict[str, Any], annotations: list[dict[str, Any]]) -> bytes:
         annotation_elements = []
         try:
             for ann in annotations:
@@ -358,13 +361,12 @@ class ScreenshotHelper:
             return self.page.screenshot(**options)
         finally:
             for el in annotation_elements:
-                try:
+                # 清理标注元素属于 best-effort：元素可能已随页面卸载而失效
+                with suppress(Exception):
                     el.evaluate("el => el.remove()")
-                except Exception:
-                    pass
 
     # 标注辅助方法（实现略，保持与之前相同）
-    def _add_annotation_element(self, annotation: Dict[str, Any]) -> Optional[ElementHandle]:
+    def _add_annotation_element(self, annotation: dict[str, Any]) -> ElementHandle | None:
         ann_type = annotation.get('type', 'text')
         if ann_type == 'text':
             return self._add_text_annotation(annotation)
@@ -376,7 +378,7 @@ class ScreenshotHelper:
             logger.warning(f"Unsupported annotation type: {ann_type}")
             return None
 
-    def _add_text_annotation(self, annotation: Dict[str, Any]) -> Optional[ElementHandle]:
+    def _add_text_annotation(self, annotation: dict[str, Any]) -> ElementHandle | None:
         text = annotation.get('text', '')
         x = annotation.get('x', 10)
         y = annotation.get('y', 10)
@@ -406,7 +408,7 @@ class ScreenshotHelper:
             logger.warning(f"Failed to add text annotation: {e}")
             return None
 
-    def _add_arrow_annotation(self, annotation: Dict[str, Any]) -> Optional[ElementHandle]:
+    def _add_arrow_annotation(self, annotation: dict[str, Any]) -> ElementHandle | None:
         x1 = annotation.get('x1', 10)
         y1 = annotation.get('y1', 10)
         x2 = annotation.get('x2', 100)
@@ -440,7 +442,7 @@ class ScreenshotHelper:
             logger.warning(f"Failed to add arrow annotation: {e}")
             return None
 
-    def _add_rectangle_annotation(self, annotation: Dict[str, Any]) -> Optional[ElementHandle]:
+    def _add_rectangle_annotation(self, annotation: dict[str, Any]) -> ElementHandle | None:
         x = annotation.get('x', 10)
         y = annotation.get('y', 10)
         width = annotation.get('width', 100)
@@ -473,15 +475,15 @@ class ScreenshotHelper:
 
     def take_screenshot(
             self,
-            name: Optional[str] = None,
+            name: str | None = None,
             screenshot_type: ScreenshotType = ScreenshotType.VIEWPORT,
-            full_page: Optional[bool] = None,
-            selector: Optional[Union[Locator, str, ElementHandle]] = None,
+            full_page: bool | None = None,
+            selector: Locator | str | ElementHandle | None = None,
             format: ScreenshotFormat = DEFAULT_FORMAT,
-            quality: Optional[int] = None,
-            timeout: Optional[int] = None,
-            annotations: Optional[List[Dict[str, Any]]] = None,
-            error_context: Optional[Dict[str, Any]] = None,
+            quality: int | None = None,
+            timeout: int | None = None,
+            annotations: list[dict[str, Any]] | None = None,
+            error_context: dict[str, Any] | None = None,
             add_timestamp: bool = True,
             **kwargs
     ) -> ScreenshotMetadata:
@@ -543,22 +545,21 @@ class ScreenshotHelper:
             logger.info(f"Screenshot saved: {filepath} ({len(data)} bytes)")
             return metadata
 
-        except Exception as e:
+        except Exception:
             if filepath.exists():
-                try:
+                # 回滚残留文件是 best-effort：删除失败不应掩盖正在上抛的原始异常
+                with suppress(Exception):
                     filepath.unlink()
-                except Exception:
-                    pass
             raise
 
     def take_error_screenshot(
             self,
             error_type: str,
             func_name: str,
-            error_message: Optional[str] = None,
+            error_message: str | None = None,
             screenshot_type: ScreenshotType = ScreenshotType.FULL_PAGE,
-            selector: Optional[Union[Locator, str, ElementHandle]] = None,
-            additional_tags: Optional[Dict[str, str]] = None,
+            selector: Locator | str | ElementHandle | None = None,
+            additional_tags: dict[str, str] | None = None,
             add_timestamp: bool = True,
             **kwargs
     ) -> ScreenshotMetadata:
@@ -601,22 +602,22 @@ class ScreenshotHelper:
     # 其他公共方法（保持兼容）
     def take_element_screenshot(
             self,
-            selector: Union[Locator, str, ElementHandle],
-            name: Optional[str] = None,
+            selector: Locator | str | ElementHandle,
+            name: str | None = None,
             highlight: bool = False,
             **kwargs
     ) -> ScreenshotMetadata:
         screenshot_type = ScreenshotType.HIGHLIGHTED if highlight else ScreenshotType.ELEMENT
         return self.take_screenshot(name=name, screenshot_type=screenshot_type, selector=selector, **kwargs)
 
-    def take_full_page_screenshot(self, name: Optional[str] = None, **kwargs) -> ScreenshotMetadata:
+    def take_full_page_screenshot(self, name: str | None = None, **kwargs) -> ScreenshotMetadata:
         return self.take_screenshot(name=name, screenshot_type=ScreenshotType.FULL_PAGE, **kwargs)
 
-    def take_viewport_screenshot(self, name: Optional[str] = None, **kwargs) -> ScreenshotMetadata:
+    def take_viewport_screenshot(self, name: str | None = None, **kwargs) -> ScreenshotMetadata:
         return self.take_screenshot(name=name, screenshot_type=ScreenshotType.VIEWPORT, **kwargs)
 
-    def annotate_screenshot(self, name: Optional[str] = None,
-                            annotations: Optional[List[Dict[str, Any]]] = None,
+    def annotate_screenshot(self, name: str | None = None,
+                            annotations: list[dict[str, Any]] | None = None,
                             **kwargs) -> ScreenshotMetadata:
         return self.take_screenshot(name=name, screenshot_type=ScreenshotType.ANNOTATED, annotations=annotations or [], **kwargs)
 
@@ -625,7 +626,7 @@ class ScreenshotHelper:
     def _highlight_element_handle(self, element: ElementHandle, color: str = _HIGHLIGHT_BORDER_COLOR,
                                   thickness: int = _HIGHLIGHT_BORDER_THICKNESS,
                                   style: str = _HIGHLIGHT_BORDER_STYLE,
-                                  timeout: Optional[int] = None) -> bool:
+                                  timeout: int | None = None) -> bool:
         try:
             if not self._is_element_valid(element):
                 return False
@@ -663,11 +664,11 @@ class ScreenshotHelper:
             pass
         return True
 
-    def highlight_element(self, selector: Union[Locator, str, ElementHandle],
+    def highlight_element(self, selector: Locator | str | ElementHandle,
                           color: str = _HIGHLIGHT_BORDER_COLOR,
                           thickness: int = _HIGHLIGHT_BORDER_THICKNESS,
                           style: str = _HIGHLIGHT_BORDER_STYLE,
-                          timeout: Optional[int] = None) -> bool:
+                          timeout: int | None = None) -> bool:
         timeout = timeout or self.DEFAULT_TIMEOUT
         try:
             if isinstance(selector, ElementHandle):
@@ -680,11 +681,11 @@ class ScreenshotHelper:
             logger.warning(f"Failed to highlight element: {e}")
             return False
 
-    def highlight_elements(self, selector: Union[Locator, str],
+    def highlight_elements(self, selector: Locator | str,
                            color: str = _HIGHLIGHT_BORDER_COLOR,
                            thickness: int = _HIGHLIGHT_BORDER_THICKNESS,
                            style: str = _HIGHLIGHT_BORDER_STYLE,
-                           timeout: Optional[int] = None) -> int:
+                           timeout: int | None = None) -> int:
         timeout = timeout or self.DEFAULT_TIMEOUT
         count = 0
         try:
@@ -704,7 +705,7 @@ class ScreenshotHelper:
             logger.warning(f"Failed to highlight elements: {e}")
             return 0
 
-    def remove_highlight(self, timeout: Optional[int] = None) -> int:
+    def remove_highlight(self, timeout: int | None = None) -> int:
         try:
             count = self.page.evaluate(_REMOVE_HIGHLIGHT_JS, _HIGHLIGHT_CLASS)
             logger.debug(f"Removed highlights from {count} elements")
@@ -714,11 +715,11 @@ class ScreenshotHelper:
             return 0
 
     @contextmanager
-    def highlighted_context(self, selector: Union[Locator, str, ElementHandle],
+    def highlighted_context(self, selector: Locator | str | ElementHandle,
                             color: str = _HIGHLIGHT_BORDER_COLOR,
                             thickness: int = _HIGHLIGHT_BORDER_THICKNESS,
                             style: str = _HIGHLIGHT_BORDER_STYLE,
-                            duration: Optional[float] = None):
+                            duration: float | None = None):
         if duration is not None:
             warnings.warn("duration is deprecated, use time.sleep() inside context", DeprecationWarning, stacklevel=2)
         try:
@@ -727,8 +728,8 @@ class ScreenshotHelper:
         finally:
             self.remove_highlight()
 
-    def highlight_and_capture(self, selector: Union[Locator, str, ElementHandle],
-                              name: Optional[str] = None,
+    def highlight_and_capture(self, selector: Locator | str | ElementHandle,
+                              name: str | None = None,
                               color: str = _HIGHLIGHT_BORDER_COLOR,
                               thickness: int = _HIGHLIGHT_BORDER_THICKNESS,
                               style: str = _HIGHLIGHT_BORDER_STYLE,
@@ -741,22 +742,22 @@ class ScreenshotHelper:
 
     # ==================== 截图管理 ====================
 
-    def get_history(self) -> List[ScreenshotMetadata]:
+    def get_history(self) -> list[ScreenshotMetadata]:
         return self._history.copy()
 
-    def get_latest_screenshot(self) -> Optional[ScreenshotMetadata]:
+    def get_latest_screenshot(self) -> ScreenshotMetadata | None:
         return self._history[-1] if self._history else None
 
     def clear_history(self) -> None:
         self._history.clear()
         logger.debug("Screenshot history cleared")
 
-    def cleanup_screenshots(self, keep_latest: Optional[int] = None,
-                            older_than: Optional[float] = None,
-                            pattern: Optional[str] = None) -> int:
+    def cleanup_screenshots(self, keep_latest: int | None = None,
+                            older_than: float | None = None,
+                            pattern: str | None = None) -> int:
         deleted = 0
         try:
-            files: List[Path] = []
+            files: list[Path] = []
             for ext in ("png", "jpg", "jpeg", "webp"):
                 files.extend(self.screenshot_dir.glob(f"*.{ext}"))
             files.sort(key=lambda f: f.stat().st_mtime)
@@ -788,10 +789,8 @@ class ScreenshotHelper:
         for metadata in to_delete:
             filepath = Path(metadata.filepath)
             if filepath.exists():
-                try:
+                with suppress(Exception):
                     filepath.unlink()
-                except Exception:
-                    pass
         self._history = self._history[-self.max_screenshots:]
 
     def _cleanup_history(self) -> None:
@@ -800,7 +799,7 @@ class ScreenshotHelper:
         if original - len(self._history):
             logger.debug(f"Cleaned {original - len(self._history)} missing files from history")
 
-    def export_history(self, filepath: Union[str, Path]) -> None:
+    def export_history(self, filepath: str | Path) -> None:
         filepath = Path(filepath)
         filepath.parent.mkdir(parents=True, exist_ok=True)
         data = [m.to_dict() for m in self._history]
@@ -810,7 +809,7 @@ class ScreenshotHelper:
 
     # ==================== 工具方法 ====================
 
-    def _resolve_locator(self, selector: Union[Locator, str]) -> Locator:
+    def _resolve_locator(self, selector: Locator | str) -> Locator:
         if isinstance(selector, Locator):
             return selector
         if isinstance(selector, str):
@@ -860,7 +859,7 @@ class ScreenshotHelper:
         except Exception as e:
             logger.warning(f"Failed to attach to Allure: {e}")
 
-    def save_screenshot_data(self, data: bytes, name: Optional[str] = None,
+    def save_screenshot_data(self, data: bytes, name: str | None = None,
                              format: ScreenshotFormat = DEFAULT_FORMAT,
                              add_timestamp: bool = True) -> ScreenshotMetadata:
         if not name:
@@ -887,19 +886,18 @@ class ScreenshotHelper:
                 self._attach_to_allure(filepath, name, metadata)
             logger.info(f"Screenshot data saved: {filepath}")
             return metadata
-        except Exception as e:
+        except Exception:
             if filepath.exists():
-                try:
+                # 回滚残留文件是 best-effort：删除失败不应掩盖正在上抛的原始异常
+                with suppress(Exception):
                     filepath.unlink()
-                except Exception:
-                    pass
             raise
 
     def get_screenshot_as_base64(self, screenshot_type: ScreenshotType = ScreenshotType.VIEWPORT,
-                                 selector: Optional[Union[Locator, str, ElementHandle]] = None,
+                                 selector: Locator | str | ElementHandle | None = None,
                                  format: ScreenshotFormat = DEFAULT_FORMAT,
-                                 quality: Optional[int] = None,
-                                 timeout: Optional[int] = None,
+                                 quality: int | None = None,
+                                 timeout: int | None = None,
                                  **kwargs) -> str:
         data = self._capture_screenshot_bytes(
             screenshot_type=screenshot_type,
@@ -913,13 +911,13 @@ class ScreenshotHelper:
 
     # 静态方法
     @staticmethod
-    def ensure_dir(directory: Union[str, Path]) -> Path:
+    def ensure_dir(directory: str | Path) -> Path:
         path = Path(directory).resolve()
         path.mkdir(parents=True, exist_ok=True)
         return path
 
     @staticmethod
-    def get_screenshot_dir(test_name: Optional[str] = None) -> Path:
+    def get_screenshot_dir(test_name: str | None = None) -> Path:
         base = getattr(settings, "screenshot_dir", None)
         if base is None:
             base = getattr(settings, "SCREENSHOT_DIR", "output/screenshots")
@@ -930,15 +928,16 @@ class ScreenshotHelper:
         return base_dir
 
     @staticmethod
-    def cleanup_directory(directory: Union[str, Path], pattern: str = "*", keep_latest: Optional[int] = None) -> int:
+    def cleanup_directory(directory: str | Path, pattern: str = "*", keep_latest: int | None = None) -> int:
         dir_path = Path(directory)
         if not dir_path.exists():
             return 0
         files = sorted((f for f in dir_path.glob(pattern) if f.is_file()), key=lambda f: f.stat().st_mtime)
-        if keep_latest is not None and len(files) > keep_latest:
-            to_delete = files[:-keep_latest]
-        else:
-            to_delete = files
+        # keep_latest 为 None/0/负数时表示"全部清理"。这里不能直接写 files[:-keep_latest]：
+        #   keep_latest=0   → files[:-0] 是空列表，会静默地一个都不删；
+        #   keep_latest>len → 原写法会落到 else 分支删光所有文件，与"只留最新 N 个"相反。
+        keep = max(0, min(keep_latest or 0, len(files)))
+        to_delete = files if keep == 0 else files[:-keep]
         count = 0
         for f in to_delete:
             try:
@@ -969,15 +968,15 @@ class ScreenshotHelper:
 
 # ==================== 便捷函数 ====================
 
-def take_screenshot(page: Page, name: Optional[str] = None, full_page: bool = False,
-                    screenshot_dir: Optional[str] = None, **kwargs) -> str:
+def take_screenshot(page: Page, name: str | None = None, full_page: bool = False,
+                    screenshot_dir: str | None = None, **kwargs) -> str:
     helper = ScreenshotHelper(page, screenshot_dir=screenshot_dir)
     metadata = helper.take_screenshot(name=name, full_page=full_page, **kwargs)
     return metadata.filepath
 
 
-def highlight_and_screenshot(page: Page, selector: Union[Locator, str], name: Optional[str] = None,
-                             screenshot_dir: Optional[str] = None, **kwargs) -> str:
+def highlight_and_screenshot(page: Page, selector: Locator | str, name: str | None = None,
+                             screenshot_dir: str | None = None, **kwargs) -> str:
     helper = ScreenshotHelper(page, screenshot_dir=screenshot_dir)
     metadata = helper.highlight_and_capture(selector, name=name, **kwargs)
     return metadata.filepath

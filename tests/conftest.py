@@ -11,7 +11,7 @@ import os
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -71,7 +71,7 @@ def pytest_collection_modifyitems(config, items):
 
 # ==================== YAML 数据驱动公共钩子 ====================
 @lru_cache(maxsize=128)
-def _cached_load_yaml(file_path_str: str) -> Dict[str, List[Dict[str, Any]]]:
+def _cached_load_yaml(file_path_str: str) -> dict[str, list[dict[str, Any]]]:
     # 规范化路径后再缓存，避免符号链接/相对路径导致的重复加载
     file_path = Path(file_path_str).resolve()
     if not file_path.exists():
@@ -79,7 +79,7 @@ def _cached_load_yaml(file_path_str: str) -> Dict[str, List[Dict[str, Any]]]:
     return load_yaml_file(file_path)
 
 
-def _extract_yaml_param_names(metafunc, first_case: Dict[str, Any]) -> List[str]:
+def _extract_yaml_param_names(metafunc, first_case: dict[str, Any]) -> list[str]:
     """提取测试函数参数名与 YAML 字段的交集，并过滤掉下划线开头的内部字段"""
     yaml_fields = set(first_case.keys()) if first_case else set()
     param_names = [p for p in metafunc.fixturenames if p in yaml_fields]
@@ -166,8 +166,8 @@ def pytest_generate_tests(metafunc):
     if "params" in marker.kwargs:
         _raise_usage_error(
             metafunc,
-            f"@pytest.mark.yaml_data 不再支持 'params' 参数\n"
-            f"  要求: 测试函数参数名必须与YAML字段名完全一致"
+            "@pytest.mark.yaml_data 不再支持 'params' 参数\n"
+            "  要求: 测试函数参数名必须与YAML字段名完全一致"
         )
         return
 
@@ -215,8 +215,8 @@ def pytest_generate_tests(metafunc):
         _mark_test_skip_due_to_no_cases(metafunc, "No matching parameter names")
         return
 
-    param_values: List[Tuple[Any, ...]] = []
-    param_ids: List[str] = []
+    param_values: list[tuple[Any, ...]] = []
+    param_ids: list[str] = []
     used_ids = set()
 
     for idx, case in enumerate(cases):

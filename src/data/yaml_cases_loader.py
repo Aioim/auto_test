@@ -1,6 +1,7 @@
 from pathlib import Path
+from typing import Any
+
 import yaml
-from typing import Any, Dict, List, Optional
 
 # 常量定义
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB，防 DoS
@@ -15,7 +16,7 @@ def load_yaml_file(
         file_path: Path,
         *,
         allow_empty: bool = False
-) -> Dict[str, List[Dict[str, Any]]]:
+) -> dict[str, list[dict[str, Any]]]:
     """
     加载并严格验证 YAML 测试数据（单一职责：仅处理文件加载与验证）
 
@@ -35,12 +36,12 @@ def load_yaml_file(
         raise InvalidYamlFormatError(f"YAML 文件过大 (>10MB): {file_path}")
 
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
+        with open(file_path, encoding="utf-8") as f:
             raw_data = yaml.safe_load(f)
     except yaml.YAMLError as e:
-        raise InvalidYamlFormatError(f"YAML 语法错误 in {file_path}:\n{e}")
+        raise InvalidYamlFormatError(f"YAML 语法错误 in {file_path}:\n{e}") from e
     except UnicodeDecodeError as e:
-        raise InvalidYamlFormatError(f"YAML 文件编码错误（需 UTF-8）in {file_path}:\n{e}")
+        raise InvalidYamlFormatError(f"YAML 文件编码错误（需 UTF-8）in {file_path}:\n{e}") from e
 
     if raw_data is None:
         return {}
@@ -51,7 +52,7 @@ def load_yaml_file(
             f"文件: {file_path}"
         )
 
-    normalized_data: Dict[str, List[Dict[str, Any]]] = {}
+    normalized_data: dict[str, list[dict[str, Any]]] = {}
 
     for group_name, value in raw_data.items():
         _validate_group_value(group_name, value, file_path, allow_empty=allow_empty)
