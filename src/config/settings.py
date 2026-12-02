@@ -17,6 +17,7 @@ from __future__ import annotations
 import difflib
 import os
 import sys
+import threading
 import warnings
 from pathlib import Path
 from typing import Any, ClassVar, Literal
@@ -213,6 +214,20 @@ class LogConfig(BaseModel):
         "ssn", "social_security", "passport", "cvv", "pin", "private_key",
     }
 
+    @field_validator("log_dir", mode="before")
+    @classmethod
+    def _resolve_log_dir(cls, value: Any) -> Any:
+        """相对路径按 PROJECT_ROOT 解析，避免日志目录随 CWD 漂移。
+
+        与 ``ProjectConfig.root`` 保持同一套约定：配置里写 ``logs`` 就一定是
+        ``<项目根>/logs``，而不是当前工作目录下的 logs。
+        """
+        if isinstance(value, (str, Path)):
+            path = Path(value)
+            if not path.is_absolute():
+                return (PROJECT_ROOT / path).resolve()
+        return value
+
     @model_validator(mode="before")
     @classmethod
     def _normalize_level_alias(cls, data: Any) -> Any:
@@ -342,7 +357,9 @@ class AppConfig(BaseModel):
     # ----- 环境变量解析 -----
     @staticmethod
     def _assign(target: dict[str, Any], path: list[str], value: Any) -> None:
-        """按路径把值写入嵌套字典"""
+        """按路径把值写入嵌套字典；None 表示「未配置」，直接跳过（空值不覆盖）"""
+        if value is None:
+            return
         cursor = target
         for part in path[:-1]:
             nxt = cursor.setdefault(part, {})
@@ -398,12 +415,14 @@ class AppConfig(BaseModel):
             if low in known:
                 if low in cls.UNSAFE_BARE_NAMES:
                     if low in _DOTENV_VALUES:
-                        env_data[low] = cls._parse_env_value(_DOTENV_VALUES[low])
+                        parsed = cls._parse_env_value(_DOTENV_VALUES[low])
+                        if parsed is not None:
+                            env_data[low] = parsed
                     continue
                 # 子配置字段（browser / log / timeouts …）的值必须是 dict，
                 # 裸字符串不能当成整个子配置 —— 否则 Linux 桌面常见的
                 # BROWSER=/usr/bin/firefox 会让 AppConfig 校验直接失败。
-                if cls._is_sub_config(low):
+                if cls._is_sub_config(low) or value is None:
                     continue
                 env_data[low] = value
                 continue
@@ -423,13 +442,15 @@ class AppConfig(BaseModel):
         """将环境变量字符串转换为合适的 Python 类型"""
         if not isinstance(value, str):
             return value
-        low = value.strip().lower()
+        text = value.strip()
+        if not text:
+            return None  # 空串 / 纯空白 = 未配置，与 null/none 同义
+        low = text.lower()
         if low in ("true", "false"):
             return low == "true"
         if low in ("null", "none"):
             return None
 
-        text = value.strip()
         try:
             return int(text)
         except ValueError:
@@ -438,7 +459,7 @@ class AppConfig(BaseModel):
             # 仅当整体是合法浮点数时才转换，避免 "v2024.01" 之类被误判
             return float(text)
         except ValueError:
-            return value
+            return text
 
     @classmethod
     def from_env_full(cls) -> AppConfig:
@@ -495,15 +516,20 @@ class ConfigManager:
     """统一配置管理器 - 聚合 YAML、环境变量、命令行覆盖"""
 
     _instance: ClassVar[ConfigManager | None] = None
+    # 单例创建与配置状态变更共用一把可重入锁：
+    # reload() / apply_overrides() 会嵌套调用 initialize()，需要 RLock。
+    _state_lock: ClassVar[threading.RLock] = threading.RLock()
 
     def __new__(cls) -> ConfigManager:
         if cls._instance is None:
-            instance = super().__new__(cls)
-            instance._config = None
-            instance._yaml_loader = YamlLoader()
-            instance._overrides = {}
-            instance._initialized = False
-            cls._instance = instance
+            with cls._state_lock:
+                if cls._instance is None:  # double-checked，避免并发建出两个实例
+                    instance = super().__new__(cls)
+                    instance._config = None
+                    instance._yaml_loader = YamlLoader()
+                    instance._overrides = {}
+                    instance._initialized = False
+                    cls._instance = instance
         return cls._instance
 
     @staticmethod
@@ -571,13 +597,14 @@ class ConfigManager:
 
     def initialize(self) -> None:
         """显式初始化（通常由属性访问自动触发）"""
-        if not self._initialized:
-            try:
-                self._config = self._load_full_config()
-                self._config.log.initialize()
-                self._initialized = True
-            except Exception as e:
-                raise RuntimeError(f"配置加载失败: {e}") from e
+        with self._state_lock:
+            if not self._initialized:
+                try:
+                    self._config = self._load_full_config()
+                    self._config.log.initialize()
+                    self._initialized = True
+                except Exception as e:
+                    raise RuntimeError(f"配置加载失败: {e}") from e
 
     def __getattr__(self, name: str) -> Any:
         # 关键防御：下划线开头的内部属性若尚未初始化，直接抛 AttributeError，
@@ -624,22 +651,25 @@ class ConfigManager:
 
         配置若已初始化会自动热重载，覆盖立即生效（调用方无需再手动 ``reload()``）。
         """
-        if not overrides_str:
-            return
-        self._overrides = {}
-        for pair in overrides_str.split(","):
-            if "=" not in pair:
-                continue
-            key, value = pair.split("=", 1)
-            keys = [k.strip() for k in key.strip().split(".")]
-            AppConfig._assign(self._overrides, keys, self._parse_override_value(value.strip()))
+        with self._state_lock:
+            if not overrides_str:
+                return
+            self._overrides = {}
+            for pair in overrides_str.split(","):
+                if "=" not in pair:
+                    continue
+                key, value = pair.split("=", 1)
+                keys = [k.strip() for k in key.strip().split(".")]
+                AppConfig._assign(self._overrides, keys, self._parse_override_value(value.strip()))
 
-        if self._initialized:
-            self.reload()
+            if self._initialized:
+                self.reload()
 
     @staticmethod
     def _parse_override_value(value: str) -> Any:
         """解析命令行覆盖的值（支持布尔、数字、列表、简单字典）"""
+        if not value.strip():
+            return None  # 空值不覆盖，交给 _assign 跳过
         low = value.lower()
         if low in ("true", "false"):
             return low == "true"
@@ -677,9 +707,10 @@ class ConfigManager:
             raise FileNotFoundError(f"配置文件不存在: {config_path}")
         with open(config_path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
-        self._config = AppConfig(**data)
-        self._config.log.initialize()
-        self._initialized = True
+        with self._state_lock:
+            self._config = AppConfig(**data)
+            self._config.log.initialize()
+            self._initialized = True
 
     def validate(self) -> None:
         """显式验证配置（初始化时已做）"""
@@ -700,10 +731,11 @@ class ConfigManager:
 
     def reload(self) -> None:
         """热重载配置（清空缓存并重新加载）"""
-        self._yaml_loader.clear_cache()
-        self._config = None
-        self._initialized = False
-        self.initialize()
+        with self._state_lock:
+            self._yaml_loader.clear_cache()
+            self._config = None
+            self._initialized = False
+            self.initialize()  # 同一把 RLock，可重入
 
 
 # ============================================================================

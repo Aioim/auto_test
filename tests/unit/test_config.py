@@ -11,11 +11,14 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 
 import pytest
 import yaml
 
 from config import PROJECT_ROOT
+from config.env_loader import EnvLoader
 from config.locators_i18n import DEFAULT_LOCATORS_I18N, I18nManager
 from config.settings import AppConfig, ConfigManager
 from config.yaml_loader import YamlLoader
@@ -168,3 +171,114 @@ def test_get_matches_attribute_access(fresh_manager):
     assert fresh_manager.get("browser.viewport.width") == fresh_manager.browser.viewport.width
     assert fresh_manager.get("services.mock_server_port") == 8080
     assert fresh_manager.get("nope.deep", "fallback") == "fallback"
+
+
+# ---------------------------------------------------------------------------
+# P2
+# ---------------------------------------------------------------------------
+
+def test_env_loader_writes_autotest_prefixed_keys(monkeypatch):
+    """CI 优化变量必须能被 AppConfig.from_env() 真正读到，且不再有旧裸名"""
+    monkeypatch.setattr(os, "environ", {"GITHUB_ACTIONS": "true"})
+
+    EnvLoader().load()
+
+    for legacy in (
+        "BROWSER_HEADLESS", "VIDEO_RECORDING", "ENABLE_NETWORK_TRACING",
+        "LOG_LEVEL", "ALLURE_RESULTS_DIR", "WORKER_COUNT",
+    ):
+        assert legacy not in os.environ
+
+    data = AppConfig.from_env()
+    assert data["browser"]["headless"] is True
+    assert data["video_recording"] == "failed"
+    assert data["enable_network_tracing"] is False
+    assert data["allure"]["results_dir"] == "/github/workspace/reports/allure-results"
+
+
+def test_env_loader_keeps_explicit_values(monkeypatch):
+    """setdefault 语义：用户/CI 显式设的值不能被自动优化覆盖"""
+    monkeypatch.setattr(os, "environ", {
+        "GITHUB_ACTIONS": "true",
+        "AUTOTEST_BROWSER__HEADLESS": "false",
+        "AUTOTEST_VIDEO_RECORDING": "always",
+    })
+
+    EnvLoader().load()
+
+    assert os.environ["AUTOTEST_BROWSER__HEADLESS"] == "false"
+    assert os.environ["AUTOTEST_VIDEO_RECORDING"] == "always"
+
+
+def test_relative_log_dir_resolves_to_project_root():
+    """配置里写 logs 必须是 <项目根>/logs，不随 CWD 漂移"""
+    assert AppConfig(log={"log_dir": "custom_logs"}).log.log_dir == PROJECT_ROOT / "custom_logs"
+    assert AppConfig().log.log_dir == PROJECT_ROOT / "logs"
+
+
+def test_yaml_loader_defaults_to_beta():
+    """默认环境名与 ConfigManager 一致，不再是仓库里不存在的 dev"""
+    assert YamlLoader().load_environment()["base_url"] == "https://dev.example.com"
+
+
+def test_empty_values_do_not_override(monkeypatch, fresh_manager):
+    """空串/纯空白视为未配置，且不在嵌套路径上留下空字典"""
+    monkeypatch.setenv("AUTOTEST_LOGIN_SUCCESS_SELECTOR", "")
+    monkeypatch.setenv("AUTOTEST_BROWSER__SLOW_MO", "")
+    monkeypatch.setenv("AUTOTEST_BASE_URL", "   ")
+
+    data = AppConfig.from_env()
+
+    assert "login_success_selector" not in data
+    assert "slow_mo" not in data.get("browser", {})
+    assert "base_url" not in data
+    assert AppConfig._parse_env_value("") is None
+    assert AppConfig._parse_env_value("  ") is None
+
+    fresh_manager.apply_overrides("base_url=,browser.slow_mo=")
+    assert fresh_manager._overrides == {}
+
+
+def test_singleton_and_initialize_are_thread_safe(monkeypatch):
+    """并发首次访问只能建出一个实例，配置也只加载一次"""
+    monkeypatch.setattr(ConfigManager, "_instance", None)
+    barrier = threading.Barrier(8)
+    instances: list[ConfigManager] = []
+
+    def worker():
+        barrier.wait()
+        instances.append(ConfigManager())
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len({id(item) for item in instances}) == 1
+
+    manager = instances[0]
+    calls: list[int] = []
+    real_load = manager._load_full_config
+
+    def counted_load():
+        calls.append(1)
+        return real_load()
+
+    monkeypatch.setattr(manager, "_load_full_config", counted_load)
+    manager._config = None
+    manager._initialized = False
+
+    init_barrier = threading.Barrier(8)
+
+    def init_worker():
+        init_barrier.wait()
+        manager.initialize()
+
+    init_threads = [threading.Thread(target=init_worker) for _ in range(8)]
+    for thread in init_threads:
+        thread.start()
+    for thread in init_threads:
+        thread.join()
+
+    assert len(calls) == 1

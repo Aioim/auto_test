@@ -1,11 +1,32 @@
-"""环境变量自适应加载器 - 负责检测运行环境并设置默认环境变量"""
+"""
+环境变量自适应加载器（可选前置步骤）
+
+职责：检测 CI / 容器 / 操作系统，把优化建议写进 ``os.environ``。
+
+命名约定（重要）：
+    * 凡是给 ``AppConfig`` 消费的变量，一律使用 ``AUTOTEST_`` 前缀，
+      嵌套字段用双下划线，例如 ``AUTOTEST_BROWSER__HEADLESS``。
+      旧的裸名写法（``BROWSER_HEADLESS`` / ``LOG_LEVEL`` / ``ALLURE_RESULTS_DIR`` …）
+      会被 ``AppConfig.from_env()`` 直接忽略，写了等于没写。
+    * 只有给外部库或工具读取的变量才保留原名：
+      ``HTTP_PROXY`` / ``PLAYWRIGHT_BROWSERS_PATH`` / ``CUSTOM_CA_BUNDLE``，
+      以及 ``CI_ENVIRONMENT`` / ``CONTAINER_ENVIRONMENT`` 这类诊断标记。
+
+调用时机：必须在**首次访问** ``settings`` 之前调用 ``EnvLoader().load()``，
+因为 ConfigManager 首次属性访问时就会完成配置加载；之后调用需要
+``settings.reload()`` 才能生效。``config`` 包导入时不会自动调用本类。
+
+``.env`` 由 ``config.settings`` 在导入时统一以 ``override=False`` 加载，
+本类不再重复加载，也不覆盖真实环境变量；仅当用户显式指定 ``ENV_FILE``
+时补加载该文件（同样 ``override=False``）。
+"""
+from __future__ import annotations
+
 import logging
 import os
 import platform
 
 from dotenv import load_dotenv
-
-from config.path import PROJECT_ROOT
 
 logger = logging.getLogger(__name__)
 
@@ -21,17 +42,18 @@ class EnvLoader:
         self._system_info: dict = {}
 
     def load(self) -> None:
-        """加载并优化环境变量（不返回配置字典，只设置 os.environ）"""
+        """加载并优化环境变量（只设置 os.environ，不返回配置字典）"""
         if self._loaded:
             return
 
-        # 1. 从 .env 文件加载（如果存在）
-        env_file = os.getenv("ENV_FILE", str(PROJECT_ROOT / ".env"))
-        if os.path.exists(env_file):
-            load_dotenv(env_file, override=True)
-            logger.debug(f"Loaded .env file from {env_file}")
+        # 1. 只有用户显式指定 ENV_FILE 才额外加载；默认 .env 由 settings 统一处理。
+        #    override=False 与 settings 保持一致，避免 .env 反过来盖掉 CI 注入的变量。
+        env_file = os.getenv("ENV_FILE")
+        if env_file and os.path.exists(env_file):
+            load_dotenv(env_file, override=False)
+            logger.debug("Loaded extra .env file from %s", env_file)
 
-        # 2. 自动优化（可禁用）
+        # 2. 自动优化（可禁用）。所有写入都用 setdefault，用户显式设置的值优先。
         if self.enable_auto_optimize:
             self._detect_ci_environment()
             self._detect_container_environment()
@@ -66,22 +88,34 @@ class EnvLoader:
                 break
 
         if self._detected_ci:
+            # 诊断标记：不进配置系统
             os.environ.setdefault("CI_ENVIRONMENT", self._detected_ci)
-            os.environ.setdefault("BROWSER_HEADLESS", "true")
-            os.environ.setdefault("VIDEO_RECORDING", "failed")
-            os.environ.setdefault("PRESERVE_CONTEXT_ON_FAILURE", "false")
-            os.environ.setdefault("ENABLE_NETWORK_TRACING", "false")
+            # 以下全部是 AUTOTEST_ 前缀，AppConfig.from_env() 才会采纳
+            os.environ.setdefault("AUTOTEST_BROWSER__HEADLESS", "true")
+            os.environ.setdefault("AUTOTEST_VIDEO_RECORDING", "failed")
+            os.environ.setdefault("AUTOTEST_ENABLE_NETWORK_TRACING", "false")
+            # 无对应模型字段，作为 extra 扩展字段承载
+            os.environ.setdefault("AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE", "false")
 
             # CI 特定路径优化
             if self._detected_ci == "github_actions":
-                os.environ.setdefault("ALLURE_RESULTS_DIR", "/github/workspace/reports/allure-results")
+                os.environ.setdefault(
+                    "AUTOTEST_ALLURE__RESULTS_DIR",
+                    "/github/workspace/reports/allure-results",
+                )
             elif self._detected_ci == "gitlab_ci":
-                os.environ.setdefault("ALLURE_RESULTS_DIR", "${CI_PROJECT_DIR}/reports/allure-results")
-                os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "${CI_PROJECT_DIR}/.cache/ms-playwright")
+                os.environ.setdefault(
+                    "AUTOTEST_ALLURE__RESULTS_DIR",
+                    os.path.expandvars("${CI_PROJECT_DIR}/reports/allure-results"),
+                )
+                # PLAYWRIGHT_BROWSERS_PATH 给 Playwright 自己读，保持原名
+                os.environ.setdefault(
+                    "PLAYWRIGHT_BROWSERS_PATH",
+                    os.path.expandvars("${CI_PROJECT_DIR}/.cache/ms-playwright"),
+                )
 
     def _detect_container_environment(self) -> None:
         """检测容器环境并设置优化变量"""
-        # 环境变量检测
         container_vars = ["DOCKER_CONTAINER", "KUBERNETES_SERVICE_HOST", "CONTAINERIZED"]
         if any(os.getenv(var) for var in container_vars):
             self._is_container = True
@@ -94,21 +128,22 @@ class EnvLoader:
                         if os.path.exists(marker):
                             self._is_container = True
                             break
-                    except Exception:
+                    except OSError:
                         pass
 
         if self._is_container:
             os.environ.setdefault("CONTAINER_ENVIRONMENT", "true")
-            os.environ.setdefault("BROWSER_HEADLESS", "true")
-            os.environ.setdefault("ENABLE_JS", "true")
+            os.environ.setdefault("AUTOTEST_BROWSER__HEADLESS", "true")
+            os.environ.setdefault("AUTOTEST_BROWSER__ENABLE_JS", "true")
 
             # 内存限制优化
             try:
                 import psutil
+
                 mem_limit = psutil.virtual_memory().total
                 if mem_limit < 2 * 1024 * 1024 * 1024:  # < 2GB
-                    os.environ.setdefault("RESOURCE_CLEANUP_TIMEOUT", "3")
-                    os.environ.setdefault("MAX_MEMORY_MB", "1500")
+                    os.environ.setdefault("AUTOTEST_RESOURCE_CLEANUP__TIMEOUT", "3")
+                    os.environ.setdefault("AUTOTEST_RESOURCE_CLEANUP__MAX_MEMORY_MB", "1500")
             except ImportError:
                 pass  # psutil 可选，跳过
 
@@ -126,20 +161,18 @@ class EnvLoader:
         if system == "windows":
             default_browsers_path = os.path.join(
                 os.environ.get("LOCALAPPDATA", "C:\\Users\\Default\\AppData\\Local"),
-                "ms-playwright"
+                "ms-playwright",
             )
+            # 给 Playwright 读的路径变量，保持原名
             os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", default_browsers_path)
 
-            # 规范化 Windows 路径中的斜杠
-            for key in ["BASE_URL", "API_BASE_URL"]:
+            # BASE_URL / API_BASE_URL 是配置系统白名单内的裸名，只规范化反斜杠
+            for key in ("BASE_URL", "API_BASE_URL"):
                 if value := os.getenv(key):
                     os.environ[key] = value.replace("\\", "/")
 
-        elif system == "darwin":
-            os.environ.setdefault("BROWSER_TYPE", "webkit")
-
-        elif system == "linux" and ("arm" in machine or "aarch64" in machine):
-            os.environ.setdefault("BROWSER_TYPE", "chromium")
+        # 刻意不按 OS 覆盖 browser.type：项目统一走 chromium / msedge 通道，
+        # 早先的 BROWSER_TYPE=webkit 既被配置系统忽略，也与 browser_launcher 冲突。
 
     @staticmethod
     def _detect_debug_mode() -> None:
@@ -148,14 +181,14 @@ class EnvLoader:
         is_debug = any(os.getenv(var, "").lower() in ("true", "1", "yes") for var in debug_vars)
 
         if is_debug:
-            os.environ.setdefault("LOG_LEVEL", "debug")
-            os.environ.setdefault("BROWSER_HEADLESS", "false")
-            os.environ.setdefault("VIDEO_RECORDING", "always")
-            os.environ.setdefault("PRESERVE_CONTEXT_ON_FAILURE", "true")
+            os.environ.setdefault("AUTOTEST_LOG__LOG_LEVEL", "debug")
+            os.environ.setdefault("AUTOTEST_BROWSER__HEADLESS", "false")
+            os.environ.setdefault("AUTOTEST_VIDEO_RECORDING", "always")
+            os.environ.setdefault("AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE", "true")
 
     @staticmethod
     def _normalize_proxy_settings() -> None:
-        """标准化代理设置"""
+        """标准化代理设置（代理变量由 requests / Playwright 直接读取，保持原名）"""
         for proxy_var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]:
             if proxy_url := os.getenv(proxy_var):
                 if not proxy_url.startswith(("http://", "https://", "socks://")):
@@ -165,7 +198,7 @@ class EnvLoader:
 
     @staticmethod
     def _detect_ca_certificates() -> None:
-        """检测企业 CA 证书"""
+        """检测企业 CA 证书（外部库读取，保持原名）"""
         ca_paths = [
             os.getenv("REQUESTS_CA_BUNDLE"),
             os.getenv("SSL_CERT_FILE"),
@@ -183,13 +216,14 @@ class EnvLoader:
 
     @staticmethod
     def _optimize_by_cpu_cores() -> None:
-        """根据 CPU 核心数优化并行度"""
+        """根据 CPU 核心数优化并行度（extra 扩展字段，可用 settings.get('worker_count') 读取）"""
         try:
             import psutil
+
             cpu_count = psutil.cpu_count(logical=False) or psutil.cpu_count()
             if cpu_count:
                 worker_count = min(cpu_count, 4)
-                os.environ.setdefault("WORKER_COUNT", str(worker_count))
+                os.environ.setdefault("AUTOTEST_WORKER_COUNT", str(worker_count))
         except ImportError:
             pass
 
@@ -198,8 +232,8 @@ class EnvLoader:
         """应用受限环境（无网络/离线）优化"""
         restricted_vars = ["NO_INTERNET", "AIRGAPPED", "OFFLINE_MODE"]
         if any(os.getenv(var) for var in restricted_vars):
-            os.environ.setdefault("ENABLE_NETWORK_TRACING", "false")
-            os.environ.setdefault("VIDEO_RECORDING", "off")
+            os.environ.setdefault("AUTOTEST_ENABLE_NETWORK_TRACING", "false")
+            os.environ.setdefault("AUTOTEST_VIDEO_RECORDING", "off")
 
     def _log_diagnostics_if_debug(self) -> None:
         """调试模式下输出诊断信息（使用 logging）"""
@@ -220,5 +254,4 @@ class EnvLoader:
 
 
 if __name__ == "__main__":
-    env_loader = EnvLoader()
-    env_loader.load()
+    EnvLoader().load()

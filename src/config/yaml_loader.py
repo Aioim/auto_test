@@ -14,8 +14,8 @@ class YamlLoader:
         self.config_dir = Path(config_dir)
         self._cache: dict[str, tuple[dict[str, Any], dict[str, float]]] = {}
 
-    def load_environment(self, env: str = "dev") -> dict[str, Any]:
-        """加载指定环境的YAML配置"""
+    def load_environment(self, env: str = "beta") -> dict[str, Any]:
+        """加载指定环境的 YAML 配置（默认与 ConfigManager 的默认环境一致）"""
         # 检查缓存（返回深拷贝：浅拷贝会让调用方改嵌套字段时污染缓存）
         if env in self._cache:
             cached_config, mtime_dict = self._cache[env]
