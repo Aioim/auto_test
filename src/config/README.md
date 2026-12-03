@@ -1,390 +1,430 @@
 # Config 模块文档
 
+> 本文档与 `src/config/*.py` 的实际实现一一对应。修改配置行为时请同步更新本文。
+
 ## 模块概述
 
-Config 模块是一个功能强大的配置管理系统，为自动化测试提供了灵活、可扩展的配置解决方案：
+Config 模块负责为整个自动化测试框架提供统一配置，核心能力：
 
-- **统一配置管理**：集中管理所有测试配置，支持多环境配置
-- **环境变量支持**：从环境变量加载配置，支持嵌套配置
-- **YAML 配置文件**：支持从 YAML 文件加载配置，支持环境特定配置
-- **运行环境自适应**：自动检测 CI/容器/操作系统环境并优化配置
-- **国际化支持**：提供页面元素文本的多语言映射功能
-- **类型安全**：基于 Pydantic 的类型验证，确保配置的有效性
+- **分层加载**：`base.yaml` → `{env}.yaml` → 环境变量 / `.env` → 命令行覆盖，后者覆盖前者
+- **交互式初始化**：首次访问 `settings` 属性时才真正加载，导入模块无副作用（除加载 `.env`）
+- **类型安全**：基于 Pydantic v2 校验，字段类型/日志级别等非法值在加载阶段即报错
+- **拼写防护**：`extra="allow"` 保留环境扩展字段，同时对**递归**未知键做相似度告警，避免配置静默失效
+- **凭据保护**：`password` / `api_secret_key` 等字段 `exclude=True`，不进入 `model_dump()` 与 `to_yaml()`
+- **热重载**：`reload()` / `apply_overrides()` 支持运行期切换配置
 
-## 安装依赖
+## 导入约定
 
-```bash
-# 安装基础依赖
-pip install pydantic python-dotenv pyyaml
+项目在 `pyproject.toml` 中声明了 `pythonpath = ["src", "."]`，因此统一这样导入：
 
-# 安装可选依赖
-pip install psutil  # 用于系统资源检测
+```python
+from config.settings import settings          # 全局单例
+from config import AppConfig, ConfigManager   # 需要类型或自建实例时
+from config.locators_i18n import get_text     # 国际化
 ```
 
-## 核心功能
+独立脚本（不经 pytest）运行时需要自行补路径：
 
-### 1. 配置管理 (`ConfigManager`)
+```python
+import sys
+sys.path.insert(0, "src")
+from config.settings import settings
+```
 
-**功能**：
-- **多源配置**：从 YAML 文件、环境变量和命令行参数加载配置
-- **配置合并**：深度合并多个配置源，支持优先级排序
-- **类型安全**：基于 Pydantic 的类型验证和字段验证
-- **热重载**：支持配置热重载，无需重启应用
-- **路径访问**：支持通过点号路径访问嵌套配置
+> 不要再使用历史上的 `from utils.config import ...`，该模块已不存在。
 
-**主要方法**：
-- `initialize()`：显式初始化配置
-- `get(path, default=None)`：通过点号路径获取嵌套配置
-- `apply_overrides(overrides_str)`：应用命令行覆盖
-- `validate()`：显式验证配置
-- `to_yaml()`：导出当前配置为 YAML
-- `reload()`：热重载配置
+## 核心组件
 
-### 2. 环境变量加载器 (`EnvLoader`)
+### 1. ConfigManager（`settings`）
 
-**功能**：
-- **自动环境检测**：检测 CI/CD 环境、容器环境和操作系统
-- **环境优化**：根据检测到的环境自动优化配置
-- **.env 文件支持**：从 .env 文件加载环境变量
-- **代理设置**：标准化代理设置
-- **CA 证书检测**：检测企业 CA 证书
-- **CPU 核心优化**：根据 CPU 核心数优化并行度
+单例，负责聚合所有配置源。
 
-**主要方法**：
-- `load()`：加载并优化环境变量
+| 方法 | 说明 |
+|---|---|
+| `initialize()` | 显式初始化（通常无需调用，属性访问会自动触发） |
+| `get(path, default=None)` | 点号路径读取，如 `settings.get("browser.viewport.width")` |
+| `apply_overrides(overrides_str)` | 应用命令行覆盖，如 `"env=prod,browser.headless=true"` |
+| `load_from_file(config_path)` | 直接以指定 YAML **整份替换**当前配置（不合并 `base.yaml`） |
+| `validate()` | 显式验证（初始化时已完成） |
+| `to_yaml()` | 导出为可被 `yaml.safe_load` 回读的 YAML，凭据已排除 |
+| `reload()` | 清缓存并重新加载 |
 
-### 3. YAML 配置加载器 (`YamlLoader`)
+行为约定：
 
-**功能**：
-- **多环境支持**：支持 base.yaml 和环境特定的配置文件
-- **缓存机制**：缓存配置并根据文件修改时间自动更新
-- **深度合并**：深度合并 base.yaml 和环境特定配置
+- **单例线程安全**：类级 `threading.RLock` 保护单例创建与 `initialize/reload/apply_overrides/load_from_file`；`reload()` 内部会再次调用 `initialize()`，所以必须是可重入锁。
+- **`get()` 走属性访问而非 `model_dump()`**：因此 `settings.get("password")` 能取到凭据（与 `settings.password` 一致），`settings.get("log")` 返回 `LogConfig` 模型而非字典。`extra` 字段若本身是 dict，下一段按 key 取值。
+- **`apply_overrides()` 会自动重载**：配置已初始化时立即生效，调用方不要再手动 `reload()`。
+- **`to_yaml()` 用 `model_dump(mode="json")` + `yaml.safe_dump`**：避免 `Path` 被序列化成 `!!python/object/apply:pathlib...` 标签导致无法回读。
+- **配置加载失败**会包装成 `RuntimeError: 配置加载失败: ...`，异常链保留原始 Pydantic 错误。
 
-**主要方法**：
-- `load_environment(env="dev")`：加载指定环境的 YAML 配置
-- `clear_cache()`：清除缓存
+### 2. AppConfig
 
-### 4. 国际化支持 (`I18nManager`)
+主配置模型，字段见下文「配置结构」。两个 ClassVar 常量决定环境变量行为：
 
-**功能**：
-- **多语言支持**：支持多种语言的文本映射
-- **文件加载**：从 JSON 和 YAML 文件加载国际化配置
-- **默认语言**：支持设置默认语言
-- **回退机制**：当指定语言未找到时，回退到默认语言
+- `ENV_PREFIX = "autotest_"`：带此前缀的变量一律采纳，嵌套用 `__`
+- `UNSAFE_BARE_NAMES`：`username` / `password` / `env` / `path` / `home` / `hostname` 等与操作系统变量撞名的裸名，**只从 `.env` 原始值读取**，不读系统环境变量
+- `ENV_ALIASES`：白名单别名（`ADMIN_USERNAME`、`ADMIN_PASSWORD`、`API_SECRET_KEY`、`OAUTH_CLIENT_ID`、`OAUTH_CLIENT_SECRET`、`VISUAL_THRESHOLD`、`VISUAL_BASELINE_DIR`、`VISUAL_DIFF_DIR`、`SCREENSHOT_DIR`）
 
-**主要方法**：
-- `load_from_file(file_path)`：从文件加载国际化配置
-- `load_from_directory(dir_path)`：从目录加载所有国际化配置文件
-- `get_text(key, locale=None)`：获取指定语言的文本
-- `set_default_locale(locale)`：设置默认语言
-- `get_available_locales()`：获取可用的语言列表
-- `clear_cache()`：清除缓存，重新加载默认配置
+`extra="allow"` 允许环境特有扩展（如 `services` / `security` / `restrictions` / `worker_count`），这些字段不会被丢弃。
+
+### 3. YamlLoader
+
+- `load_environment(env="beta")`：加载 `environments/base.yaml` + `environments/{env}.yaml` 并深度合并
+- 返回**深拷贝**，调用方修改嵌套字段不会污染 mtime 缓存
+- 缓存按文件 `st_mtime` 失效；`clear_cache()` 手动清空
+- 环境文件不存在时只加载 `base.yaml`（不报错）；`base.yaml` 缺失才抛 `FileNotFoundError`
+
+### 4. EnvLoader（可选，需手动调用）
+
+按 CI / 容器 / 操作系统 / CPU 情况，把优化建议写入 `os.environ`。
+
+**调用时机**：必须在**首次访问 `settings` 之前**，因为首次属性访问就完成配置加载；之后再调用需要 `settings.reload()` 才生效。`config` 包导入时**不会**自动调用它。
+
+```python
+from config.env_loader import EnvLoader
+
+EnvLoader().load()          # 首次访问 settings 之前
+from config.settings import settings
+```
+
+命名规则：凡是交给 `AppConfig` 消费的变量一律 `AUTOTEST_` 前缀；只有外部工具读取的变量（`HTTP_PROXY`、`PLAYWRIGHT_BROWSERS_PATH`、`CUSTOM_CA_BUNDLE`）和诊断标记（`CI_ENVIRONMENT`、`CONTAINER_ENVIRONMENT`）保持原名。
+
+`.env` 由 `config.settings` 在导入时以 `override=False` 统一加载，`EnvLoader` 不重复加载；仅当显式设置 `ENV_FILE` 时补加载该文件（同样 `override=False`）。
+
+### 5. I18nManager（`i18n_manager` / `get_text`）
+
+- 内置 `zh` / `en` 默认映射，模块级常量不会被运行时加载污染（内部使用 `deepcopy`）
+- `load_from_file(path)`：支持 `.json` / `.yaml` / `.yml`，同一文件只加载一次
+- `load_from_directory(dir_path)`：按后缀过滤目录内文件，返回成功加载数
+- `get_text(key, locale=None)`：未命中先回退默认语言（`zh`），仍未命中返回空字符串
+- `set_default_locale(locale)` / `get_available_locales()` / `clear_cache()`（恢复默认映射）
+
+模块导入时会尝试加载 `config/locales/`、`config/locators_i18n.json`、`config/locators_i18n.yaml`；这些路径当前项目不存在，属于空操作，需要时自行调用 `load_from_file()`。
 
 ## 配置结构
 
-### 1. AppConfig 模型
+### 顶层字段（AppConfig）
 
-AppConfig 是配置的核心模型，包含以下主要配置项：
+| 分组 | 字段 | 默认值 |
+|---|---|---|
+| 运行时 | `env` | `"beta"` |
+| | `debug` | `False` |
+| 服务端点 | `base_url` | `""` |
+| | `api_base_url` | `""` |
+| | `login_url` | `""` |
+| 子配置 | `project` / `timeouts` / `browser` / `allure` / `log` / `visual` / `resource_cleanup` | 见下 |
+| 行为开关 | `selector_strategy` | `"lenient"` |
+| | `video_recording` | `"failed"`（`always` / `failed` / `off`） |
+| | `enable_network_tracing` | `False` |
+| 登录与缓存 | `login_enabled` | `True` |
+| | `login_success_selector` | `None` |
+| | `login_timeout` | `10000` |
+| | `auth_cookie_names` | `["sessionid", "token", "auth_token", "jwt"]` |
+| | `browser_state_cache_enabled` | `True` |
+| 凭据（`exclude=True`） | `username` / `password` / `api_secret_key` / `oauth_client_secret` | `None` |
+| 凭据（可导出） | `oauth_client_id` | `None` |
 
-- **核心配置**：
-  - `env`：运行环境（dev/beta/prod）
-  - `frontend_version`：前端版本
-  - `base_url`：基础 URL
-  - `api_base_url`：API 基础 URL
-  - `login_url`：登录 URL
+> `password` 等是**普通字符串**，不是 `SecretStr`，直接用 `settings.password`，没有 `get_secret_value()`。它们只是被 `exclude=True` 挡在序列化之外。
+>
+> 配置层**不做任何解密**：`.env` 里写什么，`settings.password` 就是什么。若存的是加密串，需要自行经 `security` 模块解密后再使用（`SecureEnvLoader` 识别的是 `ENC[...]` 格式）。
 
-- **敏感凭证**：
-  - `username`：用户名
-  - `password`：密码（SecretStr）
-  - `api_secret_key`：API 密钥（SecretStr）
+### ProjectConfig
 
-- **子配置**：
-  - `browser`：浏览器配置
-  - `timeouts`：超时配置
-  - `allure`：Allure 报告配置
-  - `log`：日志配置
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `name` | `"auto_test"` | 项目名 |
+| `root` | `PROJECT_ROOT` | 相对路径按 `PROJECT_ROOT` 解析（`base.yaml` 写的是 `"."`） |
+| `version` | `"0.1.0"` | 版本号 |
 
-- **高级选项**：
-  - `preserve_context_on_failure`：失败时保留上下文
-  - `video_recording`：视频录制策略
-  - `enable_network_tracing`：启用网络追踪
-  - `selector_strategy`：选择器策略
-  - `resource_cleanup_timeout`：资源清理超时
+### TimeoutsConfig（毫秒）
 
-- **运行时信息**：
-  - `time_now`：当前时间
+`page_load=30000`、`element_wait=10000`、`api=15000`、`navigation=30000`
 
-- **路径配置**：
-  - `screenshot_dir`：截图目录
-  - `visual_baseline_dir`：视觉基线目录
-  - `visual_diff_dir`：视觉差异目录
-  - `visual_threshold`：视觉相似度阈值
+### BrowserConfig
 
-### 2. 浏览器配置 (BrowserConfig)
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `type` | `"chromium"` | `chromium` / `firefox` / `webkit` |
+| `headless` | `False` | 无头模式 |
+| `enable_js` | `True` | 启用 JavaScript |
+| `permissions` | `["geolocation", "notifications", "clipboard-read"]` | 授权列表 |
+| `locale` | `"zh-CN"` | 语言区域 |
+| `geolocation` | `GeolocationConfig` | `latitude` / `longitude` |
+| `viewport` | `ViewportConfig` | `width=1920` / `height=1080` |
+| `auth_dir` | `"output/auth_dir"` | 登录态目录 |
+| `cache_dir` | `".browser_cache"` | 浏览器状态缓存 |
+| `slow_mo` | `0` | 每步延迟（毫秒） |
+| `args` | `[]` | 额外启动参数 |
 
-- `headless`：无头模式
-- `type`：浏览器类型（chromium/firefox/webkit）
-- `enable_js`：启用 JavaScript
-- `viewport`：视口大小
-- `locale`：语言区域
-- `permissions`：权限列表
-- `geolocation`：地理位置
-- `auth_dir`：认证目录
+> 实际启动浏览器请走 `core.browser_launcher.launch_browser()`，不要在业务代码里直接 `browser_type.launch()`。
 
-### 3. 超时配置 (TimeoutsConfig)
+### AllureConfig
 
-- `page_load`：页面加载超时
-- `element_wait`：元素等待超时
-- `api`：API 超时
+`auto_clean=True`、`results_dir="output/allure-results"`、`report_dir="output/allure-report"`、`default_severity="normal"`
 
-### 4. Allure 配置 (AllureConfig)
+### VisualConfig
 
-- `results_dir`：结果目录
-- `auto_clean`：自动清理
-- `default_severity`：默认严重程度
+`baseline_dir="test_data/visual/baseline"`、`diff_dir="test_data/visual/diff"`、`screenshot_dir="output/screenshots"`、`threshold=0.92`、`algorithm="ssim"`
 
-### 5. 日志配置 (LogConfig)
+> `AppConfig.screenshot_dir` / `visual_baseline_dir` / `visual_diff_dir` / `visual_threshold` 是**只读 property**，转发到 `visual.*`。配置 YAML 里必须写 `visual.screenshot_dir`，写顶层 `screenshot_dir:` 只会变成一个无效的 extra 字段。
 
-- `log_dir`：日志目录
-- `log_level`：日志级别
-- `log_file`：日志文件
-- `backup_count`：备份数量
-- `max_bytes`：最大字节数
-- `perf_max_bytes`：性能日志最大字节数
-- `enable_colors`：启用颜色
-- `enable_emergency_response`：启用紧急响应
-- `quiet`：安静模式
-- `replace_main_with_filename`：用文件名替换 main
+### ResourceCleanupConfig
 
-## 使用示例
+`timeout=5`（秒）、`max_memory_mb=1024`
 
-### 1. 基本配置使用
+### LogConfig
 
-```python
-from utils.config import settings
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `log_dir` | `PROJECT_ROOT / "logs"` | 相对路径按 `PROJECT_ROOT` 解析 |
+| `log_level` | `"INFO"` | 大小写不敏感，非法值直接报错；兼容 YAML 里的 `level:` 别名 |
+| `log_file` | `"auto_test.log"` | 日志文件名 |
+| `backup_count` | `7` | 历史文件保留数 |
+| `max_bytes` | `10485760` | 单文件上限（10MB） |
+| `perf_max_bytes` | `5242880` | 性能日志上限（5MB） |
+| `enable_colors` | `False` | 控制台着色 |
+| `enable_emergency_response` | `False` | 紧急响应 |
+| `quiet` | `False` | 安静模式 |
+| `replace_main_with_filename` | `True` | 日志中 `__main__` 替换为文件名 |
+| `structured` | `False` | JSON 结构化日志 |
 
-# 访问配置
-env = settings.env
-username = settings.username
-password = settings.password.get_secret_value()
-browser_type = settings.browser.type
+`LogConfig.SENSITIVE_KEYS` 提供脱敏字段名集合，供 `masking` 复用。
 
-# 通过点号路径访问嵌套配置
-element_wait_timeout = settings.get('timeouts.element_wait')
+## 环境变量
 
-# 应用命令行覆盖
-settings.apply_overrides('env=prod,browser.headless=true')
+### 优先级
 
-# 热重载配置
-settings.reload()
-
-# 导出配置为 YAML
-print(settings.to_yaml())
+```
+默认值 < base.yaml < {env}.yaml < 环境变量（裸名 < ADMIN_* < AUTOTEST_*）< 命令行覆盖
 ```
 
-### 2. 环境变量配置
+`AUTOTEST_*` 稳定压过 `ADMIN_*` 与裸名，不依赖 `os.environ` 遍历顺序。
 
-**示例 .env 文件**：
+### 三种可被接受的写法
 
 ```env
-# 核心配置
-ENV=prod
-BASE_URL=https://example.com
-API_BASE_URL=https://api.example.com
+# 1) 推荐：AUTOTEST_ 前缀，嵌套用双下划线
+AUTOTEST_BASE_URL=https://example.com
+AUTOTEST_BROWSER__HEADLESS=true
+AUTOTEST_TIMEOUTS__PAGE_LOAD=60000
 
-# 浏览器配置
-BROWSER__HEADLESS=true
-BROWSER__TYPE=chromium
-
-# 超时配置
-TIMEOUTS__PAGE_LOAD=60000
-
-# 敏感凭证
-USERNAME=admin
-PASSWORD=secret123
+# 2) 显式别名（主要用于凭据）
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=secret123
 API_SECRET_KEY=api_key_123
+
+# 3) 与顶层字段同名（等价写法，前缀写法优先级更高）
+BASE_URL=https://example.com
+BROWSER__HEADLESS=true
 ```
 
-**环境变量优先级**：
-1. 命令行覆盖
-2. 环境变量
-3. YAML 配置文件
-4. 默认值
+`.env` 与 `environments/` 都在项目根目录。`.env` 由 `settings` 在导入时以 `override=False` 加载 —— 真实环境变量优先于 `.env`。
 
-### 3. YAML 配置文件
+### 边界规则
 
-**base.yaml**：
+- **空值 = 未配置**：`AUTOTEST_LOGIN_SUCCESS_SELECTOR=`（空串）/ 纯空白 / `null` / `none` 都解析为 `None`，直接跳过，不覆盖已有值。
+- **子配置不接受裸字符串**：Linux 桌面常见的 `BROWSER=/usr/bin/firefox` 会被忽略，不会把整个 `browser` 配置变成字符串导致加载崩溃。
+- **系统变量不污染配置**：`USERNAME` / `PATH` / `HOSTNAME` 等即使与字段同名也不采纳（`USERNAME` 只从 `.env` 原始值读取，避免把系统登录名当成测试账号）。
+- **拼写错误会告警**：`AUTOTEST_BROWSER__HEADLES=true` 会提示 `'browser.headles' 是否应为 'browser.headless'？`，但值本身仍以 extra 字段存在，业务读取 `headless` 不受影响 —— 看到告警请修正拼写。
+
+### 环境名优先级
+
+```
+--env（pytest 参数） > AUTOTEST_ENV > 进程 ENV > .env 的 ENV > beta
+```
+
+若选中的环境没有对应 `environments/{env}.yaml`，会回退到 `beta` 并发出 `UserWarning`（例如 shell 的 `ENV=/etc/profile`）。
+
+推荐始终用 `AUTOTEST_ENV` 显式指定，避免与系统 `ENV` 变量混淆。
+
+## YAML 配置
+
+配置文件位于 `environments/`：
+
+| 文件 | 用途 |
+|---|---|
+| `base.yaml` | 所有环境共享的基础配置 |
+| `beta.yaml` | 本地开发（默认环境） |
+| `alpha.yaml` | 预发布 / staging |
+| `prod.yaml` | 生产（只读，禁止 UI 测试） |
+
+新增环境只需添加 `environments/{name}.yaml`，然后 `AUTOTEST_ENV={name}` 或 `pytest --env {name}`。
+
+`base.yaml` 片段：
 
 ```yaml
-# 基础配置
-env: dev
-base_url: http://localhost:3000
-api_base_url: http://localhost:8000
+project:
+  name: "auto_test"
+  root: "."                 # 相对路径，由 PROJECT_ROOT 解析
+  version: "0.1.0"
+
+timeouts:                   # 单位：毫秒
+  page_load: 30000
+  element_wait: 10000
+  api: 15000
+  navigation: 30000
 
 browser:
+  type: "chromium"
   headless: false
-  type: chromium
   viewport:
     width: 1920
     height: 1080
 
-timeouts:
-  page_load: 30000
-  element_wait: 10000
-  api: 15000
+log:
+  log_level: "info"         # 或写 level:（兼容别名）
+  log_file: "auto_test.log"
+
+visual:
+  screenshot_dir: output/screenshots
+  threshold: 0.92
+
+video_recording: "failed"   # always / failed / off
 ```
 
-**prod.yaml**：
+`beta.yaml` 片段（只写与 base 不同的部分）：
 
 ```yaml
-# 生产环境配置
-env: prod
-base_url: https://example.com
-api_base_url: https://api.example.com
+base_url: "https://dev.example.com"
+api_base_url: "https://api-dev.example.com"
+login_url: "https://dev.example.com/login"
 
-browser:
-  headless: true
-  type: chromium
+timeouts:
+  page_load: 45000          # 开发环境网络较慢
+
+log:
+  log_level: "debug"
 ```
 
-### 4. 国际化使用
+环境特有的非模型字段（如 `services.mock_server_port`）会被 `extra="allow"` 保留，用 `settings.get("services.mock_server_port")` 读取。
+
+## 使用示例
+
+### 基本读取
 
 ```python
-from utils.config import get_text
+from config.settings import settings
 
-# 获取中文文本
-username_label = get_text('login.username')  # 返回 "用户名"
-
-# 获取英文文本
-username_label_en = get_text('login.username', locale='en')  # 返回 "Username"
-
-# 加载自定义国际化配置
-from utils.config import i18n_manager
-i18n_manager.load_from_file('path/to/locales.yaml')
+print(settings.env)                              # beta
+print(settings.base_url)                         # https://dev.example.com
+print(settings.browser.viewport.width)           # 1920
+print(settings.get("browser.viewport.width"))    # 1920（点号路径等价）
+print(settings.get("log"))                       # LogConfig 模型
+print(settings.get("nope.deep", "fallback"))     # fallback
 ```
 
-## 环境检测与优化
+### 命令行覆盖与热重载
 
-EnvLoader 会自动检测以下环境并进行优化：
+```python
+settings.apply_overrides("env=prod,browser.headless=true")
+# 已初始化时会自动 reload，无需再调 settings.reload()
 
-### 1. CI/CD 环境
+settings.reload()          # 配置文件被外部修改后手动热重载
+print(settings.to_yaml())  # 凭据字段不会出现在输出里
+```
 
-检测到 CI 环境时，自动设置：
-- `CI_ENVIRONMENT`：CI 环境名称
-- `BROWSER_HEADLESS`：true
-- `VIDEO_RECORDING`：failed
-- `PRESERVE_CONTEXT_ON_FAILURE`：false
-- `ENABLE_NETWORK_TRACING`：false
+pytest 侧通过 `tests/conftest.py` 的 `--env` 参数接入：
 
-### 2. 容器环境
+```bash
+pytest --env alpha
+```
 
-检测到容器环境时，自动设置：
-- `CONTAINER_ENVIRONMENT`：true
-- `BROWSER_HEADLESS`：true
-- `ENABLE_JS`：true
+### 先在脚本里启用环境自适应
 
-### 3. 操作系统优化
+```python
+import sys
+sys.path.insert(0, "src")
 
-- **Windows**：设置默认浏览器路径，规范化路径斜杠
-- **macOS**：默认使用 webkit 浏览器
-- **Linux**：根据架构优化浏览器选择
+from config.env_loader import EnvLoader
+EnvLoader().load()                 # 必须在首次访问 settings 之前
 
-### 4. 调试模式
+from config.settings import settings
+print(settings.browser.headless)   # CI 环境下为 True
+```
 
-检测到调试模式时，自动设置：
-- `LOG_LEVEL`：debug
-- `BROWSER_HEADLESS`：false
-- `VIDEO_RECORDING`：always
-- `PRESERVE_CONTEXT_ON_FAILURE`：true
+### 自检
 
-## 国际化配置
+```bash
+PYTHONPATH=src python -m config.settings
+```
 
-### 1. 默认映射
+会打印当前环境、URL、浏览器、超时、日志目录与截图目录。
 
-Config 模块提供了默认的国际化映射：
+## EnvLoader 会设置什么
 
-- **中文**：
-  - `login.username`：用户名
-  - `login.password`：密码
-  - `login.submit`：登录
-  - `dashboard.title`：控制台
+所有建议均通过 `setdefault` 写入，**用户显式设置的值优先**。
 
-- **英文**：
-  - `login.username`：Username
-  - `login.password`：Password
-  - `login.submit`：Sign in
-  - `dashboard.title`：Dashboard
+| 检测项 | 设置的变量 |
+|---|---|
+| CI（GitHub Actions / GitLab / Jenkins / Travis / CircleCI / Bitbucket / TeamCity / Azure / 通用 `CI`） | `CI_ENVIRONMENT`、`AUTOTEST_BROWSER__HEADLESS=true`、`AUTOTEST_VIDEO_RECORDING=failed`、`AUTOTEST_ENABLE_NETWORK_TRACING=false`、`AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE=false`；GitHub 额外 `AUTOTEST_ALLURE__RESULTS_DIR`，GitLab 额外 `AUTOTEST_ALLURE__RESULTS_DIR` 与 `PLAYWRIGHT_BROWSERS_PATH` |
+| 容器（`DOCKER_CONTAINER` / `KUBERNETES_SERVICE_HOST` / `CONTAINERIZED` / `/.dockerenv`） | `CONTAINER_ENVIRONMENT=true`、`AUTOTEST_BROWSER__HEADLESS=true`、`AUTOTEST_BROWSER__ENABLE_JS=true`；内存 < 2GB 时 `AUTOTEST_RESOURCE_CLEANUP__TIMEOUT` / `AUTOTEST_RESOURCE_CLEANUP__MAX_MEMORY_MB` |
+| 调试（`DEBUG` / `PYTEST_DEBUG` / `TEST_DEBUG`） | `AUTOTEST_LOG__LOG_LEVEL=debug`、`AUTOTEST_BROWSER__HEADLESS=false`、`AUTOTEST_VIDEO_RECORDING=always`、`AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE=true` |
+| Windows | `PLAYWRIGHT_BROWSERS_PATH`（默认 playwright 缓存目录）、`BASE_URL` / `API_BASE_URL` 反斜杠转正斜杠 |
+| 代理 | `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 缺协议时补 `http://` |
+| 企业 CA | `CUSTOM_CA_BUNDLE`（来自 `REQUESTS_CA_BUNDLE` / `SSL_CERT_FILE` / 系统证书路径） |
+| CPU | `AUTOTEST_WORKER_COUNT = min(物理核心数, 4)`（无对应模型字段，作 extra 读取） |
+| 离线（`NO_INTERNET` / `AIRGAPPED` / `OFFLINE_MODE`） | `AUTOTEST_ENABLE_NETWORK_TRACING=false`、`AUTOTEST_VIDEO_RECORDING=off` |
 
-### 2. 自定义国际化配置
+`psutil` 缺失时，CPU 与内存相关的优化自动跳过。**不会**按操作系统覆盖 `browser.type`。
 
-**locales.yaml**：
+## 国际化
+
+内置默认映射：
+
+| key | zh | en |
+|---|---|---|
+| `login.username` | 用户名 | Username |
+| `login.password` | 密码 | Password |
+| `login.submit` | 登录 | Sign in |
+| `dashboard.title` | 控制台 | Dashboard |
+
+```python
+from config.locators_i18n import get_text, i18n_manager
+
+get_text("login.submit")                 # 登录（默认 zh）
+get_text("login.submit", locale="en")    # Sign in
+get_text("missing.key")                  # ""
+
+i18n_manager.load_from_file("locales/extra.yaml")
+i18n_manager.load_from_directory("locales")
+i18n_manager.clear_cache()               # 恢复内置默认值
+```
+
+自定义文件格式：
 
 ```yaml
 zh:
-  login.username: "用户名"
-  login.password: "密码"
-  login.submit: "登录"
-  dashboard.title: "控制台"
+  login.submit: "立即登录"
 en:
-  login.username: "Username"
-  login.password: "Password"
-  login.submit: "Sign in"
-  dashboard.title: "Dashboard"
+  login.submit: "Log in now"
 ```
 
-## 最佳实践
+## 常见坑
 
-### 1. 配置管理最佳实践
-
-- **使用环境变量**：对于敏感信息和环境特定配置，使用环境变量
-- **分层配置**：使用 base.yaml 作为基础配置，环境特定配置文件覆盖特定值
-- **命令行覆盖**：对于临时修改，使用命令行覆盖
-- **类型安全**：利用 Pydantic 的类型验证确保配置的有效性
-- **热重载**：在配置文件修改后，使用 `reload()` 热重载配置
-
-### 2. 国际化最佳实践
-
-- **统一命名**：使用一致的命名约定，如 `page.element`
-- **默认语言**：设置合适的默认语言，确保所有文本都有默认值
-- **回退机制**：利用回退机制，确保即使在未找到指定语言时也能显示默认语言的文本
-- **集中管理**：将国际化配置集中管理，便于维护和更新
-
-### 3. 环境检测最佳实践
-
-- **利用自动优化**：启用 EnvLoader 的自动优化功能，适应不同的运行环境
-- **自定义环境变量**：根据需要添加自定义环境变量，覆盖默认行为
-- **调试模式**：在开发和调试时，使用调试模式获取更详细的日志和更方便的测试环境
+| 现象 | 原因 / 正确做法 |
+|---|---|
+| 设了 `BROWSER_HEADLESS=true` 但不生效 | 旧裸名已被 `from_env()` 拒收，改用 `AUTOTEST_BROWSER__HEADLESS=true` |
+| 设了顶层 `SCREENSHOT_DIR` 不生效 | 它是只读 property，读 `visual.screenshot_dir`；环境变量用别名 `SCREENSHOT_DIR`（映射到 `visual.screenshot_dir`），YAML 写 `visual.screenshot_dir` |
+| `AUTOTEST_SCREENSHOT_DIR` 不生效 | 前缀写法会落到顶层字段，而顶层没有该字段；应写 `AUTOTEST_VISUAL__SCREENSHOT_DIR` |
+| `settings.password` 为 `None` 但 `.env` 里明明有 | `PASSWORD` 属高风险裸名，只从 `.env` 原始值读取；确认键名是 `PASSWORD` 或改用 `ADMIN_PASSWORD` |
+| `settings.password` 拿到一长串密文 | 配置层不解密，原样返回；`ENC[...]` 走 `security.SecureEnvLoader` 解密，其他前缀需自行处理 |
+| 改了 `.env` 但配置没变 | `.env` 以 `override=False` 加载，真实环境变量优先；且 `settings` 已初始化，需要 `reload()` |
+| 环境名似乎没生效 | 检查 `environments/{name}.yaml` 是否存在，否则会静默回退 `beta` 并给出告警 |
+| 配置项写了但读不到 | 看启动时的拼写告警；`extra="allow"` 会把拼错的值当额外字段保留，不报错 |
+| 空字符串覆盖不掉旧值 | 这是设计行为：空值 = 未配置 |
 
 ## 依赖
 
-- **pydantic**：用于配置模型和类型验证
-- **python-dotenv**：用于加载 .env 文件
-- **pyyaml**：用于解析 YAML 配置文件
-- **psutil**：用于系统资源检测（可选）
-
-## 安装
-
-```bash
-pip install pydantic python-dotenv pyyaml psutil
-```
+| 包 | 用途 |
+|---|---|
+| `pydantic>=2.0` | 配置模型与校验 |
+| `python-dotenv>=1.0` | `.env` 加载 |
+| `pyyaml>=6.0` | YAML 解析 / 导出 |
+| `psutil`（可选） | CPU 核心数与内存检测，缺失时跳过 |
 
 ## 总结
 
-Config 模块是一个功能强大、灵活易用的配置管理系统，为自动化测试提供了全面的配置解决方案：
-
-- **统一配置管理**：集中管理所有测试配置，支持多环境配置
-- **环境自适应**：自动检测运行环境并优化配置
-- **国际化支持**：提供页面元素文本的多语言映射功能
-- **类型安全**：基于 Pydantic 的类型验证，确保配置的有效性
-- **灵活扩展**：支持从多种来源加载配置，支持热重载
-
-通过使用 Config 模块，您可以：
-- 更有效地管理测试配置
-- 适应不同的运行环境
-- 支持多语言测试
-- 提高测试的可靠性和稳定性
-- 减少配置错误和手动干预
-
----
-
-**注意**：使用前请确保已安装所有必要的依赖，并根据实际需求配置相关选项。
+- 配置键统一 **小写 + 下划线**，必须与 `AppConfig` 字段名一致
+- 环境变量优先用 **`AUTOTEST_` 前缀 + 双下划线嵌套**
+- 凭据走 `ADMIN_*` 或 `AUTOTEST_*`，不要依赖系统同名变量
+- 修改配置行为后同步更新本文与 `tests/unit/test_config.py`
