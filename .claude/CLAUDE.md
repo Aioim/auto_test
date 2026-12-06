@@ -26,25 +26,29 @@
 
 ```
 auto_test/
-├── environments/          # 环境 YAML 配置（base / dev / staging / prod）
-├── pages/                 # Page Object Model
-│   └── components/        # 可复用 UI 组件
-├── src/
-│   ├── api_client/        # API 测试客户端（重试 + 断言链 + 敏感信息过滤）
-│   ├── auth/              # 智能登录 & 浏览器状态缓存
-│   ├── config/            # Pydantic 配置单例（YAML → 环境变量 → 命令行覆盖）
-│   ├── core/              # 截图、智能选择器、视觉验证、网络捕获、等待工具
-│   ├── data/              # YAML 用例加载器、Faker 数据生成器、DB 操作助手
-│   ├── logger/            # 日志（核心、脱敏、安全事件、性能监控装饰器）
-│   ├── monitoring/        # 错误监控装饰器（弹窗/控制台/网络请求）
-│   ├── security/          # 加密 & 密钥管理
-│   └── utils/             # 通用工具
-├── test_data/             # YAML 测试用例数据
-├── tests/                 # pytest 测试
-│   └── unit/              # 单元测试
-├── output/                # 日志、Allure 结果、截图（gitignore）
-├── scripts/               # 辅助脚本
-└── pyproject.toml         # 项目元数据 & pytest 配置
+├── engine/                # Python 工程根（PROJECT_ROOT）
+│   ├── environments/      # 环境 YAML 配置（base / dev / staging / prod）
+│   ├── pages/             # Page Object Model
+│   │   └── components/    # 可复用 UI 组件
+│   ├── src/
+│   │   ├── api_client/    # API 测试客户端（重试 + 断言链 + 敏感信息过滤）
+│   │   ├── auth/          # 智能登录 & 浏览器状态缓存
+│   │   ├── config/        # Pydantic 配置单例（YAML → 环境变量 → 命令行覆盖）
+│   │   ├── core/          # 截图、智能选择器、视觉验证、网络捕获、等待工具
+│   │   ├── data/          # YAML 用例加载器、Faker 数据生成器、DB 操作助手
+│   │   ├── logger/        # 日志（核心、脱敏、安全事件、性能监控装饰器）
+│   │   ├── monitoring/    # 错误监控装饰器（弹窗/控制台/网络请求）
+│   │   ├── security/      # 加密 & 密钥管理
+│   │   └── utils/         # 通用工具
+│   ├── test_data/         # YAML 测试用例数据
+│   ├── tests/             # pytest 测试
+│   │   └── unit/          # 单元测试
+│   ├── output/            # 日志、Allure 结果、截图（gitignore）
+│   ├── scripts/           # 辅助脚本
+│   └── pyproject.toml     # 项目元数据 & pytest 配置
+├── desktop/               # Tauri 客户端
+├── docs/                  # 设计与方案
+└── browser-extension/     # 独立 MV3 扩展
 ```
 
 ---
@@ -114,7 +118,8 @@ auto_test/
 - **修改 conftest.py 后**：必须运行 `pytest --co` 确认收集无误
 - **修改 YAML 测试数据后**：运行关联测试，确认参数化正常
 - **新增自定义标记后**：必须在 `pyproject.toml` 的 `[tool.pytest.ini_options.markers]` 中注册
-- **默认运行命令**：`pytest -v --strict-markers -vs --alluredir ./output/allure-results --clean-alluredir`
+- **默认运行命令**：在 `engine/` 下执行 `pytest -v --strict-markers -vs --alluredir ./output/allure-results --clean-alluredir`
+- **pre-commit**：在仓库根执行 `pre-commit install` / `pre-commit run --all-files`
 
 ### Fixture 约定
 - 重 fixture（浏览器、API 客户端、登录状态）放在 `conftest.py`
@@ -127,10 +132,10 @@ auto_test/
 
 ### 日志
 ```python
-from logger import logger                        # 通用日志器
-from logger import log_step, log_duration         # 步骤/耗时追踪
-from logger import log_performance                # 性能装饰器
-from logger import RequestLogger                  # API 请求日志
+from logger import logger  # 通用日志器
+from logger import log_step, log_duration  # 步骤/耗时追踪
+from logger import log_performance  # 性能装饰器
+from logger import RequestLogger  # API 请求日志
 ```
 - 日志自动脱敏敏感字段（password、token、secret、authorization 等）
 - 禁止使用 `print()` 替代 logger
@@ -139,6 +144,7 @@ from logger import RequestLogger                  # API 请求日志
 ### 配置访问
 ```python
 from config import settings
+
 # 单例，自动合并：YAML 基础配置 → 环境变量覆盖 → 命令行覆盖
 url = settings.get("storage.neo4j.uri", "bolt://localhost:7687")
 ```
@@ -148,6 +154,7 @@ url = settings.get("storage.neo4j.uri", "bolt://localhost:7687")
 ### API 客户端
 ```python
 from api_client.client import APIClient
+
 client = APIClient("https://api.example.com", timeout=30)
 client.set_auth_token(token)
 response = client.get("/users")

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="54" height="32" viewBox="0 0 54 32" fill="none" role="img" aria-labelledby="title">
+  <title id="title">AutoTest AI badge</title>
+  <defs>
+    <style type="text/css"><![CDATA[
+      @font-face {
+        font-family: 'Instrument Sans';
+        src: url('fonts/InstrumentSans-Bold.ttf') format('truetype');
+        font-weight: 700;
+        font-style: normal;
+      }
+    ]]></style>
+  </defs>
+  <rect x="0.5" y="0.5" width="53" height="31" rx="15.5" fill="#EEF1FF" stroke="#D9DFFF"/>
+  <path d="M12 1C12.9 7.6 16.4 11.1 23 12C16.4 12.9 12.9 16.4 12 23C11.1 16.4 7.6 12.9 1 12C7.6 11.1 11.1 7.6 12 1Z" transform="translate(8 8) scale(0.6)" fill="#4457E8"/>
+  <text x="26.4" y="21.4" fill="#2F3FC4" font-family="'Instrument Sans', 'Segoe UI', Arial, sans-serif" font-size="14.4" font-weight="700">AI</text>
+</svg>

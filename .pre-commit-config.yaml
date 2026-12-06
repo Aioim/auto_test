@@ -1,0 +1,68 @@
+# ============================================================================
+# pre-commit 钩子配置
+#
+# 安装：pre-commit install
+# 手动全量跑：pre-commit run --all-files
+#
+# 依赖已在 pyproject 的 [project.optional-dependencies].dev 中声明
+# （此前声明了 pre-commit 却没有配置文件，等于没装）。
+# ============================================================================
+# 注意：default_language_version 用 `python`（Windows venv 里只有 python.exe，
+# `python3.11` 在本机不存在，之前导致所有钩子起不来）。Linux 上没有 `python`
+# 时请改成 `python3` 或在 CI 里显式安装。
+default_language_version:
+  python: python
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^(docs/|engine/test_data/|desktop/|browser-extension/)
+      - id: end-of-file-fixer
+        exclude: ^(docs/|engine/test_data/|desktop/|browser-extension/)
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-toml
+      - id: check-json
+        exclude: ^(engine/output/|engine/logs/)
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=2048]
+      - id: detect-private-key
+      - id: mixed-line-ending
+        args: [--fix=lf]
+        exclude: \.(bat|cmd|ps1)$
+
+  # ruff：lint + format（替代 flake8/isort/black 三件套）
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff
+        args: [--config=engine/pyproject.toml, --fix]
+      - id: ruff-format
+        args: [--config=engine/pyproject.toml]
+
+  # mypy：只做类型检查，不做修复。
+  # CI（安装锁定版 mypy）已把 `mypy src pages tests scripts` 作为阻塞门禁；
+  # 本地保持 manual，避免 pre-commit 使用的全局 mypy 与项目 venv 版本不一致导致误报。
+  # 手动全量：pre-commit run mypy --all-files
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (manual; CI blocks on it)
+        entry: bash -c 'cd engine && mypy src pages tests scripts'
+        language: system
+        files: ^engine/
+        pass_filenames: false
+        stages: [manual]
+
+  # 本地钩子：禁止把真实凭据提交进仓库
+  - repo: local
+    hooks:
+      - id: forbid-env-files
+        name: 禁止提交 .env 与密钥文件
+        entry: "bash -c 'for f in \"$@\"; do case \"$f\" in *.env.example|.env.example) ;; *.env|.env|*.env.*|*secret_key*) echo \"禁止提交凭据文件: $f\"; exit 1;; esac; done' --"
+        language: system
+        files: (^|/)\.env|secret_key
+        pass_filenames: true

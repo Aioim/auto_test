@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" role="img" aria-labelledby="title">
+  <title id="title">AutoTest AI app icon</title>
+  <rect width="1024" height="1024" rx="288" fill="#4457E8"/>
+  <path d="M387.2 576H636.8" stroke="#FFFFFF" stroke-width="137.6" stroke-linecap="round"/>
+  <path d="M512 272L728 736" stroke="#C7CEF8" stroke-width="137.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M512 272L296 736" stroke="#FFFFFF" stroke-width="137.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 1C12.9 7.6 16.4 11.1 23 12C16.4 12.9 12.9 16.4 12 23C11.1 16.4 7.6 12.9 1 12C7.6 11.1 11.1 7.6 12 1Z" transform="translate(688 112) scale(9.333333)" fill="#C7CEF8"/>
+</svg>

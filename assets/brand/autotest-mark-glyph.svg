@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-labelledby="title">
+  <title id="title">AutoTest glyph</title>
+  <g stroke="currentColor" stroke-width="8.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M24.2 36H39.8"/>
+    <path d="M32 17L45.5 46"/>
+    <path d="M32 17L18.5 46"/>
+  </g>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" role="img" aria-labelledby="title">
+  <title id="title">AutoTest app icon</title>
+  <rect width="1024" height="1024" rx="288" fill="#4457E8"/>
+  <path d="M387.2 576H636.8" stroke="#FFFFFF" stroke-width="137.6" stroke-linecap="round"/>
+  <path d="M512 272L728 736" stroke="#C7CEF8" stroke-width="137.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M512 272L296 736" stroke="#FFFFFF" stroke-width="137.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

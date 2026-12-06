@@ -1,0 +1,193 @@
+# ============================================================================
+# CI：lint → 类型检查 → 单元/API 测试 → 产物归档
+#
+# 说明：
+#   * e2e（真实浏览器 + 公网）单独放在 workflow_dispatch 手动触发的 job，
+#     避免外部站点波动把每一次 PR 都刷成红色。
+#   * Allure 结果目录由 settings.allure.results_dir 决定（不再写死在 addopts 里），
+#     这里通过 AUTOTEST_ALLURE__RESULTS_DIR 注入 CI 期望的位置。
+# ============================================================================
+name: CI
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: "是否运行 e2e（真实浏览器 + 公网，较慢）"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  # 配置系统只认 AUTOTEST_ 前缀：这里显式把 CI 报告目录注入进去
+  AUTOTEST_ALLURE__RESULTS_DIR: output/allure-results
+  AUTOTEST_LOG__LOG_LEVEL: info
+
+# Python 工程位于 engine/；所有 run 步骤默认在该目录执行。
+# 注意：actions/upload-artifact 的 path 仍相对仓库根，见下方 engine/... 前缀。
+defaults:
+  run:
+    working-directory: engine
+
+jobs:
+  desktop:
+    name: Desktop (types & build)
+    runs-on: ubuntu-latest
+    # 前端工程在 desktop/，覆盖仓库级的 engine/ 工作目录。
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Check
+        run: npm run check
+
+  quality:
+    name: Lint & Types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            engine/requirements.lock
+            engine/pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          # 先按 lock 里的已验证版本约束解析，再装项目 extras（补齐 dev 工具）
+          pip install -c requirements.lock -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check --output-format=github .
+
+      - name: Ruff format check
+        # 基线已用 `ruff format .` 刷平，这里现在是阻塞门禁
+        run: ruff format --check .
+
+      - name: Mypy
+        # 类型检查为阻塞门禁：src/pages/tests/scripts 已清零（0 errors），CI 安装的是锁定版本
+        run: mypy src pages tests scripts
+
+  unit:
+    name: Tests (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            engine/requirements.lock
+            engine/pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          # db 驱动用于 DatabaseHelper 的导入路径；视觉栈体积大，CI 不装
+          pip install -c requirements.lock -e ".[dev,db]"
+
+      - name: Install Playwright browser
+        run: python -m playwright install --with-deps chromium
+
+      - name: Config self-check
+        run: python -c "from config import settings; print(settings.env, settings.allure.results_dir, settings.log.log_dir)"
+
+      - name: Collect only (校验 marker / 配置 / 收集期错误)
+        run: pytest --collect-only -q
+
+      - name: Run tests
+        run: |
+          pytest \
+            -m "not e2e and not network and not db" \
+            --cov=src --cov=pages --cov-report=term-missing \
+            --cov-report=xml:coverage.xml \
+            --cov-fail-under=60 \
+            --junitxml=output/junit.xml
+
+      - name: Guard against all-skipped suites
+        # 环境缺失时接口/DB 用例可能全部 skip；这种"绿"没有信息量，直接拦下
+        run: python scripts/check_junit.py output/junit.xml
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-py${{ matrix.python-version }}
+          path: engine/coverage.xml
+          if-no-files-found: ignore
+
+      - name: Upload allure results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-results-py${{ matrix.python-version }}
+          path: engine/output/allure-results
+          if-no-files-found: ignore
+
+  e2e:
+    name: E2E (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_e2e
+    runs-on: ubuntu-latest
+    needs: unit
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            engine/requirements.lock
+            engine/pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -c requirements.lock -e ".[dev,db]"
+
+      - name: Install Playwright browser
+        run: python -m playwright install --with-deps chromium
+
+      - name: Run e2e
+        run: pytest tests/e2e -m "e2e" -ra
+
+      - name: Upload e2e artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts
+          path: |
+            engine/output/screenshots
+            engine/output/videos
+            engine/output/traces
+          if-no-files-found: ignore

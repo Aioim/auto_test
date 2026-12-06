@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="100" viewBox="0 0 390 100" fill="none" role="img" aria-labelledby="title">
+  <title id="title">AutoTest lockup, reverse</title>
+  <defs>
+    <style type="text/css"><![CDATA[
+      @font-face {
+        font-family: 'Instrument Sans';
+        src: url('fonts/InstrumentSans-Bold.ttf') format('truetype');
+        font-weight: 700;
+        font-style: normal;
+      }
+    ]]></style>
+  </defs>
+  <rect width="100" height="100" rx="28.125" fill="#4457E8"/>
+  <path d="M37.8125 56.25H62.1875" stroke="#FFFFFF" stroke-width="13.4375" stroke-linecap="round"/>
+  <path d="M50 26.5625L71.09375 71.875" stroke="#C7CEF8" stroke-width="13.4375" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M50 26.5625L28.90625 71.875" stroke="#FFFFFF" stroke-width="13.4375" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="124" y="72" fill="#FFFFFF" font-family="'Instrument Sans', 'Segoe UI', Arial, sans-serif" font-size="55" font-weight="700" letter-spacing="-0.5">AutoTest</text>
+</svg>

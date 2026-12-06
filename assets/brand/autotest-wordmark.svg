@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="370" height="100" viewBox="0 0 370 100" fill="none" role="img" aria-labelledby="title">
+  <title id="title">AutoTest wordmark</title>
+  <defs>
+    <style type="text/css"><![CDATA[
+      @font-face {
+        font-family: 'Instrument Sans';
+        src: url('fonts/InstrumentSans-Bold.ttf') format('truetype');
+        font-weight: 700;
+        font-style: normal;
+      }
+    ]]></style>
+  </defs>
+  <text x="0" y="78" fill="#0B1220" font-family="'Instrument Sans', 'Segoe UI', Arial, sans-serif" font-size="80" font-weight="700" letter-spacing="-1">AutoTest</text>
+</svg>

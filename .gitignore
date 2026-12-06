@@ -4,7 +4,11 @@
 !.env.example
 .secret_key
 *.secret_key
+*.secret_key.bak.*
+.secret_key.lock
+key_backups/
 .token_cache/
+.browser_cache/
 
 # ===== Python =====
 *.pyc
@@ -37,6 +41,13 @@ htmlcov/
 .gstack/
 .workbuddy/
 
+# ===== 本地备份（含旧 .env 副本，可能带明文凭据）=====
+backups/
+
 # ===== 其他 =====
 *.log
 *_bak/
+
+# ===== 本地临时目录（截图 / 预览脚本 / pytest basetemp）=====
+.tmp/
+pytest-of-*/
