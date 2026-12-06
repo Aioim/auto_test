@@ -1,0 +1,75 @@
+# ============================================================
+# 基础配置（所有环境共享）
+#
+# 键名约定：小写 + 下划线，且必须与 src/config/settings.py 中的
+# Pydantic 模型字段完全一致，否则配置会被静默忽略。
+# ============================================================
+project:
+  name: "auto_test"               # 项目名称
+  root: "."                       # 项目根目录（相对路径，由 PROJECT_ROOT 解析）
+  version: "0.1.0"
+
+timeouts:                         # 单位：毫秒
+  page_load: 30000                # 页面加载超时
+  element_wait: 10000             # 元素等待超时
+  api: 15000                      # API 请求超时
+  navigation: 30000               # 导航超时
+
+browser:
+  type: "chromium"                # chromium / firefox / webkit
+  headless: false                 # 是否无头运行（CI 环境建议 true）
+  enable_js: true                 # 启用 JavaScript
+  permissions: [ "geolocation", "notifications", "clipboard-read" ]
+  locale: "zh-CN"
+  geolocation:
+    latitude: 31.2304
+    longitude: 121.4737
+  viewport:
+    width: 1920
+    height: 1080
+  cache_dir: .browser_cache       # 浏览器状态缓存目录（按项目根解析）
+  slow_mo: 0                      # 每步操作延迟（毫秒），调试用
+  args: []
+  channel: null                   # msedge/chrome；null = 自带 → Edge → Chrome 自动回退
+  executable_path: null           # 显式浏览器二进制路径；设置后不再尝试 channel 回退
+
+allure:
+  auto_clean: true                # 运行前清理旧结果
+  results_dir: output/allure-results
+  report_dir: output/allure-report
+  default_severity: "normal"      # blocker / critical / normal / minor / trivial
+
+log:
+  log_level: "info"               # debug / info / warning / error / critical
+  log_file: "auto_test.log"
+  backup_count: 7                 # 保留的历史日志文件数
+  max_bytes: 10485760             # 单文件上限 10MB
+  structured: false               # 是否输出 JSON 结构化日志
+
+visual:                           # 视觉回归
+  baseline_dir: test_data/visual/baseline
+  diff_dir: test_data/visual/diff
+  screenshot_dir: output/screenshots
+  threshold: 0.92                 # 相似度阈值，低于此值判定为回归
+  algorithm: "ssim"
+
+resource_cleanup:
+  timeout: 5                      # 资源清理超时（秒）
+  max_memory_mb: 1024             # 单测试最大内存（MB）
+
+# 数据库（tests/api/conftest.py 的 db fixture 消费）
+#
+# 留空 = 未配置，db fixture 会 skip。需要数据库用例时在
+# environments/{env}.yaml 里覆盖 host/name/user，或使用环境变量
+# AUTOTEST_DATABASE__HOST / __PORT / __NAME / __USER / __PASSWORD。
+# 旧的 DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD 仍然兼容。
+database:
+  type: "mysql"                   # mysql / postgresql / sqlite
+  host: ""
+  port: null
+  name: ""
+  user: ""
+  # password 走 .env（AUTOTEST_DATABASE__PASSWORD），不要写进版本库
+
+video_recording: "failed"         # always / failed / off（e2e context 消费）
+enable_network_tracing: true      # 启用网络追踪（失败时保存 trace）

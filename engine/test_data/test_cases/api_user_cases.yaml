@@ -1,0 +1,81 @@
+# ============================================================
+# 用户管理 API 用例（配合 tests/api/test_example.py 的 @pytest.mark.yaml_data）
+#
+# 约定：
+#   * 字段名必须与测试函数参数名完全一致（desc 用于 allure 标题）
+#   * 同一组内所有用例的字段集合保持一致，缺字段的用例会被跳过并告警
+#   * 状态码按 RESTful 常规约定编写；接入真实后端后按实际契约调整
+#   * null 表示「该断言不启用」，与测试里的 `if expected_fields:` 判断对应
+# ============================================================
+
+create_user:
+  - desc: "创建用户成功（最小必填字段）"
+    request_data:
+      username: "yaml_user_001"
+      email: "yaml_001@example.com"
+      password: "Yaml@123456"
+    expected_status: 201
+    expected_fields:
+      username: "yaml_user_001"
+      email: "yaml_001@example.com"
+    expected_field_contains: null
+    expected_field_exists: "id"
+    schema_validation: true
+
+  - desc: "缺少 email 应返回 400"
+    request_data:
+      username: "yaml_user_002"
+      password: "Yaml@123456"
+    expected_status: 400
+    expected_fields: null
+    expected_field_contains:
+      error: "email"
+    expected_field_exists: null
+    schema_validation: false
+
+  - desc: "密码过短应返回 422"
+    request_data:
+      username: "yaml_user_003"
+      email: "yaml_003@example.com"
+      password: "123"
+    expected_status: 422
+    expected_fields: null
+    expected_field_contains:
+      error: "password"
+    expected_field_exists: null
+    schema_validation: false
+
+get_user:
+  - desc: "查询存在的用户"
+    user_id: 1
+    expected_status: 200
+    expected_fields:
+      id: 1
+
+  - desc: "查询不存在的用户应返回 404"
+    user_id: 999999
+    expected_status: 404
+    expected_fields: null
+
+update_user:
+  - desc: "更新邮箱成功"
+    user_id: 1
+    update_data:
+      email: "updated_001@example.com"
+    expected_status: 200
+    expected_fields:
+      email: "updated_001@example.com"
+
+  - desc: "邮箱格式非法应返回 400"
+    user_id: 1
+    update_data:
+      email: "not-an-email"
+    expected_status: 400
+    expected_fields: null
+
+  - desc: "更新不存在的用户应返回 404"
+    user_id: 999999
+    update_data:
+      email: "nobody@example.com"
+    expected_status: 404
+    expected_fields: null

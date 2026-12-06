@@ -1,0 +1,29 @@
+# 生产环境配置 (只读，禁止自动化测试)
+base_url: "https://example.com"
+api_base_url: "https://api.example.com"
+login_url: "https://example.com/login"
+
+
+
+timeouts:
+  page_load: 20000  # 较短超时
+  element_wait: 5000
+
+# 生产环境限制（由 tests/conftest.py 的收集期门禁消费）
+restrictions:
+  allow_ui_tests: false    # false = 带 e2e 标记的用例在收集期直接报错
+  allow_api_tests: true    # false = 带 api 标记的用例在收集期直接报错
+# 注意：max_test_duration / rate_limit 曾写在这里但零消费，已移除。
+# 写了却不生效的配置比不写更危险。
+
+# 安全强化
+security:
+  enable_ssl_verification: true
+  block_sensitive_operations: true
+  audit_logging: true
+
+# 监控配置
+monitoring:
+  alert_on_failure: true
+  notification_email: "qa-team@example.com"
+  dashboard_url: "https://monitoring.example.com/qa"

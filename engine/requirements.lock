@@ -1,0 +1,75 @@
+# 版本约束（constraints）—— 不是完整闭包，供 CI / 本地复现已验证过的版本组合
+#
+# 生成方式（在项目 venv 内）：
+#     python -m pip freeze --exclude-editable
+# 然后剔除与本项目依赖图无关的包（loguru / win32_setctime / ast_serialize /
+# librt / python-discovery / setuptools）。
+#
+# 使用方式（真正的用法是 `-c`，不是 `-r`）：
+#     pip install -c requirements.lock -e ".[dev,db]"
+#     pip install -c requirements.lock -e ".[dev,db,visual]"
+#
+# 说明：
+#   * 这些 pin 只约束"被安装的包"，不会强行安装未请求的包；
+#   * 可选栈里本地未安装的包按 pyproject 的下限约束（见文件末尾）；
+#   * 采集环境：Windows 10 / CPython 3.13.7 / playwright 1.58。
+allure-pytest==2.15.3
+allure-python-commons==2.15.3
+annotated-types==0.7.0
+attrs==25.4.0
+backoff==2.2.1
+certifi==2026.2.25
+cffi==2.0.0
+cfgv==3.5.0
+charset-normalizer==3.4.5
+colorama==0.4.6
+coverage==7.13.5
+cryptography==46.0.5
+distlib==0.4.4
+Faker==40.8.0
+filelock==3.29.0
+greenlet==3.3.2
+identify==2.6.20
+idna==3.11
+iniconfig==2.3.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+mypy==2.4.1
+mypy_extensions==1.2.0
+nodeenv==1.12.0
+numpy==2.4.3
+opencv-python==4.13.0.92
+packaging==26.4
+pathspec==1.1.1
+platformdirs==4.14.9
+playwright==1.58.0
+pluggy==1.6.0
+pre_commit==4.7.0
+psutil==7.2.2
+psycopg2-binary==2.9.11
+pycparser==3.0
+pydantic==2.12.5
+pydantic_core==2.41.5
+pyee==13.0.1
+Pygments==2.19.2
+PyMySQL==1.1.2
+pytest==9.0.2
+pytest-cov==7.1.0
+python-dotenv==1.2.2
+PyYAML==6.0.3
+referencing==0.37.0
+requests==2.32.5
+rpds-py==0.30.0
+ruff==0.17.6
+SQLAlchemy==2.0.48
+tqdm==4.67.3
+typing-inspection==0.4.2
+typing_extensions==4.15.0
+tzdata==2025.3
+urllib3==2.6.3
+virtualenv==21.15.14
+
+# ---- 可选/开发栈中本地未安装的包：按 pyproject 声明下限约束 ----
+pytest-html>=4.1.0
+pytest-xdist>=3.5.0
+scikit-image>=0.21.0

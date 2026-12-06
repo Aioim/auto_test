@@ -1,0 +1,162 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto_test"
+version = "0.1.0"
+description = "基于 Playwright + pytest 的 Web/API 自动化测试框架"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{name = "chao", email = "178754558@qq.com"}]
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    # ===== 核心 =====
+    "playwright>=1.40.0",
+    "pydantic>=2.0.0",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0.0",
+    "filelock>=3.13.0",          # 多进程安全
+
+    # ===== 报告 =====
+    "allure-python-commons>=2.13.0",
+    "allure-pytest>=2.13.0",
+
+    # ===== API 测试 =====
+    "requests>=2.31.0",
+    "backoff>=2.2.1",
+    "jsonschema>=4.20.0",
+
+    # ===== 数据库 =====
+    # 驱动按需安装（PostgreSQL / MySQL 驱动体积大且很少有环境两者都用）
+    "sqlalchemy>=2.0.0",
+
+    # ===== 数据与工具 =====
+    "tqdm>=4.66.0",
+    "faker>=20.0.0",
+    "psutil>=5.9.0",             # 环境检测
+    "pathspec>=0.12",            # utils.file_utils 的 gitignore 匹配（惰性导入）
+
+    # ===== 安全 =====
+    "cryptography>=41.0.0",
+]
+
+[project.optional-dependencies]
+# 数据库驱动：按实际使用的数据库选用
+db-postgres = ["psycopg2-binary>=2.9.9"]
+db-mysql = ["pymysql>=1.1.0"]
+db = ["psycopg2-binary>=2.9.9", "pymysql>=1.1.0"]
+
+# 视觉回归（opencv + scikit-image 合计 100MB+，只有视觉用例才需要）
+visual = [
+    "opencv-python>=4.8.0",
+    "numpy>=1.24.0",
+    "scikit-image>=0.21.0",
+]
+
+# 全量安装：pip install -e ".[all]"
+all = [
+    "psycopg2-binary>=2.9.9",
+    "pymysql>=1.1.0",
+    "opencv-python>=4.8.0",
+    "numpy>=1.24.0",
+    "scikit-image>=0.21.0",
+]
+
+dev = [
+    "pytest>=7.4.0",
+    "pytest-html>=4.1.0",
+    "pytest-xdist>=3.5.0",
+    "pytest-cov>=4.1.0",
+    # 固定 lint/type 工具版本：pre-commit、requirements.lock、CI 三处必须一致，
+    # 否则同一份代码在本地和 CI 会得到不同的 lint/类型结果。升级需同步三处。
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "pre-commit>=3.6.0",
+]
+
+[tool.setuptools.packages.find]
+# 混合布局：框架代码在 src/，页面对象在 pages/
+where = ["src", "."]
+include = [
+    "config*", "logger*", "data*", "core*", "utils*",
+    "security*", "monitoring*", "auth*", "api_client*",
+    "pages*",
+]
+namespaces = false
+
+# ============================================================================
+# pytest
+# ============================================================================
+[tool.pytest.ini_options]
+minversion = "7.0"
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+markers = [
+    "yaml_data(file, group, date, base_dir): Load test parameters from YAML data files",
+    "env: 指定允许运行的环境，例如 @pytest.mark.env('dev', 'staging')",
+    "api: 需要可用的真实 API 环境（api_base_url 未配置或仍是模板域名时整体跳过）",
+    "smoke: 冒烟测试，验证核心功能",
+    "regression: 回归测试，验证已有功能未被破坏",
+    "e2e: 需要真实浏览器（浏览器不可用时跳过）",
+    "network: 需要访问公网（无法连通时跳过）",
+    "db: 需要可用的数据库（database.* 未配置时跳过）",
+    "allure_label: Allure 标签（allure-pytest 内部标记，用于 default_severity 兜底）",
+]
+# 注意：-v 与 -s 分开写；-s 会关闭输出捕获，CI 中可用 -p no:cacheprovider 覆盖
+# --alluredir 不再写死：由 tests/conftest.py 按 settings.allure.results_dir 注入，
+# 这样 AUTOTEST_ALLURE__RESULTS_DIR / environments/*.yaml 才会真正生效。
+addopts = "-ra --strict-markers --strict-config"
+
+# ============================================================================
+# ruff（lint + format）
+# ============================================================================
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+exclude = [".venv", "output", "logs", "browser-extension", "docs", "**/*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = [
+    "E501",   # 行宽交给 formatter
+    "B008",   # 允许函数默认值调用（Mixin 方法签名需要）
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试里允许 assert False 这类占位写法（S101 未启用，不要写无效规则）
+"tests/**" = ["B011"]
+
+# ============================================================================
+# mypy
+# ============================================================================
+[tool.mypy]
+python_version = "3.11"
+warn_unused_configs = true
+ignore_missing_imports = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+exclude = ["^\\.venv/", "^output/", "^docs/"]
+
+[[tool.mypy.overrides]]
+module = ["pages.*", "tests.*"]
+disallow_untyped_defs = false
+
+# ============================================================================
+# coverage
+# ============================================================================
+[tool.coverage.run]
+source = ["src", "pages"]
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+# 与 CI 的 --cov-fail-under=60 保持一致；当前基线约 67%
+fail_under = 60
+skip_covered = false
