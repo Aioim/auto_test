@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口的自定义装饰、应用内拖动与业务入口。",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "decoration:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "allow-window-chrome"
+  ]
+}

@@ -1,0 +1,483 @@
+/* 用例管理页的自定义样式。
+ *
+ * 这里刻意保持“无 layer”：Tailwind 工具类位于 @layer utilities，
+ * 无 layer 的规则优先级更高，用来可靠覆盖 Radix/shadcn 自带的
+ * inset-y-0 / h-full / w-3/4 / sm:max-w-sm 等定位与尺寸。
+ */
+
+:root {
+  --case-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", "Cascadia Mono",
+    Consolas, "Liberation Mono", monospace;
+  --case-sidebar-width: 14rem;
+}
+
+/* ---------- 侧栏 ---------- */
+
+/* 收起 / 展开直接切换宽度，不做宽度过渡。
+ *
+ * 过渡的 200ms 里侧栏处于中间宽度：展开时先挂出文字标签，标签会被挤在
+ * 48px 左右的宽里逐字换行，看起来就是“文字竖起来”；收起时同理。这里直接
+ * 取消宽度动画，导航文字与其他导航项保持同样的横排 / 省略逻辑。 */
+.case-root [data-slot="sidebar-gap"],
+.case-root [data-slot="sidebar-container"] {
+  transition: none;
+}
+
+/* ---------- 标题栏 ---------- */
+
+.case-brand-leading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.case-brand-name,
+.case-brand-beta {
+  display: inline-flex;
+}
+
+/* ---------- 工具栏 / 表格尺寸 ---------- */
+
+.case-search {
+  width: 206px;
+  max-width: 206px;
+  min-width: 96px;
+  flex: 0 1 206px;
+}
+
+.case-module-pane {
+  width: 196px;
+}
+
+/* 一行 = 一个 nodeid：用例 / 资产 / 标签数据 / 执行状态 / 操作。 */
+col.case-col-check {
+  width: 36px;
+}
+
+col.case-col-asset {
+  width: 78px;
+}
+
+col.case-col-tags {
+  width: 158px;
+}
+
+col.case-col-run {
+  width: 124px;
+}
+
+col.case-col-actions {
+  width: 68px;
+}
+
+.case-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.case-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 30px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.case-table thead th:first-child,
+.case-table tbody td:first-child {
+  padding-left: 14px;
+}
+
+.case-table tbody td {
+  height: 46px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--foreground);
+  font-size: 12px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.case-table tbody tr {
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+/* 宽表描行：两行内容 + 弱斑马纹（按行号显式加类，展开行不参与奇偶）。 */
+.case-table tbody tr.case-row-alt {
+  background: color-mix(in oklab, var(--muted) 26%, transparent);
+}
+
+.case-table tbody tr:hover {
+  background: color-mix(in oklab, var(--muted) 55%, transparent);
+}
+
+.case-table tbody tr.case-row-selected {
+  background: color-mix(in oklab, var(--accent) 70%, transparent);
+}
+
+/* 列表内展开的源码行：不参与悬停/斑马纹，也不受 46px 行高限制。 */
+.case-table tbody tr.case-source-row,
+.case-table tbody tr.case-source-row:hover {
+  background: transparent;
+  cursor: default;
+}
+
+.case-table tbody tr.case-source-row > td {
+  height: auto;
+  padding: 0;
+  white-space: normal;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+
+.case-inline-source {
+  border-left: 2px solid color-mix(in oklab, var(--info) 35%, transparent);
+  background: color-mix(in oklab, var(--muted) 10%, transparent);
+}
+
+.case-table tbody tr.case-row-selected td:first-child {
+  box-shadow: inset 2px 0 0 var(--foreground);
+}
+
+.case-table tbody tr:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.case-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.case-table th:last-child,
+.case-table td:last-child {
+  padding-right: 12px;
+}
+
+.case-table .case-th-sort {
+  display: inline-flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  gap: 3px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.case-table thead th[aria-sort="ascending"] .case-th-sort,
+.case-table thead th[aria-sort="descending"] .case-th-sort {
+  color: var(--foreground);
+  font-weight: 550;
+}
+
+.case-sheet-monospace {
+  font-family: var(--case-mono);
+}
+
+/* ---------- 完整源码 ---------- */
+
+/* 当前用例所在的函数体：整段高亮 + 左侧定位条，长函数也看得出边界。 */
+.case-source-hit {
+  background: color-mix(in oklab, var(--info-soft) 72%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--info) 45%, transparent);
+}
+
+.tok-keyword {
+  color: var(--violet);
+  font-weight: 500;
+}
+
+.tok-decorator {
+  color: var(--info);
+}
+
+/* ---------- YAML 源码 ---------- */
+
+/* 详情「源码」用的是纯文本行，不再需要成套的 gutter/code 样式；
+   下面这些 tok-* 颜色被测试数据页的 YAML 高亮复用，保留。 */
+
+.tok-key {
+  color: var(--violet);
+}
+
+.tok-string {
+  color: var(--success);
+}
+
+.tok-number,
+.tok-bool {
+  color: var(--warning);
+}
+
+.tok-comment {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+.tok-punct {
+  color: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+}
+
+/* ---------- 详情 Sheet ---------- */
+
+.case-detail-overlay {
+  top: var(--titlebar-height);
+  bottom: 28px;
+  background-color: rgb(9 9 11 / 0.3);
+  backdrop-filter: blur(1px);
+}
+
+.case-detail-sheet {
+  top: var(--titlebar-height);
+  bottom: 28px;
+  width: 460px;
+  max-width: none;
+  height: auto;
+  border-left: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: -24px 0 64px rgb(9 9 11 / 0.2);
+}
+
+/* 读完整源码时加宽：带行号的 11px 等宽字体在 460px 里换行太碎。
+ * 高度仍由 Sheet 的 top/bottom 决定，不改变遮罩与抽屉定位。 */
+.case-detail-sheet.case-detail-sheet--source {
+  width: clamp(460px, 58vw, 780px);
+}
+
+/* ---------- AI 面板 ---------- */
+
+.case-ai-panel {
+  width: 344px;
+  border-left: 1px solid var(--border);
+  background: var(--card);
+}
+
+.case-ai-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--muted-foreground);
+  animation: case-ai-blink 1.1s infinite ease-in-out;
+}
+
+.case-ai-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.case-ai-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes case-ai-blink {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-1px);
+  }
+}
+
+/* ---------- 滚动条 ---------- */
+
+.case-root *,
+.case-detail-sheet * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* ---------- Toast 避让 ---------- */
+
+body.case-sheet-open [data-sonner-toaster] {
+  right: 478px !important;
+}
+
+/* 源码页的 Sheet 更宽，toast 跟着让位，避免盖住代码；
+ * 窄窗口下用 100vw - 380px 兜底，保证 toast 不会跑到屏幕外。 */
+body.case-sheet-open.case-source-open [data-sonner-toaster] {
+  right: min(
+    calc(clamp(460px, 58vw, 780px) + 18px),
+    calc(100vw - 380px)
+  ) !important;
+}
+
+body.case-ai-open:not(.case-sheet-open) [data-sonner-toaster] {
+  right: 362px !important;
+}
+
+@media (max-width: 1320px) {
+  body.case-sheet-open [data-sonner-toaster] {
+    right: 438px !important;
+  }
+}
+
+@media (max-width: 1220px) {
+  body.case-sheet-open [data-sonner-toaster] {
+    right: 418px !important;
+  }
+
+  body.case-ai-open:not(.case-sheet-open) [data-sonner-toaster] {
+    right: 336px !important;
+  }
+}
+
+@media (min-width: 1221px) and (max-width: 1350px) {
+  body.case-ai-open:not(.case-sheet-open) [data-sonner-toaster] {
+    right: 298px !important;
+  }
+}
+
+@media (min-width: 1351px) and (max-width: 1439px) {
+  body.case-ai-open:not(.case-sheet-open) [data-sonner-toaster] {
+    right: 318px !important;
+  }
+}
+
+/* ---------- 响应式 ---------- */
+
+/* 列宽 5 列共 472px 固定 + 用例列自适应。收窄顺序：标签/数据 → 资产；
+   用例、执行状态、操作始终保留。 */
+
+@media (max-width: 1439px) {
+  .case-ai-panel {
+    width: 300px;
+  }
+}
+
+@media (min-width: 1221px) and (max-width: 1350px) {
+  .case-ai-panel {
+    width: 280px;
+  }
+
+  .case-root[data-ai-open="true"] .case-search {
+    width: 132px;
+    max-width: 132px;
+    flex-basis: 132px;
+  }
+
+  .case-root[data-ai-open="true"] .case-sort-label {
+    display: none;
+  }
+
+  .case-root[data-ai-open="true"] .case-col-tags {
+    display: none;
+  }
+
+  .case-root[data-ai-open="true"] col.case-col-tags {
+    width: 0 !important;
+  }
+}
+
+@media (min-width: 1351px) {
+  .case-root[data-ai-open="true"] .case-col-tags {
+    display: none;
+  }
+
+  .case-root[data-ai-open="true"] col.case-col-tags {
+    width: 0 !important;
+  }
+}
+
+@media (max-width: 1320px) {
+  :root {
+    --case-sidebar-width: 13rem;
+  }
+
+  .case-search {
+    width: 184px;
+    max-width: 184px;
+    flex-basis: 184px;
+  }
+
+  .case-module-pane {
+    width: 188px;
+  }
+
+  .case-detail-sheet {
+    width: 420px;
+  }
+}
+
+@media (max-width: 1220px) {
+  .case-search {
+    width: 160px;
+    max-width: 160px;
+    flex-basis: 160px;
+  }
+
+  .case-module-pane {
+    width: 180px;
+  }
+
+  .case-detail-sheet {
+    width: 400px;
+  }
+
+  .case-ai-panel {
+    position: fixed;
+    top: calc(var(--titlebar-height) + 8px);
+    right: 8px;
+    bottom: 36px;
+    z-index: 25;
+    width: 320px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow:
+      0 18px 44px rgb(0 0 0 / 0.16),
+      0 2px 8px rgb(0 0 0 / 0.05);
+  }
+}
+
+@media (max-width: 1180px) {
+  .case-brand-name,
+  .case-brand-beta {
+    display: none;
+  }
+
+  .case-col-tags {
+    display: none;
+  }
+
+  col.case-col-tags {
+    width: 0 !important;
+  }
+}
+
+@media (max-width: 1024px) {
+  .case-col-asset {
+    display: none;
+  }
+
+  col.case-col-asset {
+    width: 0 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .case-root *,
+  .case-root *::before,
+  .case-root *::after,
+  .case-detail-sheet *,
+  .case-detail-sheet *::before,
+  .case-detail-sheet *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

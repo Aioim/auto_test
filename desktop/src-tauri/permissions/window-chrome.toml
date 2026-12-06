@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-window-chrome"
+description = "只允许初始化当前窗口的自定义装饰；不开放任意窗口操作。"
+commands.allow = ["activate_window_chrome"]

@@ -1,0 +1,277 @@
+# AutoTest Desktop
+
+Tauri 2 + React 19 + Vite + Tailwind + shadcn/ui 的桌面客户端骨架。
+
+## 目录层级
+
+`desktop/` 与 Python 引擎目录 `engine/` **平级**：
+
+```
+auto_test/
+├── engine/             # Python 引擎
+│   ├── src/            # 配置 / core / data / security ...
+│   ├── tests/          # pytest 用例
+│   ├── pages/          # POM
+│   ├── scripts/        # Python 运维脚本
+│   └── pyproject.toml
+├── desktop/            # 本目录：Tauri 客户端
+│   ├── src/            # React UI
+│   ├── src-tauri/      # Tauri/Rust 壳
+│   ├── sidecar/        # Python JSON-RPC 入口（薄层）
+│   └── public/
+└── docs/
+```
+
+原则：
+
+- **不要把 desktop 嵌进 `engine/`**；
+- **不要把 Python 引擎复制到 `desktop/sidecar`**；sidecar 只放 IPC/进程封装，复用 `../../engine/src`；
+- Python 命令在 `engine/` 下执行，Node/Tauri 命令在 `desktop/` 下执行。
+
+## 开发
+
+```bash
+cd desktop
+npm install
+
+# 只跑前端
+npm run dev
+
+# 跑 Tauri（需要 Rust）
+npm run tauri:dev
+```
+
+`npm run tauri:dev` 带 `--config .tauri-dev-config.json`，把应用数据目录（含 WebView2
+的 `EBWebView`）指到 `src-tauri/target/debug/app-data`。原因是本机 `%LOCALAPPDATA%\com.autotest.desktop`
+下的 WebView2 用户数据目录写不进去（浏览器进程以 `0x80000003` 崩溃，宿主报
+`failed to create webview: 0x8000FFFF`）；放到构建目录内即正常。发布包不走这份 dev 配置。
+
+## 构建
+
+```bash
+npm run build          # 前端产物 dist/
+npm run tauri:build    # 安装包
+```
+
+## 测试数据页面
+
+`App.tsx` 默认挂载 `src/features/catalog/catalog-page.tsx`：
+
+- 一行 = 一个 YAML group（pytest 参数化的最小单位），不是数据库数据集；
+- 左侧树按真实目录：目录 → YAML 文件 → group；
+- 表格列：数据组 / 文件 / 形态·条数 / 绑定测试 / 校验 / 来源 / **Git** / 操作；
+- 环境 `beta / alpha / prod`（`all` 为只读聚合），`prod` 只读且禁止 UI 自动化；
+- 详情：概览 / 参数行 / 源文件 / 引用测试 / 历史；历史来自真实 Git 快照；
+- Git 状态按文件粒度，由 `src/features/git` 提供；
+- 当前没有 sidecar：YAML 解析、绑定关系仍是内嵌快照；校验在前端计算；新增数据组只生成内存草稿；
+- 已删除假的“切换分支”“重新扫描”入口，页面不再提供假动作。
+
+```text
+src/features/catalog/
+├── catalog-page.tsx              # 页面状态编排、筛选/环境/校验/快捷键
+├── catalog-page.css              # 原型尺寸、响应式断点、Sheet/菜单/AI 样式
+├── types.ts                      # DataGroup / TestBinding / Git 字段
+├── data/
+│   ├── test-data-index.ts        # YAML group 快照（4 文件 / 9 group / 19 行）
+│   ├── data-sources.ts           # beta / alpha / prod
+│   ├── data-meta.ts              # tab / 排序 / 问题类型文案
+│   └── test-data-ai.ts           # AI 种子对话与预设回答
+├── lib/
+│   ├── data-filters.ts           # 来源过滤、tab 计数、Git 筛选、树聚合
+│   ├── data-issues.ts            # 字段识别、校验、脱敏
+│   ├── data-export.ts            # 索引 JSON 导出（不含参数值）
+│   └── yaml-source.ts            # YAML 片段重建 + 高亮 + pytest 片段
+└── components/                   # head/toolbar/tree/table/footer/sheet/dialog/ai
+```
+
+## 用例管理页面
+
+`App.tsx` 通过侧栏在测试数据与用例管理之间切换，用例页为
+`src/features/cases/case-management-page.tsx`：
+
+- 一行 = 一个 pytest nodeid；数据来自 `data/case-index.ts`（`export_case_index.py` 生成）；
+- 列：用例 / 文件:行 / **Git** / 标记 / 数据 / 最近运行 / 操作；
+- tab：全部 / 可执行 / 跳过 / 最近失败 / 无元数据；Git 是独立筛选维度；
+- 详情：概览 / 源码 / 数据 / 运行 / 历史；Git 概览与历史来自 `features/git`；
+- 运行 = 复制 pytest 命令，页面不执行；没有新建、导入、分支切换等假入口。
+
+```text
+src/features/cases/
+├── case-management-page.tsx      # 页面状态编排、筛选/选择/复制命令/快捷键
+├── case-page.css                 # 自定义断点、Sheet/AI 定位、表格列隐藏
+├── types.ts
+├── data/
+│   ├── case-index.ts             # 生成文件：pytest 收集 + 最近一次运行
+│   ├── case-labels.ts            # marker / suite / tab / skip 文案与色调
+│   └── case-ai.ts                # AI 面板的事实与回答
+├── lib/
+│   ├── case-health.ts            # 可执行性、跳过归因、格式化、索引构建
+│   ├── case-filters.ts           # tab 计数、过滤、排序、树聚合
+│   ├── case-command.ts           # pytest 命令构造
+│   └── clipboard.ts
+└── components/                   # head/toolbar/tree/table/sheet/badges/ai
+```
+
+## Git 状态快照（两页共用）
+
+Git 是“是否提交 / 是否合入”的唯一事实来源，前端不手工维护状态字段。
+
+```powershell
+cd engine
+.venv\Scripts\python scripts\export_git_status.py
+```
+
+- 输出：`desktop/src/features/git/data/git-index.ts`（生成文件，勿手改）；
+- 状态：已合入 / 待合并 / 未提交 / 已暂存 / 有改动 / 已删除 / 已忽略 / 有冲突 / 未收录；
+- 粒度：**文件**；同一文件内的多条用例、多个 YAML group 共享状态；
+- “合入”= 文件内容已出现在远端默认分支（如 `origin/main`），不表达 PR 评审状态；
+- 页面显示 Git 快照时间与相对时间（超过 7 天提示过期）；不是实时读取，刷新方式是在终端重新生成；
+- 页头 chip 的四个计数可点击筛选，计数跟随“除 Git 外”的当前搜索 / tab / 目录 / 环境；
+- 详情提供远端提交、复制 commit SHA 与 `git log --follow` 命令；
+- 当前 `engine/`、`desktop/` 尚未入库时，页面会如实显示全部“未提交”，这是正确结果。
+
+```text
+src/features/git/
+├── types.ts
+├── data/git-index.ts             # 生成文件
+├── lib/git-assets.ts             # 路径映射、状态判定、计数、文案
+└── components/
+    ├── git-badge.tsx             # 状态徽标 / 树圆点 / 列表单元格
+    ├── git-panels.tsx            # 详情 Git 区块 / 提交历史
+    └── git-repo-chip.tsx         # 页头分支 + 未提交计数 + 重生成命令
+```
+
+验证：
+
+```powershell
+cd desktop
+npm run check          # typecheck（tsc strict）+ oxlint + vite build
+npm run dev            # http://localhost:1420
+```
+
+Git 状态单元测试：
+
+```powershell
+cd engine
+.venv\Scripts\python -m pytest tests/unit/test_export_git_status.py -q
+```
+
+## shadcn dashboard-01（模板参考）
+
+已执行：
+
+```bash
+npx shadcn@latest add dashboard-01 -y -o
+```
+
+生成内容曾作为工作台参考，2026-12-06 清理时删除（`desktop/` 尚未入库，删除不可恢复）：
+
+- 页面：`src/app/dashboard/page.tsx` + `data.json`
+- 业务组件：`src/components/app-sidebar.tsx`、`chart-area-interactive.tsx`、`data-table.tsx`、`nav-*.tsx`、`section-cards.tsx`、`ai-side-panel.tsx`
+- 只被上述文件引用的 UI 原语：`avatar / breadcrumb / card / chart / checkbox / drawer / label / select / table / tabs / textarea`
+- 同步移除只服务这些文件的依赖：`recharts`、`@tanstack/react-table`、`zod`、`@dnd-kit/*`、`vaul`
+
+保留的部分：`window-title-bar.tsx`、`use-mobile.ts`、`sidebar` / `sheet` / `dialog` / `dropdown-menu` / `popover` / `tooltip` / `skeleton` / `button` / `badge` / `input` / `separator` / `toggle` / `toggle-group` / `sonner`。
+
+当前 `App.tsx` 两页常驻挂载、用 `hidden` 切换（卸载会丢草稿、筛选和详情状态），并通过 `active` 门控各自全局快捷键。`App.tsx` 是唯一外壳入口，负责调度用例页/数据页、侧栏计数、设置、AI 面板与跨页定位。
+
+> CLI 在 Vite 项目里会跳过 `registry:page` 类型的页面文件，所以原 `src/app/dashboard/page.tsx` 是手工补的；其余文件由 shadcn 生成。需要模板时可按上面的命令重新生成。
+
+## 窗口标题栏（tauri-plugin-decoration）
+
+与 `E:\Code\analysis_project` 采用同一套方案：窗口保留原生装饰启动，前端挂载后调用
+`activate_window_chrome`，由 [`tauri-plugin-decoration`](https://crates.io/crates/tauri-plugin-decoration)
+把原生标题栏换成应用内标题栏。最小化 / 最大化 / 关闭、Windows 11 Snap Layout、macOS 红绿灯由插件绘制，
+React 只负责左侧导航、标题、拖动区与业务按钮。
+
+- 标题栏：`src/components/window-title-bar.tsx`（`.window-chrome`，32px，与插件控件同高）
+- 激活：`src/lib/window-chrome.ts` → Rust `activate_window_chrome`（`src-tauri/src/lib.rs`）；失败时恢复原生标题栏并返回 `native`
+- 拖动：只有空白区带 `data-tauri-drag-region`，双击由插件处理为最大化；左右留白用插件测量的
+  `--tauri-plugin-decoration-left/right-clearance`，不写死控件宽度
+- 业务按钮：`actions` 数组声明，图标按钮 + tooltip；新增按钮不需要动窗口逻辑
+
+```tsx
+const actions: TitleBarAction[] = [
+  {
+    id: "ai-panel",
+    label: "AI 助手",
+    icon: SparklesIcon,
+    active: aiOpen,
+    onSelect: () => setAiOpen((open) => !open),
+    shortcut: "Ctrl J",
+    controls: "catalog-ai-panel",
+  },
+  {
+    id: "settings",
+    label: "设置",
+    icon: Settings2Icon,
+    onSelect: () => setSettingsOpen(true),
+    shortcut: "Ctrl ,",
+  },
+]
+
+<WindowTitleBar title="AutoTest Desktop" actions={actions} />
+```
+
+| 字段 | 说明 |
+|---|---|
+| `id` | React key / 调试用 |
+| `label` | 无障碍名称 + tooltip 文案 |
+| `icon` | lucide 图标组件 |
+| `onSelect` | 点击回调 |
+| `active` | 激活态（`aria-pressed` + 高亮） |
+| `shortcut` | tooltip 中的快捷键提示 |
+| `controls` | `aria-controls` 指向的面板 id |
+
+窗口侧配置：
+
+- `tauri.conf.json`：`decorations: true`（插件激活后才移除原生边框），CSP 放行 `tauri-plugin-decoration:` 的样式源
+- `capabilities/default.json`：`decoration:default`、`core:window:allow-start-dragging`、`core:window:allow-internal-toggle-maximize`、自定义命令 `allow-window-chrome`
+- `permissions/window-chrome.toml`：只放行 `activate_window_chrome`
+- `tauri.macos.conf.json`：`titleBarStyle: Overlay` + `hiddenTitle: true`
+- Tauri 锁在 `2.12.5` / `tauri-build 2.7.4`：插件 3.0.5 在 Linux 固定 gtk 0.18，而 Tauri 2.13 需要 gtk 0.19
+
+## AI 侧面板与设置
+
+- `src/features/cases/components/case-ai-panel.tsx`：用例管理页的 AI 面板，含上下文、引用用例、动作、来源行、快捷提问；≥1351px 停靠 344px，1221–1350px 停靠 280px，≤1220px 改为悬浮卡片。收起时加 `inert`，会话保留；关闭后焦点回到触发按钮，「打开源码」只在有活动用例时可用。
+- `src/components/settings-sheet.tsx`：右侧 Sheet，含外观、引擎状态、快捷键、关于；侧栏「设置」与 `Ctrl+,` 打开同一个面板。
+- 快捷键：`Ctrl+B` 侧边栏（shadcn 内置）、`Ctrl+J` AI 面板、`Ctrl+,` 设置、`Ctrl/Cmd+K` 或 `/` 聚焦用例搜索。两页常驻，快捷键只由可见页响应。
+- 主题：`src/components/theme-provider.tsx`（light / dark / system，存 `localStorage`）。没有用 `next-themes`：它会在客户端渲染 `<script>`，React 19 会报 "script tag while rendering"，且该脚本在纯 SPA 里不会执行。
+- 用例页 AI 回复目前是本地预置文案，接入 sidecar 后替换 `CaseAiPanel` 的 `send()` 即可；两个 AI 输入框都判断 `isComposing`，中文输入法回车选词不会误发送。
+
+## Tooltip
+
+- 全局只有一层 `src/components/global-tooltip.tsx`，挂在 `App` 的 `TooltipProvider` 内；页面不需要逐个包
+  `<Tooltip>`。它会自动处理三类目标：
+  - 内容被 `truncate` / `line-clamp` 截断：悬停显示完整文本；
+  - 非文字的操作按钮（只有图标）：用 `aria-label` 作为文案；`role=checkbox/radio/switch` 不弹；
+  - 显式 `title`：沿用原文案，但改由 shadcn `Tooltip` 渲染，并在悬停期间摘掉原生 `title`。
+- 所有提示统一走 `@/components/ui/tooltip`（Radix + shadcn 样式），不要再加自绘 tooltip；需要富文本
+  （例如快捷键 `kbd`）时显式写 `<Tooltip>`，全局层会跳过已在 `TooltipTrigger` 里的元素。
+- 悬停延迟 320ms；点击、滚动、窗口缩放、失焦即收起；键盘聚焦立即显示。
+
+## Tauri
+
+- `src-tauri/tauri.conf.json`：窗口、CSP、bundle、图标
+- `src-tauri/capabilities/default.json`：`core:default` + 窗口装饰 / 拖动 / 自定义命令
+- `src-tauri/permissions/window-chrome.toml`：`allow-window-chrome`
+- `src-tauri/src/lib.rs`：注册 `tauri-plugin-decoration` 与 `activate_window_chrome`
+- `src-tauri/icons/*`：由 `app-icon.png` 生成
+
+后续接 sidecar：
+
+1. `desktop/sidecar` 用 PyInstaller 打包为 `autotest-core-<target-triple>`，打包时把 `../../engine/src` 加入 `--paths`；
+2. 放到 `src-tauri/binaries/`；
+3. `tauri.conf.json` 加 `bundle.externalBin`；
+4. Rust 增加 sidecar manager + `rpc` command。
+
+## 注意
+
+- 默认入口是测试数据页 `src/features/catalog/catalog-page.tsx`；侧栏“用例管理”切换到
+  `src/features/cases/case-management-page.tsx`；
+- 用例数据来自 `features/cases/data/case-index.ts`（pytest 收集快照）；数据 group 来自
+  `features/catalog/data/test-data-index.ts`（内嵌 YAML 快照）；Git 状态来自 `features/git`；
+- 两页同时挂载，用 `hidden` 切换；各自通过 `active` 门控 `body` class 与全局快捷键；
+- 接入真实数据时，替换 `case-index.ts` / `test-data-index.ts` 的生成边界，不改页面组件；
+- 单用户/单机：无登录、无租户、无团队；密钥后续走 OS Keychain；
+- Python 引擎的完整文档在 [`../engine/README.md`](../engine/README.md)。

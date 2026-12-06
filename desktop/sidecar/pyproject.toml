@@ -1,0 +1,13 @@
+[project]
+name = "autotest-core-sidecar"
+version = "0.1.0"
+description = "JSON-RPC sidecar for AutoTest Desktop"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+autotest-core = "autotest_core.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["autotest_core*"]

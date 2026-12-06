@@ -1,0 +1,167 @@
+/**
+ * 用例索引的派生层。
+ *
+ * 生成文件 `data/case-index.ts` 只存"事实"；可执行性、跳过归因、展示标题这些结论
+ * 都在这里算，保证 tab、徽标、详情用的是同一套判定。
+ */
+
+import { CASE_INDEX_META, CASE_ROWS } from "../data/case-index"
+import { gitStateOf, repoPathOfCase } from "../../git/lib/git-assets"
+import type {
+  CaseAsset,
+  CaseIndexMeta,
+  CaseItem,
+  CaseRow,
+  CaseSkipInfo,
+  CaseSuite,
+  SkipKind,
+} from "../types"
+
+export interface CaseIndex {
+  meta: CaseIndexMeta
+  items: CaseItem[]
+}
+
+/** 目录固定顺序：API / E2E / 单元。 */
+export const SUITE_ORDER: CaseSuite[] = ["api", "e2e", "unit"]
+
+export function suiteOf(file: string): CaseSuite {
+  const segment = file.split("/")[1] ?? ""
+  return segment === "api" || segment === "e2e" ? segment : "unit"
+}
+
+/**
+ * 资产分类只使用索引里真实存在的事实：
+ * - 有 feature/story → 业务标签；
+ * - e2e 且没有业务标签 → 示例；
+ * - 其余（unit + API Client 离线测试）→ 框架自测。
+ *
+ * 这是"当前能证明的分类"，不是产品业务域。后续接入 case metadata 后可以覆盖。
+ */
+export function assetOf(row: Pick<CaseRow, "file" | "feature" | "story">): CaseAsset {
+  if (row.feature || row.story) return "business"
+  return suiteOf(row.file) === "e2e" ? "sample" : "framework"
+}
+
+/** 唯一用例定义：同一函数的多个参数实例共享这个 key。 */
+export function definitionKey(
+  row: Pick<CaseRow, "file" | "className" | "func">
+): string {
+  return `${row.file}::${row.className ?? ""}::${row.func}`
+}
+
+/** 列表第二行说明；没有 docstring 或与标题重复时返回 null。 */
+function descriptionOf(row: CaseRow): string | null {
+  const doc = row.doc?.trim()
+  if (!doc || doc === row.title) return null
+  return doc
+}
+
+function classifySkip(reason: string, markers: string[]): SkipKind {
+  if (/浏览器|chromium|browser/i.test(reason)) return "browser"
+  if (/api_base_url|api 环境/i.test(reason)) return "api-env"
+  if (/视觉|opencv|cv2/i.test(reason)) return "visual"
+  if (/数据库|database/i.test(reason)) return "db"
+  if (/网络|公网|无法连接|network/i.test(reason)) return "network"
+  if (markers.includes("env")) return "env"
+  return "other"
+}
+
+/**
+ * 跳过归因：静态 skipif 优先（可复现），否则看上次运行是否真的跳过。
+ * 两者都没有时返回 null —— 只代表"没发现条件"，不代表一定能跑通。
+ */
+function skipInfoOf(row: CaseRow): CaseSkipInfo | null {
+  if (row.skip) {
+    return {
+      kind: classifySkip(row.skip.reason, row.markers),
+      reason: row.skip.reason,
+      source: "static",
+    }
+  }
+  if (row.lastRun?.state === "skipped") {
+    return {
+      kind: classifySkip(row.lastRun.message ?? "", row.markers),
+      reason: row.lastRun.message ?? "上次运行被跳过",
+      source: "run",
+    }
+  }
+  return null
+}
+
+/** title 退化成函数名时去掉 test_ 前缀；否则保留 allure 标题。 */
+function displayTitleOf(row: CaseRow): string {
+  if (row.title !== row.func) return row.title
+  return row.func.startsWith("test_") ? row.func.slice(5) : row.func
+}
+
+export function isNoMeta(row: CaseItem): boolean {
+  return row.markers.length === 0 && !row.feature && !row.story
+}
+
+export function isFailed(row: CaseItem): boolean {
+  return row.lastRun?.state === "failed" || row.lastRun?.state === "error"
+}
+
+export function isReady(row: CaseItem): boolean {
+  return row.skipInfo === null
+}
+
+/** 从生成文件构建页面索引；页面只调用一次并缓存。 */
+export function createCaseIndex(): CaseIndex {
+  const paramTotals = new Map<string, number>()
+  for (const row of CASE_ROWS) {
+    const key = definitionKey(row)
+    paramTotals.set(key, (paramTotals.get(key) ?? 0) + 1)
+  }
+
+  const items: CaseItem[] = CASE_ROWS.map((row, index) => ({
+    ...row,
+    suite: suiteOf(row.file),
+    asset: assetOf(row),
+    description: descriptionOf(row),
+    paramTotal: paramTotals.get(definitionKey(row)) ?? 1,
+    skipInfo: skipInfoOf(row),
+    displayTitle: displayTitleOf(row),
+    git: gitStateOf(repoPathOfCase(row.file)),
+    order: index,
+  }))
+  return {
+    meta: { ...CASE_INDEX_META },
+    items,
+  }
+}
+
+export function formatDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return "—"
+  if (ms < 1) return "<1ms"
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(2)}s`
+}
+
+/** `2026-12-06T13:40:44+08:00` → `12-06 13:40`。 */
+export function formatGeneratedAt(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso)
+  if (!match) return iso
+  return `${match[2]}-${match[3]} ${match[4]}:${match[5]}`
+}
+
+/** 参数化 id；空字符串 id 在 pytest 里表现为 `test_x[]`，要显式标注。 */
+export function paramLabel(row: CaseItem): string | null {
+  if (row.param === null) return null
+  return row.param === "" ? "（空 id）" : row.param
+}
+
+/** 详情里展示的完整定位：`tests/unit/test_x.py::TestY::test_z[param]`。 */
+export function locationLabel(row: CaseItem): string {
+  return `${row.file}:${row.line}`
+}
+
+/**
+ * 列表里的文件名：去掉 `.py` 后缀。
+ * 不剥 `test_` 前缀——`test_example.py` 剥完会变成毫无辨识度的 `example`。
+ */
+export function shortFileLabel(file: string): string {
+  const name = file.split("/").pop() ?? file
+  return name.endsWith(".py") ? name.slice(0, -3) : name
+}

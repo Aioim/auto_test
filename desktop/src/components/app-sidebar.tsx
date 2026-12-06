@@ -1,0 +1,344 @@
+import * as React from "react"
+import { cn } from "cn"
+import {
+  ActivityIcon,
+  DatabaseIcon,
+  FlaskConicalIcon,
+  GitBranchIcon,
+  LayoutDashboardIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
+  PlayIcon,
+  Settings2Icon,
+  Trash2Icon,
+} from "lucide-react"
+
+import { Sidebar, useSidebar } from "@/components/ui/sidebar"
+
+/** 左侧导航可切换的页面。 */
+export type ShellView = "cases" | "catalog"
+
+export type ShellRecentRun = {
+  id: string
+  title: string
+  meta: string
+  tone: "ok" | "bad" | "run"
+}
+
+type NavItem = {
+  id: string
+  label: string
+  icon: React.ElementType
+  active?: boolean
+  count?: number
+  dot?: boolean
+  onSelect: () => void
+}
+
+function NavLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="px-2.5 pt-3.5 pb-1 text-xs leading-none font-semibold tracking-widest text-muted-foreground/60">
+      {children}
+    </div>
+  )
+}
+
+/** 收起后的窄条里只留图标：用 title 承担悬停提示，label / 计数移到 title 里。 */
+function NavIconRow({ item }: { item: NavItem }) {
+  const Icon = item.icon
+  const hint =
+    typeof item.count === "number"
+      ? `${item.label}（${item.count}）`
+      : item.label
+
+  return (
+    <button
+      type="button"
+      onClick={item.onSelect}
+      aria-current={item.active ? "page" : undefined}
+      aria-label={hint}
+      title={hint}
+      className={cn(
+        "relative mx-auto grid size-9 place-items-center rounded-md text-muted-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+        item.active
+          ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_var(--border)]"
+          : "hover:bg-muted/70 hover:text-foreground"
+      )}
+    >
+      <Icon
+        className={cn(
+          "size-4 shrink-0",
+          item.active ? "text-foreground" : "text-muted-foreground/80"
+        )}
+        aria-hidden="true"
+      />
+      {item.dot ? (
+        <span
+          className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-warning shadow-[0_0_0_2px_var(--background)]"
+          aria-hidden="true"
+        />
+      ) : null}
+    </button>
+  )
+}
+
+function NavRow({ item }: { item: NavItem }) {
+  const Icon = item.icon
+  return (
+    <button
+      type="button"
+      onClick={item.onSelect}
+      aria-current={item.active ? "page" : undefined}
+      className={cn(
+        "flex h-[34px] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted-foreground transition-colors",
+        item.active
+          ? "bg-muted font-medium text-foreground shadow-[inset_0_0_0_1px_var(--border)]"
+          : "hover:bg-muted/70 hover:text-foreground"
+      )}
+    >
+      <Icon
+        className={cn(
+          "size-4 shrink-0",
+          item.active ? "text-foreground" : "text-muted-foreground/80"
+        )}
+        aria-hidden="true"
+      />
+      <span className="truncate">{item.label}</span>
+      {typeof item.count === "number" ? (
+        <span
+          className={cn(
+            "ml-auto inline-flex h-[18px] min-w-[19px] items-center justify-center rounded-full px-1.5 text-xs tabular-nums",
+            item.active
+              ? "bg-foreground text-background"
+              : "bg-muted text-muted-foreground"
+          )}
+        >
+          {item.count}
+        </span>
+      ) : null}
+      {item.dot ? (
+        <span className="ml-auto size-1.5 rounded-full bg-warning shadow-[0_0_0_3px_var(--warning-soft)]" />
+      ) : null}
+    </button>
+  )
+}
+
+const RECENT_DOT = {
+  ok: "bg-emerald-500",
+  bad: "bg-red-500",
+  run: "bg-blue-500 ring-3 ring-info-soft",
+} as const
+
+export type AppSidebarProps = {
+  view: ShellView
+  caseCount: number
+  datasetCount: number
+  recentRuns: ShellRecentRun[]
+  onNavigate: (view: ShellView) => void
+  onOpenSettings: () => void
+  onAction: (message: string) => void
+}
+
+/**
+ * 全局左侧导航。
+ *
+ * 两个页面共用同一份导航结构，切换页面只改 active 状态，不重建侧栏；
+ * 结构、图标、计数位置、最近运行区都以用例管理页为基准。
+ */
+export function AppSidebar({
+  view,
+  caseCount,
+  datasetCount,
+  recentRuns,
+  onNavigate,
+  onOpenSettings,
+  onAction,
+}: AppSidebarProps) {
+  const { state, toggleSidebar } = useSidebar()
+  const collapsed = state === "collapsed"
+  const runCount = recentRuns.some((entry) => entry.tone === "run") ? 1 : 0
+
+  const workspace: NavItem[] = [
+    {
+      id: "dashboard",
+      label: "工作台",
+      icon: LayoutDashboardIcon,
+      onSelect: () => onAction("工作台（原型未展开）"),
+    },
+    {
+      id: "cases",
+      label: "用例管理",
+      icon: FlaskConicalIcon,
+      active: view === "cases",
+      count: caseCount,
+      onSelect: () => onNavigate("cases"),
+    },
+    {
+      id: "catalog",
+      label: "测试数据",
+      icon: DatabaseIcon,
+      active: view === "catalog",
+      count: datasetCount,
+      onSelect: () => onNavigate("catalog"),
+    },
+    {
+      id: "baseline",
+      label: "基线 / 漂移",
+      icon: GitBranchIcon,
+      onSelect: () => onAction("基线 / 漂移：baseline_2026_12_05"),
+    },
+  ]
+
+  const execution: NavItem[] = [
+    {
+      id: "runs",
+      label: "运行中心",
+      icon: PlayIcon,
+      count: runCount,
+      onSelect: () => onAction("运行中心：查看进行中的任务"),
+    },
+    {
+      id: "cleanup",
+      label: "清理",
+      icon: Trash2Icon,
+      onSelect: () => onAction("清理：0 条待清理残留"),
+    },
+  ]
+
+  const system: NavItem[] = [
+    {
+      id: "settings",
+      label: "设置",
+      icon: Settings2Icon,
+      onSelect: onOpenSettings,
+    },
+    {
+      id: "diagnose",
+      label: "诊断",
+      icon: ActivityIcon,
+      onSelect: () => onAction("诊断：doctor 检查全部通过"),
+    },
+  ]
+
+  const groups = [
+    { id: "workspace", label: "工作区", items: workspace },
+    { id: "execution", label: "执行", items: execution },
+    { id: "system", label: "系统", items: system },
+  ]
+
+  return (
+    <Sidebar
+      collapsible="icon"
+      className="absolute inset-y-0 left-0 h-full border-r"
+    >
+      <div
+        className={cn(
+          "flex h-full min-h-0 flex-col py-2.5",
+          collapsed ? "px-1" : "px-2.5"
+        )}
+      >
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+          <nav
+            aria-label="主导航"
+            className={cn(collapsed && "flex flex-col gap-0.5")}
+          >
+            {groups.map((group, index) => (
+              <React.Fragment key={group.id}>
+                {collapsed ? (
+                  index > 0 ? (
+                    <div
+                      className="mx-auto my-1 h-px w-6 bg-border"
+                      aria-hidden="true"
+                    />
+                  ) : null
+                ) : (
+                  <NavLabel>{group.label}</NavLabel>
+                )}
+                {group.items.map((item) =>
+                  collapsed ? (
+                    <NavIconRow key={item.id} item={item} />
+                  ) : (
+                    <NavRow key={item.id} item={item} />
+                  )
+                )}
+              </React.Fragment>
+            ))}
+          </nav>
+
+          {collapsed ? null : (
+            <div className="mt-3.5 border-t border-border pt-2.5">
+              <div className="flex h-5 items-center px-2.5 text-xs font-semibold tracking-widest text-muted-foreground/60">
+                最近运行
+                <button
+                  type="button"
+                  onClick={() => onAction("运行中心：查看全部运行")}
+                  className="ml-auto text-xs font-normal tracking-normal text-muted-foreground/80 hover:text-foreground"
+                >
+                  全部
+                </button>
+              </div>
+              {recentRuns.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onClick={() =>
+                    onAction(
+                      entry.tone === "run"
+                        ? "打开运行中心，查看本次执行日志"
+                        : `查看 ${entry.title} 的运行日志`
+                    )
+                  }
+                  className="flex w-full items-start gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/70"
+                >
+                  <span
+                    className={cn(
+                      "mt-1 size-1.5 shrink-0 rounded-full",
+                      RECENT_DOT[entry.tone]
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <b className="truncate text-xs font-medium text-foreground/80">
+                      {entry.title}
+                    </b>
+                    <span className="truncate text-xs text-muted-foreground/75">
+                      {entry.meta}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-auto flex-none border-t border-border pt-2">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label={collapsed ? "展开导航" : "收起导航"}
+            title={`${collapsed ? "展开导航" : "收起导航"} (Ctrl+B)`}
+            className={cn(
+              "flex h-8 w-full items-center gap-2 rounded-md text-[13px] text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+              collapsed ? "justify-center px-0" : "px-2 text-left"
+            )}
+          >
+            {collapsed ? (
+              <PanelLeftOpenIcon className="size-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <PanelLeftCloseIcon
+                className="size-4 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+            {collapsed ? null : <span className="truncate">收起导航</span>}
+            {collapsed ? null : (
+              <kbd className="ml-auto rounded border border-border bg-background px-1 text-xs text-muted-foreground/70">
+                Ctrl B
+              </kbd>
+            )}
+          </button>
+        </div>
+      </div>
+    </Sidebar>
+  )
+}

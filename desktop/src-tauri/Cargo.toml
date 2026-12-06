@@ -1,0 +1,21 @@
+[package]
+name = "autotest-desktop"
+version = "0.1.0"
+description = "AutoTest desktop client"
+authors = ["auto_test"]
+edition = "2021"
+
+[lib]
+name = "autotest_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+# tauri-plugin-decoration 3.0.5 在 Linux 上固定 gtk 0.18，而 Tauri 2.13 需要 gtk 0.19；
+# 这里与 analysis_project 保持一致，把 Tauri 锁在 2.12.5 / tauri-build 2.7.4。
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-decoration = "=3.0.5"
