@@ -119,7 +119,7 @@ YamlFile  test_data/test_cases/api_user_cases.yaml
 
 ### 3.4 左侧树
 
-`全部数据` → `文件（4）` → `group（n）`，节点右侧显示条数；与用例模块树保持同一套展开/折叠、键盘导航与计数位置。搜索框按本次需求已从树里移除，搜索统一放在表格工具栏。
+`全部数据 → 目录 → 文件（4）`，文件是最后层级，节点右侧显示 group 数；group 在中间列表里选中，不在树里重复出现。与用例模块树保持同一套展开/折叠、键盘导航与计数位置。搜索框按本次需求已从树里移除，搜索统一放在表格工具栏。
 
 ### 3.5 详情 Sheet
 
@@ -179,7 +179,8 @@ YamlFile  test_data/test_cases/api_user_cases.yaml
 
 ### 7.1 实体与结构
 
-- 一行 = 一个 group；左侧树按真实目录渲染：`全部数据 → 目录 → YAML 文件 → group`，节点右侧显示 group 数 / 参数条数。
+- 一行 = 一个 group；左侧树按真实目录渲染，最后层级是 YAML 文件：`全部数据 → 目录 → 文件`，文件节点右侧显示 group 数。
+  - group 不作为树节点：文件节点负责过滤范围，具体 group 在中间列表选中，详情与 YAML 源跟随列表选择。
   - 2026-12-06 起 `login_cases.yaml`、`login_page.yaml` 移入 `test_cases/login/`，页面索引与树已同步为 `login/login_cases.yaml`、`login/login_page.yaml`。
 - 列表列：数据组（含凭据标记与草稿标记）、文件（相对 `test_cases/` 的路径）、形态 · 条数、绑定测试、校验、来源、更新。`git commit` 与提交说明放在「更新」的 tooltip 里。
 - 详情 Sheet：概览 / 参数行 / 源文件 / 引用测试 / 历史。
@@ -247,4 +248,72 @@ desktop/src/features/catalog/
 ## 8. 后续（2026-12-06）
 
 Git 维度已接入：测试数据页的假 updated/commit/history 与假分支/假重新扫描已删除，改为文件级 Git 快照；详情历史、引用测试的 Git 状态已接真实数据。详见 [git-status-and-case-ux-2026-12-06.md](git-status-and-case-ux-2026-12-06.md)。
+
+---
+
+## 9. 与用例页对齐的四栏工作区（2026-12-07）
+
+### 9.1 布局
+
+用例管理页改成「模块树 → 源码 → 列表 → 常驻详情」后，测试数据页同步为四栏：
+
+```text
+数据文件树 | YAML 源（整个文件/当前组） | 数据组列表 | 数据组详情（概览/参数行/引用测试/Git）
+```
+
+- 文件树可拖宽、可收起为 30px 竖条；源列与导航列、列表与详情之间各有一根分隔条；宽度 / 收起状态 / 比例写入 localStorage。
+- 详情不再使用右侧 Sheet：选中行即更新源面板与详情，列表不再被遮罩打断；`catalog-sheet-open` 与遮罩规则已删除。
+- 默认 `activeGroup = activeId ?? 当前筛选结果第一条`，首次进入就有内容；再次点击当前行会把 YAML 滚到该 group 起始行。
+
+### 9.2 YAML 源面板
+
+- 「整个文件 / 当前组」两种范围；文件模式高亮当前 group，当前组模式保留真实行号。
+- 文件内容来自新增的 `data/file-sources.ts` 只读快照；草稿 / 快照缺失时回退到 `buildGroupYaml()`。
+- 凭据默认遮罩，`maskYamlSource()` 覆盖行首 key、嵌套 key 与内联 `password: "..."`；显示原文与参数行页签共用同一个 reveal 状态。
+- 标题栏提供定位、自动换行、显示/遮罩凭据、复制；复制消息区分文件/片段与是否含原文。
+
+### 9.3 列表、筛选与详情
+
+- 表格从 8 列收紧为 2 列：数据组（名称、条数、校验/绑定/凭据/Git 状态点）+ 行内复制 YAML；文件、字段、来源、校验详情都在详情/ tooltip 中。
+- 工具栏与用例页同构：状态 tab、搜索、筛选 Popover（字段契约 / 凭据 / Git）、排序；活跃筛选 chips 与清除全部保留。
+- 详情页签：概览 / 参数行 / 引用测试 / Git；原「源文件」页签删除，Git 状态与提交历史合并进 Git 页签。
+- 页头保留数据页特有的来源 `all/beta/alpha/prod`、校验与新增数据组；新增索引快照 Popover（组数/参数/文件/最近校验/Git 快照/索引来源）。
+- 校验改为同步重算，删除 `checkingAll` 假进度与 `setTimeout` 延迟。
+
+### 9.4 树语义与跨页定位
+
+- 文件是树的最后层级：选中文件只缩小列表范围，group 始终在中间列表选中；树里的选中态跟随文件筛选。
+- 从用例页「在测试数据中查看」跳转时：同步文件范围、展开目录、选中 `file#group`、切到概览；不再打开 Sheet。
+
+### 9.5 内嵌快照的边界
+
+- `data/file-sources.ts` 与 `data/test-data-index.ts` 一样是只读快照；YAML 变更后需要同步，接入 sidecar 后由扫描结果替代。
+- 新增数据组仍只生成内存草稿，不写盘、不提交 Git；prod 下创建会切到 beta。
+- 本轮没有新增数据页 → 用例页的反向跳转。
+
+### 9.6 代码位置
+
+```text
+desktop/src/components/pane-resizer.tsx     用例页 / 数据页共用分隔条
+desktop/src/features/catalog/
+  data/file-sources.ts                      完整 YAML 文件只读快照
+  lib/yaml-source.ts                        group 范围、文件遮罩、高亮
+  components/data-yaml-panel.tsx            常驻 YAML 源
+  components/data-detail-panel.tsx          常驻详情外壳与页签
+  components/data-detail-sections.tsx       概览 / 参数行 / 引用测试 / Git
+  components/data-file-tree.tsx             可调宽 / 可收起文件树
+  components/data-table.tsx                 单行数据组列表
+  components/data-page-head.tsx             页头与索引快照
+  components/data-toolbar.tsx               tab / 搜索 / 筛选 / 排序
+  catalog-page.tsx                          四栏编排、筛选、快捷键、布局持久化
+  catalog-page.css                          布局 / 源面板 / 参数行 / 详情 / AI / 弹窗
+```
+
+验证：`cd desktop && npm run typecheck && npm run lint && npm run build`；无头 Edge 走查 1440×900、1024×768、暗色、AI 打开、prod、草稿、空态与用例页回归。
+
+### 9.7 走查截图
+
+| 1440×900 四栏 | 1024×768 堆叠 |
+|---|---|
+| ![四栏工作区](test-data-four-pane-2026-12-07.png) | ![窄屏堆叠](test-data-four-pane-1024-2026-12-07.png) |
 
