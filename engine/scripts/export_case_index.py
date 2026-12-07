@@ -462,6 +462,105 @@ def _write_sources(files: list[str], out: Path) -> tuple[int, int]:
     return len(sources), len(ranges)
 
 
+# ---------------------------------------------------------------------------
+# 对外复用接口
+#
+# `export_snapshot.py`（Tauri 刷新命令的数据源）与 `main()` 共用下面这些函数。
+# 收集、行号、源码、lastRun 合并只能有一份实现：两处各写一遍，行号与源码、
+# 快照与运行结果迟早会各说各话。
+# ---------------------------------------------------------------------------
+
+
+def collect_rows(
+    paths: tuple[str, ...] = DEFAULT_PATHS,
+) -> tuple[list[dict[str, Any]], list[str], str]:
+    """收集用例，返回 (rows, modules, pytest 版本)；modules 与 rows 一一对应。"""
+    os.chdir(ENGINE_ROOT)
+    items, pytest_version = _collect(tuple(paths))
+    if not items:
+        raise SystemExit("没有收集到任何用例，检查 --paths 与工作目录")
+    collected = [_row_of(item) for item in items]
+    return (
+        [entry.row for entry in collected],
+        [entry.module for entry in collected],
+        pytest_version,
+    )
+
+
+def merge_junit(rows: list[dict[str, Any]], modules: list[str], junit: Path) -> int:
+    """把 junit 结果合并进 rows 的 lastRun；返回报告里的结果条数。"""
+    if not junit.is_absolute():
+        junit = (ENGINE_ROOT / junit).resolve()
+    results = _parse_junit(junit)
+    for row, module in zip(rows, modules, strict=True):
+        row["lastRun"] = _result_for(results, module, row)
+    return len(results)
+
+
+def latest_junit() -> Path | None:
+    """最近一次运行的 junit 报告；没有就返回 None。
+
+    刷新不执行用例，只合并已有结果。默认运行会把报告写到 `.tmp/pytest-temp`，
+    也兼容手动放到 `engine/output` 或 `engine/` 下的报告。
+    """
+    candidates = [
+        REPO_ROOT / ".tmp" / "pytest-temp" / "junit.xml",
+        ENGINE_ROOT / "output" / "junit.xml",
+        ENGINE_ROOT / "junit.xml",
+    ]
+    existing = [path for path in candidates if path.is_file()]
+    if not existing:
+        return None
+    return max(existing, key=lambda path: path.stat().st_mtime)
+
+
+def carry_last_run(rows: list[dict[str, Any]], previous: list[dict[str, Any]]) -> int:
+    """按 id 继承上一份快照的 lastRun，返回继承条数。
+
+    刷新不执行用例；没有新 junit 时如果留空，一次刷新就会把「上次运行」全部抹掉，
+    那是在制造信息丢失，不是刷新。
+    """
+    known = {row.get("id"): row.get("lastRun") for row in previous}
+    carried = 0
+    for row in rows:
+        previous_run = known.get(row.get("id"))
+        if row.get("lastRun") is None and previous_run:
+            row["lastRun"] = previous_run
+            carried += 1
+    return carried
+
+
+def read_sources(
+    files: list[str],
+) -> tuple[dict[str, str], dict[str, tuple[int, int]]]:
+    """读取文件原文与用例定义行号范围（源码快照与索引必须同批产出）。"""
+    return _source_snapshot(files)
+
+
+def build_meta(
+    rows: list[dict[str, Any]],
+    pytest_version: str,
+    *,
+    has_run: bool,
+) -> dict[str, Any]:
+    """索引元信息；`generatedAt` 每次刷新都会变，内容 hash 不包含它。"""
+    files = sorted({row["file"] for row in rows})
+    return {
+        "generatedAt": _now(),
+        "env": os.environ.get("AUTOTEST_ENV", "beta"),
+        "fileCount": len(files),
+        "caseCount": len(rows),
+        "pytest": pytest_version,
+        "command": REGEN_COMMAND,
+        "hasRun": has_run,
+    }
+
+
+def now_iso() -> str:
+    """当前时间（带时区）；整包快照的 `generatedAt` 用同一份格式。"""
+    return _now()
+
+
 def _render(rows: list[dict[str, Any]], meta: dict[str, Any]) -> str:
     """生成 TypeScript 索引文件。
 
@@ -503,27 +602,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     paths = tuple(args.paths)
-    os.chdir(ENGINE_ROOT)
 
-    items, pytest_version = _collect(paths)
-    if not items:
-        raise SystemExit("没有收集到任何用例，检查 --paths 与工作目录")
-
-    collected = [_row_of(item) for item in items]
+    rows, modules, pytest_version = collect_rows(paths)
 
     junit: Path | None = args.junit
     if junit is None and args.run:
         junit = _run_suite(tuple(args.run_paths))
 
-    results: dict[str, dict[str, Any]] = {}
+    result_count = 0
     if junit is not None:
-        if not junit.is_absolute():
-            junit = (ENGINE_ROOT / junit).resolve()
-        results = _parse_junit(junit)
-        for entry in collected:
-            entry.row["lastRun"] = _result_for(results, entry.module, entry.row)
+        result_count = merge_junit(rows, modules, junit)
 
-    rows = [entry.row for entry in collected]
     files = sorted({row["file"] for row in rows})
     static_skips = sum(1 for row in rows if row["skip"])
     observed_skips = sum(1 for row in rows if (row["lastRun"] or {}).get("state") == "skipped")
@@ -531,21 +620,13 @@ def main(argv: list[str] | None = None) -> int:
         1 for row in rows if (row["lastRun"] or {}).get("state") in ("failed", "error")
     )
 
-    meta = {
-        "generatedAt": _now(),
-        "env": os.environ.get("AUTOTEST_ENV", "beta"),
-        "fileCount": len(files),
-        "caseCount": len(rows),
-        "pytest": pytest_version,
-        "command": REGEN_COMMAND,
-        "hasRun": bool(results),
-    }
+    meta = build_meta(rows, pytest_version, has_run=bool(result_count))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(_render(rows, meta), encoding="utf-8")
 
     print(
         f"cases={len(rows)} files={len(files)} static_skip={static_skips} "
-        f"observed_skip={observed_skips} failed={failures} lastRun={len(results)}"
+        f"observed_skip={observed_skips} failed={failures} lastRun={result_count}"
     )
     print(f"写入 {args.out.relative_to(REPO_ROOT).as_posix()}")
 

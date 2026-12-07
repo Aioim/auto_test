@@ -8,6 +8,7 @@
     "decoration:default",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
-    "allow-window-chrome"
+    "allow-window-chrome",
+    "allow-snapshot"
   ]
 }

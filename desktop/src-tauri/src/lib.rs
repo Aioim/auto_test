@@ -1,5 +1,7 @@
 use tauri_plugin_decoration::WebviewWindowExt;
 
+mod snapshot;
+
 /// 激活自定义窗口装饰失败时，恢复原生标题栏，保证窗口仍可用。
 async fn restore_window_chrome(
     window: &tauri::WebviewWindow,
@@ -13,16 +15,32 @@ async fn restore_window_chrome(
     }
 }
 
+/// 激活失败必须留下原因：`kind` 区分「前端文档/样式表没准备好」还是「原生置位失败」，
+/// `detail` 才是能定位的那一句。之前这里把 `DecorationError` 直接丢掉、只回一个
+/// `"native"`，于是界面上变成「原生 + 自绘」两条标题栏，且没有任何可排查的线索。
+fn report_activation_failure(error: &tauri_plugin_decoration::DecorationError) {
+    eprintln!(
+        "decoration: activate_decoration failed: kind={:?} detail={} ({error})",
+        error.kind(),
+        error.detail()
+    );
+}
+
 /// 前端挂载后调用：把原生标题栏换成应用内标题栏 + 原生窗口控件。
+///
+/// 返回 `"custom"`（插件接管窗口控件）或 `"native"`（回退原生标题栏，前端必须
+/// 收起自绘标题栏，否则两条并存）。
 #[tauri::command]
 async fn activate_window_chrome(window: tauri::WebviewWindow) -> Result<&'static str, String> {
     if let Err(error) = window.activate_decoration().await {
-        return restore_window_chrome(&window, error).await;
+        report_activation_failure(&error);
+        return restore_window_chrome(&window, &error).await;
     }
 
     #[cfg(target_os = "macos")]
     if let Err(error) = window.set_traffic_lights_inset(16.0, 20.0).await {
-        return restore_window_chrome(&window, error).await;
+        report_activation_failure(&error);
+        return restore_window_chrome(&window, &error).await;
     }
 
     Ok("custom")
@@ -32,7 +50,11 @@ async fn activate_window_chrome(window: tauri::WebviewWindow) -> Result<&'static
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_decoration::init())
-        .invoke_handler(tauri::generate_handler![activate_window_chrome])
+        .manage(snapshot::SnapshotState::default())
+        .invoke_handler(tauri::generate_handler![
+            activate_window_chrome,
+            snapshot::reload_snapshot
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

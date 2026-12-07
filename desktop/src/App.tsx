@@ -9,6 +9,7 @@ import { AppErrorBoundary } from "@/components/app-error-boundary"
 import { AppTitlebar } from "@/components/app-titlebar"
 import { GlobalTooltip } from "@/components/global-tooltip"
 import { SettingsSheet } from "@/components/settings-sheet"
+import { installAutoRefresh } from "@/features/snapshot/store"
 import { Toaster } from "@/components/ui/sonner"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { ThemeProvider } from "@/components/theme-provider"
@@ -38,16 +39,37 @@ export default function App() {
     file: string
     group: string
   } | null>(null)
+  // 数据页 → 用例页的定位目标：用例 id（pytest nodeid）。
+  const [caseFocus, setCaseFocus] = React.useState<{
+    caseId: string
+  } | null>(null)
 
   // 侧栏计数与最近运行由页面回填，保证导航上的数字和列表同源。
   const [caseCount, setCaseCount] = React.useState(0)
   const [datasetCount, setDatasetCount] = React.useState(0)
   const [recentRuns, setRecentRuns] = React.useState<ShellRecentRun[]>([])
+  // 仓库状态（Git 快照 + 索引来源）也由页面回填：两个页面各存一份，
+  // 切换页面时直接取当前 view 的那份，不需要“先清空再填”的过渡。
+  const [navStatus, setNavStatus] = React.useState<
+    Partial<Record<View, React.ReactNode>>
+  >({})
+
+  const setCaseNavStatus = React.useCallback((node: React.ReactNode) => {
+    setNavStatus((prev) => (prev.cases === node ? prev : { ...prev, cases: node }))
+  }, [])
+  const setCatalogNavStatus = React.useCallback((node: React.ReactNode) => {
+    setNavStatus((prev) =>
+      prev.catalog === node ? prev : { ...prev, catalog: node }
+    )
+  }, [])
 
   const notify = React.useCallback((message: string, kind?: "warn") => {
     if (kind === "warn") sonnerToast.warning(message)
     else sonnerToast.success(message)
   }, [])
+
+  // 窗口重新获得焦点时静默刷新（无草稿、非刷新中、距上次尝试 > 60s 才执行）。
+  React.useEffect(() => installAutoRefresh(), [])
 
   const navigate = React.useCallback((next: View) => setView(next), [])
   const openSettings = React.useCallback(() => setSettingsOpen(true), [])
@@ -59,6 +81,11 @@ export default function App() {
     },
     []
   )
+  // 与 openCatalog 对称：数据页的「引用测试」卡片直接落到用例详情。
+  const openCases = React.useCallback((target: { caseId: string }) => {
+    setCaseFocus({ ...target })
+    setView("cases")
+  }, [])
 
   return (
     <ThemeProvider>
@@ -87,12 +114,13 @@ export default function App() {
               onNotify={() => notify("通知：3 条 · 1 条校验异常待处理")}
             />
 
-            <div className="relative flex min-h-0 flex-1">
+            <div className="relative flex min-h-0 flex-1 bg-muted/40">
               <AppSidebar
                 view={view}
                 caseCount={caseCount}
                 datasetCount={datasetCount}
                 recentRuns={recentRuns}
+                status={navStatus[view]}
                 onNavigate={navigate}
                 onOpenSettings={openSettings}
                 onAction={notify}
@@ -114,7 +142,9 @@ export default function App() {
                     onOpenSettings={openSettings}
                     onCountChange={setCaseCount}
                     onRecentRunsChange={setRecentRuns}
+                    onNavStatusChange={setCaseNavStatus}
                     onOpenCatalog={openCatalog}
+                    focus={caseFocus}
                   />
                 </div>
 
@@ -134,7 +164,9 @@ export default function App() {
                     env={catalogEnv}
                     onEnvChange={setCatalogEnv}
                     onCountChange={setDatasetCount}
+                    onNavStatusChange={setCatalogNavStatus}
                     focus={catalogFocus}
+                    onOpenCase={(caseId) => openCases({ caseId })}
                   />
                 </div>
               </SidebarInset>
