@@ -40,6 +40,7 @@ htmlcov/
 .trae*
 .gstack/
 .workbuddy/
+.workbuddy-ai/
 
 # ===== 本地备份（含旧 .env 副本，可能带明文凭据）=====
 backups/
@@ -47,6 +48,8 @@ backups/
 # ===== 其他 =====
 *.log
 *_bak/
+*副本*.yaml
+*副本*.yml
 
 # ===== 本地临时目录（截图 / 预览脚本 / pytest basetemp）=====
 .tmp/
