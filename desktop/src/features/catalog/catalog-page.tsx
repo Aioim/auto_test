@@ -104,6 +104,12 @@ function readBool(key: string, fallback: boolean): boolean {
   }
 }
 
+/** 首次进入时按窗口宽度决定是否收起文件树；窄窗口下先给列表留宽度。 */
+function readModuleCollapsed(): boolean {
+  if (typeof window === "undefined") return false
+  return readBool(MODULE_COLLAPSED_KEY, window.innerWidth < 1100)
+}
+
 function allDirKeys(entries: DataTreeEntry[]): string[] {
   const keys: string[] = []
   const walk = (list: DataTreeEntry[]) => {
@@ -169,9 +175,18 @@ export default function DataCatalogPage({
     [drafts, baseGroups]
   )
   const [filters, setFilters] = React.useState<DataFilters>(INITIAL_FILTERS)
+  // 筛选的最新值：同一批次内连续改两次时，闭包里的 filters 是旧值，会互相覆盖。
+  // 所有写入都先更新 ref 再 setState，这里再用 effect 兜住外部直接 setFilters
+  // 的路径（不在渲染期写 ref）。
+  const filtersRef = React.useRef(filters)
+  React.useEffect(() => {
+    filtersRef.current = filters
+  }, [filters])
   const [expanded, setExpanded] = React.useState<Set<string>>(
     () => new Set(allDirKeys(treeEntries(groups)))
   )
+  // 上一批目录：区分「新出现的目录」（默认展开）与「用户折叠过的目录」（保持折叠）。
+  const knownDirs = React.useRef<Set<string> | null>(null)
 
   const [activeId, setActiveId] = React.useState<string | null>(null)
   const [detailTab, setDetailTab] = React.useState<DetailTab>("bindings")
@@ -183,8 +198,8 @@ export default function DataCatalogPage({
   const [moduleWidth, setModuleWidth] = React.useState<number | null>(() =>
     readNumber(MODULE_WIDTH_KEY, MODULE_WIDTH_MIN, MODULE_WIDTH_MAX)
   )
-  const [moduleCollapsed, setModuleCollapsed] = React.useState<boolean>(() =>
-    readBool(MODULE_COLLAPSED_KEY, window.innerWidth < 1100)
+  const [moduleCollapsed, setModuleCollapsed] = React.useState<boolean>(
+    readModuleCollapsed
   )
   const [codeShare, setCodeShare] = React.useState<number | null>(() =>
     readNumber(CODE_SHARE_KEY, CODE_SHARE_MIN, CODE_SHARE_MAX)
@@ -217,6 +232,13 @@ export default function DataCatalogPage({
     [notify]
   )
 
+  // 刷新回调要保持稳定，否则每次换选中项都会让快捷键监听重绑。
+  // 用 effect 同步选中值到 ref，而不是在渲染期写 ref。
+  const activeIdRef = React.useRef(activeId)
+  React.useEffect(() => {
+    activeIdRef.current = activeId
+  }, [activeId])
+
   // 刷新是全局操作：一次替换用例、源码、测试数据与 Git，页面只负责给反馈。
   const refreshAll = React.useCallback(async () => {
     const result = await reload()
@@ -225,7 +247,8 @@ export default function DataCatalogPage({
     // 刷新后对账：选中的数据组若已从磁盘消失，退回当前列表首条并说明原因。
     // 放在事件里而不是 effect 里：只有刷新会改变 id 集合。
     const known = new Set(scanned.map((group) => `${group.file}#${group.group}`))
-    if (activeId && !known.has(activeId)) {
+    const currentActive = activeIdRef.current
+    if (currentActive && !known.has(currentActive)) {
       setActiveId(null)
       setRevealedId(null)
       notify("原选中数据组已不存在，已回到当前列表首条", "warn")
@@ -238,7 +261,7 @@ export default function DataCatalogPage({
     notify(
       `已刷新 · ${Object.keys(files).length} 文件 / ${scanned.length} 组 / ${rows} 参数`
     )
-  }, [activeId, notify])
+  }, [notify])
 
   // 有草稿时不自动刷新：磁盘内容一变，草稿的字段契约可能与文件不再对应。
   React.useEffect(() => {
@@ -258,6 +281,24 @@ export default function DataCatalogPage({
   )
   const files = React.useMemo(() => fileNodes(scoped), [scoped])
   const tree = React.useMemo(() => treeEntries(scoped), [scoped])
+
+  // 刷新快照 / 切换来源后目录集合会变：新目录并入展开集合，已消失的 key 清掉，
+  // 否则 Set 只增不减，用户折叠过的目录也会在下次刷新时被误展开。
+  React.useEffect(() => {
+    const paths = new Set(allDirKeys(tree))
+    const before = knownDirs.current
+    knownDirs.current = paths
+    setExpanded((prev) => {
+      const next = new Set<string>()
+      for (const path of paths) {
+        if (prev.has(path) || !before?.has(path)) next.add(path)
+      }
+      if (next.size === prev.size && [...next].every((path) => prev.has(path))) {
+        return prev
+      }
+      return next
+    })
+  }, [tree])
 
   const activeGroup =
     groups.find((group) => group.id === activeId) ?? visible[0] ?? null
@@ -345,15 +386,18 @@ export default function DataCatalogPage({
       onEnvChange("all")
     }
     const frame = window.requestAnimationFrame(() => {
-      setFilters((prev) => ({
-        ...prev,
+      const next: DataFilters = {
+        ...filtersRef.current,
         tab: "all",
         q: "",
         file,
         fields: [],
         secretsOnly: false,
         git: [],
-      }))
+      }
+      filtersRef.current = next
+      setFilters(next)
+      setRevealedId(null)
       expandDirsForFile(file)
       activateGroup(`${file}#${group}`)
       setDetailTab("bindings")
@@ -373,22 +417,26 @@ export default function DataCatalogPage({
     [activateGroup, activeId]
   )
 
-  const applyFilters = React.useCallback(
-    (patch: Partial<DataFilters>) => {
-      const next = { ...filters, ...patch }
+  const commitFilters = React.useCallback(
+    (next: DataFilters) => {
+      filtersRef.current = next
       setFilters(next)
       setRevealedId(null)
       syncActive(visibleGroups(groups, next, env))
     },
-    [env, filters, groups, syncActive]
+    [env, groups, syncActive]
+  )
+
+  const applyFilters = React.useCallback(
+    (patch: Partial<DataFilters>) => {
+      commitFilters({ ...filtersRef.current, ...patch })
+    },
+    [commitFilters]
   )
 
   const clearAll = React.useCallback(() => {
-    const next: DataFilters = { ...INITIAL_FILTERS, sort: filters.sort }
-    setFilters(next)
-    setRevealedId(null)
-    syncActive(visibleGroups(groups, next, env))
-  }, [env, filters.sort, groups, syncActive])
+    commitFilters({ ...INITIAL_FILTERS, sort: filtersRef.current.sort })
+  }, [commitFilters])
 
   const clearFacets = React.useCallback(() => {
     // 状态已并入筛选层，清空时一起回到「全部」，否则弹层里看着干净、列表仍是子集。
@@ -396,22 +444,24 @@ export default function DataCatalogPage({
   }, [applyFilters])
 
   const toggleField = (field: string) => {
+    const current = filtersRef.current.fields
     applyFilters({
-      fields: filters.fields.includes(field)
-        ? filters.fields.filter((item) => item !== field)
-        : [...filters.fields, field],
+      fields: current.includes(field)
+        ? current.filter((item) => item !== field)
+        : [...current, field],
     })
   }
 
   const toggleGit = React.useCallback(
     (filter: GitFilter) => {
+      const current = filtersRef.current.git
       applyFilters({
-        git: filters.git.includes(filter)
-          ? filters.git.filter((item) => item !== filter)
-          : [...filters.git, filter],
+        git: current.includes(filter)
+          ? current.filter((item) => item !== filter)
+          : [...current, filter],
       })
     },
-    [applyFilters, filters.git]
+    [applyFilters]
   )
 
   const showUnsubmitted = React.useCallback(() => {
@@ -462,7 +512,7 @@ export default function DataCatalogPage({
     if (env === nextEnv) return
     onEnvChange(nextEnv)
     setRevealedId(null)
-    syncActive(visibleGroups(groups, filters, nextEnv))
+    syncActive(visibleGroups(groups, filtersRef.current, nextEnv))
     if (nextEnv === "prod") {
       notify("已切换到 prod · 只读，禁止 UI 自动化", "warn")
     } else if (nextEnv === "all") {
@@ -501,7 +551,7 @@ export default function DataCatalogPage({
       notify("当前来源下没有已绑定的数据组", "warn")
       return
     }
-    setFilters({ ...INITIAL_FILTERS, sort: filters.sort })
+    commitFilters({ ...INITIAL_FILTERS, sort: filtersRef.current.sort })
     activateGroup(bound.id)
     setDetailTab("bindings")
   }
@@ -573,7 +623,7 @@ export default function DataCatalogPage({
     const next = { ...draft, issues: analyzeGroup(draft) }
     setDrafts((prev) => [next, ...prev])
     expandDirsForFile(input.file)
-    setFilters({ ...INITIAL_FILTERS, sort: filters.sort })
+    commitFilters({ ...INITIAL_FILTERS, sort: filtersRef.current.sort })
     activateGroup(next.id)
     setDetailTab("bindings")
     setNewOpen(false)

@@ -185,6 +185,13 @@ export default function CaseManagementPage({
   const facts = React.useMemo(() => buildFacts(items, index.meta), [items, index.meta])
 
   const [filters, setFilters] = React.useState<CaseFilters>(INITIAL_FILTERS)
+  // 筛选的「最新值」：同一批次内连续改两次筛选时，闭包里的 filters 还是旧值，
+  // 第二次会把第一次的 patch 覆盖掉。所有写入都先更新 ref 再 setState，
+  // 这里再用 effect 兜住外部直接 setFilters 的路径（不在渲染期写 ref）。
+  const filtersRef = React.useRef(filters)
+  React.useEffect(() => {
+    filtersRef.current = filters
+  }, [filters])
   const [page, setPage] = React.useState(0)
   const [checked, setChecked] = React.useState<Set<string>>(() => new Set())
   // 用例模块树：拖拽调宽 / 收起；宽度为 null 时沿用 CSS 默认值。
@@ -203,6 +210,26 @@ export default function CaseManagementPage({
   const [expanded, setExpanded] = React.useState<Set<string>>(
     () => new Set(tree.map((dir) => dir.path))
   )
+  // 上一批目录：用来区分「新出现的目录」（默认展开）和「用户折叠过的目录」（保持折叠）。
+  const knownDirs = React.useRef<Set<string> | null>(null)
+
+  // 刷新快照后目录集合会变：新目录并入展开集合，已删除目录的 key 一并清掉，
+  // 否则 Set 只增不减，用户折叠过的目录也会在下次刷新时被误展开。
+  React.useEffect(() => {
+    const paths = new Set(tree.map((dir) => dir.path))
+    const before = knownDirs.current
+    knownDirs.current = paths
+    setExpanded((prev) => {
+      const next = new Set<string>()
+      for (const path of paths) {
+        if (prev.has(path) || !before?.has(path)) next.add(path)
+      }
+      if (next.size === prev.size && [...next].every((path) => prev.has(path))) {
+        return prev
+      }
+      return next
+    })
+  }, [tree])
 
   const [activeId, setActiveId] = React.useState<string | null>(null)
   // 再次点击已选中的用例时递增，代码面板据此滚回该用例首行。
@@ -232,6 +259,14 @@ export default function CaseManagementPage({
     [notify]
   )
 
+  // 刷新回调要保持稳定，否则每次换选中行都会让快捷键监听重绑。
+  // 用 effect 同步选中值到 ref，而不是在渲染期写 ref（渲染期写 ref 会被
+  // React Compiler 判为不可优化，也可能在并发渲染下读到未来值）。
+  const activeIdRef = React.useRef(activeId)
+  React.useEffect(() => {
+    activeIdRef.current = activeId
+  }, [activeId])
+
   // 刷新是全局操作：一次替换用例、源码、测试数据与 Git，页面只负责给反馈。
   const refreshAll = React.useCallback(async () => {
     const result = await reload()
@@ -244,14 +279,15 @@ export default function CaseManagementPage({
       const next = new Set([...prev].filter((id) => known.has(id)))
       return next.size === prev.size ? prev : next
     })
-    if (activeId && !known.has(activeId)) {
+    const currentActive = activeIdRef.current
+    if (currentActive && !known.has(currentActive)) {
       setActiveId(null)
       notify("原选中用例已不存在，已回到当前列表首条", "warn")
     }
     setPage(0)
     if (result.snapshot.unchanged) notify("已是最新 · 无变更")
     else notify(`已刷新 · ${meta.caseCount} 条用例 / ${meta.fileCount} 文件`)
-  }, [activeId, notify])
+  }, [notify])
 
   const visible = React.useMemo(
     () => applyCaseFilters(items, filters),
@@ -296,9 +332,13 @@ export default function CaseManagementPage({
         )
         return
       }
-      const nextFilters: CaseFilters = { ...INITIAL_FILTERS, sort: filters.sort }
+      const nextFilters: CaseFilters = {
+        ...INITIAL_FILTERS,
+        sort: filtersRef.current.sort,
+      }
       const ordered = sortCases(items, nextFilters.sort)
       const position = ordered.findIndex((item) => item.id === target.id)
+      filtersRef.current = nextFilters
       setFilters(nextFilters)
       setPage(position >= 0 ? Math.floor(position / PAGE_SIZE) : 0)
       setActiveId(target.id)
@@ -306,7 +346,7 @@ export default function CaseManagementPage({
       setCodeLocate((value) => value + 1)
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [filters.sort, focus, items, notify])
+  }, [focus, items, notify])
 
 
   const checkedCases = React.useMemo(
@@ -387,48 +427,59 @@ export default function CaseManagementPage({
     [activeId]
   )
 
-  const applyFilters = React.useCallback(
-    (patch: Partial<CaseFilters>) => {
-      const next = { ...filters, ...patch }
+  const commitFilters = React.useCallback(
+    (next: CaseFilters) => {
+      filtersRef.current = next
       setFilters(next)
       setPage(0)
       syncActive(applyCaseFilters(items, next))
     },
-    [filters, items, syncActive]
+    [items, syncActive]
+  )
+
+  const applyFilters = React.useCallback(
+    (patch: Partial<CaseFilters>) => {
+      commitFilters({ ...filtersRef.current, ...patch })
+    },
+    [commitFilters]
   )
 
   const setQuick = React.useCallback(
     (quick: CaseQuick) => {
-      applyFilters({ quick: filters.quick === quick ? "none" : quick })
+      const current = filtersRef.current.quick
+      applyFilters({ quick: current === quick ? "none" : quick })
     },
-    [applyFilters, filters.quick]
+    [applyFilters]
   )
 
   const toggleMarker = (marker: string) => {
+    const current = filtersRef.current.markers
     applyFilters({
-      markers: filters.markers.includes(marker)
-        ? filters.markers.filter((item) => item !== marker)
-        : [...filters.markers, marker],
+      markers: current.includes(marker)
+        ? current.filter((item) => item !== marker)
+        : [...current, marker],
     })
   }
 
   const toggleSkipKind = (kind: SkipKind) => {
+    const current = filtersRef.current.skipKinds
     applyFilters({
-      skipKinds: filters.skipKinds.includes(kind)
-        ? filters.skipKinds.filter((item) => item !== kind)
-        : [...filters.skipKinds, kind],
+      skipKinds: current.includes(kind)
+        ? current.filter((item) => item !== kind)
+        : [...current, kind],
     })
   }
 
   const toggleGit = React.useCallback(
     (filter: GitFilter) => {
+      const current = filtersRef.current.git
       applyFilters({
-        git: filters.git.includes(filter)
-          ? filters.git.filter((item) => item !== filter)
-          : [...filters.git, filter],
+        git: current.includes(filter)
+          ? current.filter((item) => item !== filter)
+          : [...current, filter],
       })
     },
-    [applyFilters, filters.git]
+    [applyFilters]
   )
 
   const setBound = (bound: BoundFilter) => applyFilters({ bound })
@@ -447,11 +498,8 @@ export default function CaseManagementPage({
   }, [applyFilters])
 
   const clearAll = React.useCallback(() => {
-    const next: CaseFilters = { ...INITIAL_FILTERS, sort: filters.sort }
-    setFilters(next)
-    setPage(0)
-    syncActive(applyCaseFilters(items, next))
-  }, [filters.sort, items, syncActive])
+    commitFilters({ ...INITIAL_FILTERS, sort: filtersRef.current.sort })
+  }, [commitFilters])
 
   const emptyState = React.useMemo(() => {
     if (filters.git.length === 1) {

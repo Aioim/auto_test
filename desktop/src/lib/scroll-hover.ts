@@ -20,6 +20,11 @@ const HOT_ATTR = "data-scroll-hot"
 const SCROLLABLE = /^(auto|scroll|overlay)$/
 
 let marked: HTMLElement[] = []
+/** 上一次命中的目标；指针在同一个元素内部移动时不重算。 */
+let lastTarget: EventTarget | null = null
+/** 同一帧内的多次 pointerover 只算最后一次，避免逐行移动时反复触发样式计算。 */
+let pendingTarget: EventTarget | null = null
+let frame = 0
 
 function isScrollable(el: Element): el is HTMLElement {
   if (!(el instanceof HTMLElement)) return false
@@ -52,12 +57,35 @@ function apply(target: EventTarget | null) {
   marked = next
 }
 
+/** 合并到下一帧执行；同一元素内的连续 pointerover 直接跳过。 */
+function schedule(target: EventTarget | null): void {
+  if (target === lastTarget) return
+  pendingTarget = target
+  if (frame) return
+  frame = window.requestAnimationFrame(() => {
+    frame = 0
+    lastTarget = pendingTarget
+    apply(pendingTarget)
+  })
+}
+
+/** 指针离开文档 / 窗口失焦：立即清空，不等下一帧（此时可能没有帧可等）。 */
+function clear(): void {
+  if (frame) {
+    window.cancelAnimationFrame(frame)
+    frame = 0
+  }
+  pendingTarget = null
+  lastTarget = null
+  apply(null)
+}
+
 export function installScrollHover(): void {
   if (typeof window === "undefined") return
 
-  document.addEventListener("pointerover", (event) => apply(event.target), true)
+  document.addEventListener("pointerover", (event) => schedule(event.target), true)
   // 只有指针离开整个文档时才清空：pointerleave 会在离开任意子元素时也触发，
   // 挂在 document 的捕获阶段会把刚点亮、还没换元素的标记一起清掉。
-  document.documentElement.addEventListener("pointerleave", () => apply(null))
-  window.addEventListener("blur", () => apply(null))
+  document.documentElement.addEventListener("pointerleave", clear)
+  window.addEventListener("blur", clear)
 }
