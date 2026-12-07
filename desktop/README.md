@@ -67,7 +67,7 @@ npm run tauri:build    # 安装包
 - 详情常驻右侧：概览 / 参数行 / 引用测试 / Git；源码已上移到 YAML 面板，不再重复；
 - Git 状态按文件粒度，由 `src/features/git` 提供；历史来自真实 Git 快照；
 - 树宽、收起状态、源列/导航列比例保存到 localStorage，分隔条可拖动、双击复位；
-- 当前没有 sidecar：YAML 解析、绑定关系与文件源仍是内嵌只读快照；校验在前端同步计算；新增数据组只生成内存草稿；
+- 首屏用 `data/test-data-index.ts` 的内嵌快照；Tauri 窗口内可「重新加载」切到运行时快照（见下文），校验在前端同步计算，新增数据组只生成内存草稿；
 - 已删除假的“切换分支”“重新扫描”入口、Sheet 详情与假校验进度。
 
 ```text
@@ -133,6 +133,30 @@ src/features/cases/
 └── components/                   # head/toolbar/tree/table/code/nav/detail/badges/ai
 ```
 
+## 运行时快照重新加载
+
+两页共用同一套快照通道，解决「改完 `engine/` 里的用例或 YAML 只能重启」的问题。
+首屏仍用编译期快照（`features/*/data/*.ts`），第一次刷新成功后才切到运行时数据；
+没有 Python 环境时应用照常打开，只是刷新会明确失败。
+
+```text
+src/features/snapshot/
+├── types.ts                    # Snapshot / RawDataGroup / ReloadErrorCode
+├── provider.ts                 # 唯一 IPC 出口：reload_snapshot(since, "all")
+├── store.ts                    # 模块级状态机 + useSyncExternalStore
+└── components/snapshot-controls.tsx  # 页头「重新加载」与失败提示条
+```
+
+- **入口**：两页页头都有「重新加载」按钮，快捷键 `Ctrl+Shift+R`（不用 `Ctrl+R`，避免和窗口刷新混淆）。
+- **契约**：`reload_snapshot(since, scope) -> Snapshot`，字段为 `{version, generatedAt, unchanged, cases, data, git, warnings}`；`scope` 目前只接受 `all`。
+- **原子替换**：成功后同步 `setActiveGitIndex` / `setActiveCaseSources` / `setActiveFileSources`，再由 `createCaseIndex` / `createTestDataIndex` 整批重算；`commit()` 前先 `assertShape()`，结构不符抛 `E_SCHEMA`，不会出现「Git 换了、源码没换」。
+- **缓存**：`version` 是排除 `generatedAt` 的内容哈希；`since` 命中时命令层直接返回 `unchanged: true`，不启 Python 进程，也不重传整包。
+- **超时与重试**：扫描上限 8s，超时用 `taskkill /T /F` 收进程树；仅 `E_IO` / `E_TIMEOUT` 自动重试 3 次（300 / 900 / 2700 ms），其余错误直接提示。
+- **状态提示**：`idle / refreshing / success / error`；超过 60s 未成功刷新标为「可能过期」，窗口重新聚焦时若已过期、无草稿且不在刷新中，会静默尝试一次（纯浏览器预览不触发）。
+- **失败不清空**：错误条展示 `message + hint + detail`，旧数据继续可用；错误码 `E_NO_PROVIDER / E_IO / E_PARSE / E_SCHEMA / E_TIMEOUT / E_BUSY / E_UNKNOWN` 与 Rust 侧 `ReloadError.code` 一一对应。
+- **为什么扫描在 Python**：allure 标签、`skipif`、`parametrize` 实例、`yaml_data` 绑定与定义行号只有 pytest 收集期能拿到；Rust 只负责进程编排、超时、校验与缓存。
+- **路径解析**：engine 目录按 `AUTOTEST_ENGINE_ROOT` → 开发态源码树 → 打包资源目录查找；解释器按 `AUTOTEST_PYTHON` → `engine/.venv` → PATH 上的 `python` 查找。
+
 ## Git 状态快照（两页共用）
 
 Git 是“是否提交 / 是否合入”的唯一事实来源，前端不手工维护状态字段。
@@ -146,7 +170,7 @@ cd engine
 - 状态：已合入 / 待合并 / 未提交 / 已暂存 / 有改动 / 已删除 / 已忽略 / 有冲突 / 未收录；
 - 粒度：**文件**；同一文件内的多条用例、多个 YAML group 共享状态；
 - “合入”= 文件内容已出现在远端默认分支（如 `origin/main`），不表达 PR 评审状态；
-- 页面显示 Git 快照时间与相对时间（超过 7 天提示过期）；不是实时读取，刷新方式是在终端重新生成；
+- 页面显示 Git 快照时间与相对时间（超过 7 天提示过期）；首屏来自生成文件，Tauri 下可「重新加载」获取运行时快照，也可在终端重新生成；
 - 侧栏「仓库」里 Git chip 的四个计数可点击筛选，计数跟随“除 Git 外”的当前搜索 / tab / 目录 / 环境；
 - 详情提供远端提交、复制 commit SHA 与 `git log --follow` 命令；
 - 当前 `engine/`、`desktop/` 尚未入库时，页面会如实显示全部“未提交”，这是正确结果。
@@ -276,9 +300,11 @@ const actions: TitleBarAction[] = [
 ## Tauri
 
 - `src-tauri/tauri.conf.json`：窗口、CSP、bundle、图标
-- `src-tauri/capabilities/default.json`：`core:default` + 窗口装饰 / 拖动 / 自定义命令
+- `src-tauri/capabilities/default.json`：`core:default` + 窗口装饰 / 拖动 / 自定义命令 + `allow-snapshot`
 - `src-tauri/permissions/window-chrome.toml`：`allow-window-chrome`
-- `src-tauri/src/lib.rs`：注册 `tauri-plugin-decoration` 与 `activate_window_chrome`
+- `src-tauri/permissions/snapshot.toml`：`allow-snapshot`（只放行 `reload_snapshot`）
+- `src-tauri/src/lib.rs`：注册 `tauri-plugin-decoration`、`activate_window_chrome` 与 `reload_snapshot`
+- `src-tauri/src/snapshot.rs`：快照命令，进程编排 / 8s 超时 / 内容哈希缓存 / 错误码
 - `src-tauri/icons/*`：由 `app-icon.png` 生成
 
 后续接 sidecar：
@@ -292,9 +318,10 @@ const actions: TitleBarAction[] = [
 
 - 默认入口是测试数据页 `src/features/catalog/catalog-page.tsx`；侧栏“用例管理”切换到
   `src/features/cases/case-management-page.tsx`；
-- 用例数据来自 `features/cases/data/case-index.ts`（pytest 收集快照）；数据 group 来自
-  `features/catalog/data/test-data-index.ts`（内嵌 YAML 快照）；Git 状态来自 `features/git`；
+- 首屏数据：用例来自 `features/cases/data/case-index.ts`（pytest 收集快照），数据 group 来自
+  `features/catalog/data/test-data-index.ts`（内嵌 YAML 快照），Git 状态来自 `features/git`；
+- 运行时数据：Tauri 下「重新加载」经 `features/snapshot` 调 `reload_snapshot`，整包替换上述三类数据与源码，不写回 `data/*.ts`（写 TS 会触发 Vite 整页重载）；
 - 两页同时挂载，用 `hidden` 切换；各自通过 `active` 门控 `body` class 与全局快捷键；
-- 接入真实数据时，替换 `case-index.ts` / `test-data-index.ts` 的生成边界，不改页面组件；
+- 接入真实数据时，替换 `case-index.ts` / `test-data-index.ts` 的生成边界与快照通道，不改页面组件；
 - 单用户/单机：无登录、无租户、无团队；密钥后续走 OS Keychain；
 - Python 引擎的完整文档在 [`../engine/README.md`](../engine/README.md)。

@@ -184,11 +184,14 @@ engine/                    # Python 工程根；仓库根还有 desktop/、docs/
 ├── scripts/               # 独立脚本（不参与包安装）
 │   ├── export_case_index.py      # pytest 收集 → desktop 用例索引
 │   ├── export_git_status.py      # 本地 Git → desktop Git 状态快照
+│   ├── export_snapshot.py        # 整包运行时快照：用例 + 数据 + Git
+│   ├── export_test_data.py       # 扫描 YAML → 数据组结构（JSON）
 │   ├── generate_allure_report.py # 生成 Allure 报告（消费 settings.allure.report_dir）
 │   ├── generate_login_state.py  # 生成登录态缓存
 │   ├── log_monitor.py           # 实时日志泄露监控（常驻进程）
 │   └── verify_security_log.py   # security.log 自检
 ├── test_data/             # 测试数据
+│   ├── group-meta.yaml    # 数据组人工元信息（desc / sources）
 │   └── test_cases/
 │       ├── login_cases.yaml   # 登录测试用例
 │       ├── login_page.yaml    # 登录页配置
@@ -317,6 +320,33 @@ python scripts/log_monitor.py --log-dir ./logs
 
 - **allure_attachment.py**：Allure 报告附件工具
 - **file_utils.py**：文件操作工具（哈希、路径判断、gitignore 规则匹配、文件查找）
+
+## 与桌面客户端的接口
+
+桌面端的首屏数据与「重新加载」都由本目录的脚本产出：
+
+| 脚本 | 输出 | 用途 |
+|------|------|------|
+| `scripts/export_case_index.py` | `desktop/src/features/cases/data/case-index.ts`、`case-sources.ts` | 首屏用例索引与源码快照 |
+| `scripts/export_git_status.py` | `desktop/src/features/git/data/git-index.ts` | 首屏 Git 状态 |
+| `scripts/export_test_data.py` | JSON（stdout 或 `--out`） | 扫描 YAML group、解析 `@pytest.mark.yaml_data` 绑定 |
+| `scripts/export_snapshot.py` | JSON（`--json-out`） | 整包运行时快照，供 Tauri `reload_snapshot` 调用 |
+
+```bash
+cd engine
+.venv\Scripts\python scripts\export_case_index.py
+.venv\Scripts\python scripts\export_git_status.py
+
+# 调试整包快照
+.venv\Scripts\python scripts\export_snapshot.py --json-out ../.tmp/snap.json
+```
+
+- `export_snapshot.py` **不写** `desktop/src/**`：写 TS 会触发 Vite 整页重载，与「不丢状态地刷新」正好相反。
+- 产物结构：`{version, generatedAt, cases: {meta, rows, sources, ranges}, data: {groups, files}, git: {repo, files}, warnings}`；`version` 是排除 `generatedAt` 的内容哈希，相同即「没有变化」。
+- 失败时同一文件写 `{error: {code, stage, message, detail}}` 并以非 0 退出，调用方据此区分「扫描失败」与「JSON 坏了」。
+- 扫描跳过 `*副本*.yaml|yml`、去除 BOM；`yaml_data` 标记可打在类或函数上。
+- 数据组的 `desc` / `sources` 是人工判断，放在 `test_data/group-meta.yaml`，键为 `相对 test_cases 的路径#group`；缺失条目只降级，不报错。
+- 刷新不执行用例，`lastRun` 优先取 junit，其次继承 `engine/.tmp/snapshot-last-run.json`。
 
 ## 测试用例编写
 
