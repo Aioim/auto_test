@@ -75,6 +75,8 @@ export type ReloadErrorCode =
   | "E_SCHEMA"
   | "E_TIMEOUT"
   | "E_BUSY"
+  /** 前端兜底：命令抛出的不是结构化错误（如字符串、运行时异常）。 */
+  | "E_UNKNOWN"
 
 export interface ReloadFailure {
   code: ReloadErrorCode

@@ -12,9 +12,12 @@
 
 import * as React from "react"
 
-import { setActiveCaseSources } from "../cases/lib/case-source"
-import { setActiveFileSources } from "../catalog/lib/active-file-sources"
-import { setActiveGitIndex } from "../git/lib/git-assets"
+import { setActiveCaseSources, resetActiveCaseSources } from "../cases/lib/case-source"
+import {
+  setActiveFileSources,
+  resetActiveFileSources,
+} from "../catalog/lib/active-file-sources"
+import { setActiveGitIndex, resetActiveGitIndex } from "../git/lib/git-assets"
 import { hasSnapshotChannel, requestSnapshot, SnapshotError } from "./provider"
 import type { ReloadErrorCode, ReloadFailure, Snapshot } from "./types"
 
@@ -137,6 +140,9 @@ async function run(): Promise<ReloadResult> {
 
 /** 提交新快照：先换掉全局派生层读的数据，再通知页面重渲染。 */
 function commit(snapshot: Snapshot): void {
+  // 三步替换之间没有回滚：一旦某一步读到缺失字段抛错，Git 已换新而源码还是旧的，
+  // 且 state 没更新、不会 emit，界面会永久错位。所以先整体校验再动手。
+  assertShape(snapshot)
   setActiveGitIndex({ repo: snapshot.git.repo, files: snapshot.git.files })
   setActiveCaseSources(snapshot.cases.sources, snapshot.cases.ranges)
   setActiveFileSources(snapshot.data.files)
@@ -150,6 +156,34 @@ function commit(snapshot: Snapshot): void {
   emit()
 }
 
+/**
+ * 提交前的最小结构校验。
+ *
+ * Rust 侧已校验过 version / cases.rows / data.groups / git.files，但 IPC 返回的是
+ * `serde_json::Value`，字段名与前端类型没有编译期约束；这里再挡一次，把「结构不符」
+ * 变成一次可读的失败，而不是提交到一半的脏状态。
+ */
+function assertShape(snapshot: Snapshot): void {
+  const missing =
+    !snapshot ||
+    typeof snapshot.version !== "string" ||
+    !Array.isArray(snapshot.cases?.rows) ||
+    typeof snapshot.cases?.sources !== "object" ||
+    typeof snapshot.cases?.ranges !== "object" ||
+    !Array.isArray(snapshot.data?.groups) ||
+    typeof snapshot.data?.files !== "object" ||
+    typeof snapshot.git?.files !== "object" ||
+    !snapshot.git?.repo
+  if (missing) {
+    throw new SnapshotError({
+      code: "E_SCHEMA",
+      stage: "commit",
+      message: "快照结构与页面不兼容，已保留旧数据",
+      detail: "请同步更新 engine/scripts/export_snapshot.py 与前端类型",
+    })
+  }
+}
+
 /** 用户关掉错误条：保留旧数据，状态回到 idle。 */
 export function dismissError(): void {
   if (!state.error) return
@@ -158,11 +192,13 @@ export function dismissError(): void {
 
 function toFailure(error: unknown): ReloadFailure {
   if (error instanceof SnapshotError) return error.failure
+  // 不是结构化错误：不要把运行时异常伪装成 E_IO（那条提示会把人引向 venv），
+  // 单独用 E_UNKNOWN，并把原始信息留在 detail 里。
   return {
-    code: "E_IO",
+    code: "E_UNKNOWN",
     stage: "invoke",
     message: error instanceof Error ? error.message : "刷新失败",
-    detail: null,
+    detail: error instanceof Error ? error.name : String(error),
   }
 }
 
@@ -195,6 +231,9 @@ export function installAutoRefresh(): () => void {
 
 /** 供测试与「重置」入口使用：丢弃运行时快照，回到编译期数据。 */
 export function resetSnapshot(): void {
+  resetActiveGitIndex()
+  resetActiveCaseSources()
+  resetActiveFileSources()
   state = { status: "idle", snapshot: null, error: null, attempt: 0, loadedAt: 0 }
   emit()
 }

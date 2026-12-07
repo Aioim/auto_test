@@ -69,8 +69,9 @@ pub async fn reload_snapshot(
     // 扫描是阻塞 IO（起子进程 + 等结果），不能占住 async 运行时线程。
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let root = engine_root(&handle)?;
         let state = handle.state::<SnapshotState>();
-        run_reload(&handle, &state, since, scope)
+        run_reload(&root, &state, since, scope)
     })
     .await
     .map_err(|error| {
@@ -78,8 +79,10 @@ pub async fn reload_snapshot(
     })?
 }
 
+/// 与 `AppHandle` 解耦：root 由调用方解析，这样缓存、参数校验、缺脚本这些
+/// 分支都能在单测里直接跑，不必先造出一个 Tauri App。
 fn run_reload(
-    app: &AppHandle,
+    root: &Path,
     state: &SnapshotState,
     since: Option<String>,
     scope: Option<String>,
@@ -89,6 +92,19 @@ fn run_reload(
         ReloadError::new("E_BUSY", "queue", "已有刷新在进行中", None)
     })?;
 
+    // 目前只支持整包刷新：部分刷新会破坏用例与数据的绑定一致性，缓存也不区分
+    // scope。这里显式拒绝，而不是静默忽略参数——将来真要支持，缓存键要一起改。
+    if let Some(scope) = scope.as_deref() {
+        if scope != "all" {
+            return Err(ReloadError::new(
+                "E_SCHEMA",
+                "resolve",
+                "暂不支持部分刷新",
+                Some(format!("scope={scope}，只接受 all")),
+            ));
+        }
+    }
+
     if let (Some(cached), Some(since)) = (guard.as_ref(), since.as_deref()) {
         if cached.version == since {
             let mut payload = cached.payload.clone();
@@ -97,7 +113,6 @@ fn run_reload(
         }
     }
 
-    let root = engine_root(app)?;
     let script = root.join(SCRIPT_REL);
     if !script.is_file() {
         return Err(ReloadError::new(
@@ -107,15 +122,15 @@ fn run_reload(
             Some(script.display().to_string()),
         ));
     }
-    let python = python_bin(&root);
+    let python = python_bin(root);
 
-    let out = temp_output(&root)?;
+    let out = temp_output(root)?;
     let _cleanup = TempFileGuard(out.clone());
 
     run_export(
         &python,
         &script,
-        &root,
+        root,
         &out,
         scope.as_deref().unwrap_or("all"),
     )?;
@@ -244,13 +259,18 @@ fn run_export(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_tree(&mut child);
+                    let tail = read_tail(&log_path, 2000);
                     return Err(ReloadError::new(
                         "E_TIMEOUT",
                         "collect",
                         "扫描超时（> 8s）",
-                        Some("可缩小 engine/tests 收集范围，或检查是否有用例在收集期阻塞".into()),
+                        Some(if tail.is_empty() {
+                            "可缩小 engine/tests 收集范围，或检查是否有用例在收集期阻塞"
+                                .to_owned()
+                        } else {
+                            tail
+                        }),
                     ));
                 }
                 std::thread::sleep(POLL_INTERVAL);
@@ -287,14 +307,44 @@ fn run_export(
         }
     }
 
-    let stderr = std::fs::read_to_string(&log_path).unwrap_or_default();
-    let tail: String = stderr.chars().rev().take(2000).collect::<String>().chars().rev().collect();
+    let stderr = read_tail(&log_path, 2000);
     Err(ReloadError::new(
         "E_IO",
         "collect",
         format!("导出失败（exit {}）", status.code().unwrap_or(-1)),
-        Some(tail),
+        Some(stderr),
     ))
+}
+
+/// 终止整棵进程树。
+///
+/// `Child::kill` 只作用于直接子进程：Python 收集期再起的 pytest 插件 / git /
+/// playwright 会变成孤儿，继续占着 `.tmp` 里的输出文件，下一次刷新可能读到半截
+/// JSON。Windows 上用 `taskkill /T` 递归收尾，其它平台退回 `kill`。
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// 读日志末尾 `limit` 个字符：错误详情只留最后一屏，别把整份日志塞进 IPC。
+fn read_tail(path: &Path, limit: usize) -> String {
+    let raw = std::fs::read_to_string(path).unwrap_or_default();
+    if raw.chars().count() <= limit {
+        return raw;
+    }
+    let mut tail: Vec<char> = raw.chars().rev().take(limit).collect();
+    tail.reverse();
+    tail.into_iter().collect()
 }
 
 fn validate(payload: &Value) -> Result<(), ReloadError> {
@@ -466,5 +516,62 @@ mod tests {
                 .unwrap_or(false),
             "用例行不应为空"
         );
+    }
+
+    /// 缺导出脚本时必须报 E_NO_PROVIDER，而不是让前端看到一个空白页面。
+    #[test]
+    fn missing_script_reports_no_provider() {
+        let root = std::env::temp_dir().join("autotest-snapshot-no-script");
+        let state = SnapshotState::default();
+        let error = run_reload(&root, &state, None, None).expect_err("缺脚本应失败");
+        assert_eq!(error.code, "E_NO_PROVIDER");
+        assert_eq!(error.stage, "resolve");
+    }
+
+    /// scope 只接受 all：部分刷新会破坏用例与数据的绑定一致性。
+    #[test]
+    fn partial_scope_is_rejected() {
+        let root = repo_engine();
+        let state = SnapshotState::default();
+        let error = run_reload(&root, &state, None, Some("cases".into()))
+            .expect_err("部分刷新应被拒绝");
+        assert_eq!(error.code, "E_SCHEMA");
+        assert_eq!(error.stage, "resolve");
+    }
+
+    /// 刷新进行中再次调用必须立刻 E_BUSY，不排队、不重复扫盘。
+    #[test]
+    fn concurrent_reload_reports_busy() {
+        let root = repo_engine();
+        let state = SnapshotState::default();
+        let _held = state.cache.lock().expect("拿到锁");
+        let error = run_reload(&root, &state, None, None).expect_err("并发应失败");
+        assert_eq!(error.code, "E_BUSY");
+    }
+
+    /// 命中缓存时直接回 unchanged，且不重新起 Python 进程。
+    /// 用一个不可能跑通的 root 反证「没有扫盘」：真扫了会得到 E_NO_PROVIDER。
+    #[test]
+    fn since_hit_short_circuits_without_scan() {
+        let state = SnapshotState::default();
+        *state.cache.lock().expect("拿到锁") = Some(Cached {
+            version: "d58dbbcd6db7e97d".into(),
+            payload: serde_json::json!({
+                "version": "d58dbbcd6db7e97d",
+                "cases": { "meta": {}, "rows": [] },
+                "data": { "groups": [] },
+                "git": { "files": {} },
+            }),
+        });
+
+        let root = std::env::temp_dir().join("autotest-snapshot-never-scan");
+        let payload = run_reload(&root, &state, Some("d58dbbcd6db7e97d".into()), None)
+            .expect("命中缓存应成功");
+        assert_eq!(payload.get("unchanged"), Some(&Value::Bool(true)));
+
+        // version 不一致则必须真的重扫（此处因缺脚本失败，正好证明走了扫描分支）。
+        let error = run_reload(&root, &state, Some("outdated".into()), None)
+            .expect_err("version 不匹配应重扫");
+        assert_eq!(error.code, "E_NO_PROVIDER");
     }
 }

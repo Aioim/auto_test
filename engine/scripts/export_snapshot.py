@@ -41,19 +41,24 @@ REPO_ROOT = cases_mod.REPO_ROOT
 ENGINE_ROOT = cases_mod.ENGINE_ROOT
 
 #: 刷新不执行用例，lastRun 只能来自 junit 或上一份快照。上一份快照的缓存放在
-#: 仓库的 `.tmp`（已被 .gitignore 忽略），避免一次刷新把运行结果全抹掉。
-LAST_RUN_CACHE = REPO_ROOT / ".tmp" / "snapshot-last-run.json"
+#: engine 的 `.tmp`（已被 .gitignore 忽略），与 Rust 命令的临时文件同目录，
+#: 避免一次刷新把运行结果全抹掉、也避免两处 `.tmp` 各自堆积。
+LAST_RUN_CACHE = ENGINE_ROOT / ".tmp" / "snapshot-last-run.json"
+#: 旧版本写在仓库根 `.tmp` 下；只读一次做迁移，之后统一写 ENGINE_ROOT。
+LEGACY_LAST_RUN_CACHE = REPO_ROOT / ".tmp" / "snapshot-last-run.json"
 
 
 def _load_last_run_cache() -> list[dict[str, Any]]:
-    if not LAST_RUN_CACHE.is_file():
-        return []
-    try:
-        payload = json.loads(LAST_RUN_CACHE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
-    rows = payload.get("rows") if isinstance(payload, dict) else None
-    return [row for row in rows or [] if isinstance(row, dict)]
+    for path in (LAST_RUN_CACHE, LEGACY_LAST_RUN_CACHE):
+        if not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        rows = payload.get("rows") if isinstance(payload, dict) else None
+        return [row for row in rows or [] if isinstance(row, dict)]
+    return []
 
 
 def _save_last_run_cache(rows: list[dict[str, Any]]) -> None:
@@ -107,26 +112,30 @@ def build_git() -> dict[str, Any]:
     return {"repo": index["repo"], "files": index["files"]}
 
 
+def _without_timestamps(node: Any) -> Any:
+    """递归剔除 `generatedAt`：只有时间变化不算新版本。"""
+    if isinstance(node, dict):
+        return {key: _without_timestamps(value) for key, value in node.items() if key != "generatedAt"}
+    if isinstance(node, list):
+        return [_without_timestamps(item) for item in node]
+    return node
+
+
 def content_version(payload: dict[str, Any]) -> str:
     """内容 hash。
 
-    刻意排除 `generatedAt` 与 Git 的 `generatedAt`：只变了时间不算新版本，
-    否则每次刷新都会报「已更新」，`since` 短路也就永远命中不了。
+    **除时间戳外的全部字段**都参与：早先只取 cases.rows / data / git，导致
+    `cases.meta` 与 `warnings` 变化时 version 不变，`since` 短路会让前端收到
+    「已是最新」，扫描期新出现的告警被静默吞掉。这里改成白名单式排除，
+    新增字段默认参与哈希，不会再漏。
     """
-    git = payload["git"]
-    basis = {
-        "cases": payload["cases"]["rows"],
-        "data": payload["data"],
-        "git": {
-            "repo": {
-                key: value
-                for key, value in git["repo"].items()
-                if key != "generatedAt"
-            },
-            "files": git["files"],
-        },
-    }
-    blob = json.dumps(basis, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    basis = {key: value for key, value in payload.items() if key not in ("version", "unchanged")}
+    blob = json.dumps(
+        _without_timestamps(basis),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 

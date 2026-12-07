@@ -19,6 +19,10 @@ export const GIT_FILES = GIT_INDEX.files
 export const GIT_REGEN_COMMAND =
   "cd engine && .venv\\Scripts\\python scripts/export_git_status.py"
 
+/** 编译期快照的浅拷贝：`resetActiveGitIndex()` 靠它回滚就地覆盖。 */
+const BUNDLED_REPO = { ...GIT_REPO }
+const BUNDLED_FILES = { ...GIT_FILES }
+
 /**
  * 用运行时快照替换 Git 数据（`reload_snapshot` 成功后由快照 store 调用）。
  *
@@ -30,6 +34,13 @@ export function setActiveGitIndex(index: GitIndex): void {
   for (const path of Object.keys(GIT_FILES)) delete GIT_FILES[path]
   Object.assign(GIT_FILES, index.files)
   Object.assign(GIT_REPO, index.repo)
+}
+
+/** 丢弃运行时 Git 快照，回到打包进 bundle 的那份。 */
+export function resetActiveGitIndex(): void {
+  for (const path of Object.keys(GIT_FILES)) delete GIT_FILES[path]
+  Object.assign(GIT_FILES, BUNDLED_FILES)
+  Object.assign(GIT_REPO, BUNDLED_REPO)
 }
 
 /** 超过这个时长就提示快照可能过期；只影响提示，不篡改状态。 */

@@ -27,6 +27,12 @@ export function setActiveCaseSources(
   activeRanges = ranges
 }
 
+/** 丢弃运行时源码，回到打包进 bundle 的编译期快照。 */
+export function resetActiveCaseSources(): void {
+  activeSources = CASE_SOURCES
+  activeRanges = CASE_DEF_RANGES
+}
+
 export interface CaseSource {
   text: string
   lines: string[]

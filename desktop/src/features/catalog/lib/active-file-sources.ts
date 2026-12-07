@@ -13,6 +13,11 @@ export function setActiveFileSources(files: Record<string, string>): void {
   active = files
 }
 
+/** 丢弃运行时原文，回到打包进 bundle 的编译期快照。 */
+export function resetActiveFileSources(): void {
+  active = DATA_FILE_SOURCES
+}
+
 export function activeFileSources(): Record<string, string> {
   return active
 }
