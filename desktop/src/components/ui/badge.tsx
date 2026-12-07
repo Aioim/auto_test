@@ -17,7 +17,8 @@ const badgeVariants = cva(
           "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
         ghost:
           "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
-        link: "text-primary underline-offset-4 hover:underline",
+        // 文字按钮：hover 下划线与偏移量由 index.css 的 `.text-button` 统一给出
+        link: "text-primary text-button",
       },
     },
     defaultVariants: {

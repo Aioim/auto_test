@@ -13,12 +13,15 @@ import {
   FileCodeIcon,
   FolderIcon,
   LayersIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
 } from "lucide-react"
 
 import { moveTreeFocus, treeItemOf } from "@/lib/tree-nav"
 import { GitDot } from "../../git/components/git-badge"
 import { gitStateLabel, gitStateTooltip } from "../../git/lib/git-assets"
 import type { TreeDirNode } from "../types"
+import { PaneResizer } from "@/components/pane-resizer"
 
 export type CaseModuleTreeProps = {
   tree: TreeDirNode[]
@@ -27,7 +30,16 @@ export type CaseModuleTreeProps = {
   expanded: ReadonlySet<string>
   onSelectScope: (path: string | null) => void
   onToggleDir: (path: string) => void
+  /** 用户拖拽后的宽度；null 表示沿用 CSS 里的默认宽度。 */
+  width: number | null
+  collapsed: boolean
+  onWidthChange: (width: number | null) => void
+  onToggleCollapsed: () => void
 }
+
+const MIN_MODULE_WIDTH = 160
+const MAX_MODULE_WIDTH = 320
+const DEFAULT_MODULE_WIDTH = 196
 
 const rowBase =
   "flex min-h-7 w-full cursor-pointer items-center gap-1.5 rounded px-1.5 text-left text-xs text-muted-foreground select-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
@@ -41,8 +53,33 @@ export function CaseModuleTree({
   expanded,
   onSelectScope,
   onToggleDir,
+  width,
+  collapsed,
+  onWidthChange,
+  onToggleCollapsed,
 }: CaseModuleTreeProps) {
   const treeRef = React.useRef<HTMLDivElement>(null)
+  const asideRef = React.useRef<HTMLElement>(null)
+
+  const currentWidth = width ?? DEFAULT_MODULE_WIDTH
+  const clampWidth = (value: number) =>
+    Math.max(MIN_MODULE_WIDTH, Math.min(MAX_MODULE_WIDTH, Math.round(value)))
+
+  // 收起 / 展开时按钮会被替换，焦点跟到新出现的控件上，键盘用户不会掉到 body。
+  // 用 effect 而不是 rAF：等 React 提交完再找新按钮，避免拿到旧的 DOM。
+  const previousCollapsed = React.useRef(collapsed)
+  React.useEffect(() => {
+    if (previousCollapsed.current === collapsed) return
+    previousCollapsed.current = collapsed
+    const selector = collapsed
+      ? ".case-module-rail"
+      : '[aria-label="收起用例模块"]'
+    asideRef.current?.querySelector<HTMLElement>(selector)?.focus()
+  }, [collapsed])
+
+  const toggleCollapsed = () => {
+    onToggleCollapsed()
+  }
 
   // roving tabindex：整棵树只有一个 Tab 停靠点，其余行用方向键到达。
   const [focusPath, setFocusPath] = React.useState<string>(scope ?? "all")
@@ -110,126 +147,169 @@ export function CaseModuleTree({
 
   return (
     <aside
-      className="case-module-pane flex min-h-0 flex-none flex-col border-r border-border bg-muted/10"
+      ref={asideRef}
+      className={cn(
+        "case-module-pane relative flex min-h-0 flex-none flex-col border-r border-border bg-muted/10",
+        collapsed && "case-module-pane--collapsed"
+      )}
+      style={!collapsed && width ? { width } : undefined}
       aria-label="用例模块"
     >
-      <div className="flex h-[30px] flex-none items-center gap-1.5 border-b border-border bg-muted/30 px-2.5 text-xs font-semibold tracking-widest text-muted-foreground">
-        用例模块
-        <span className="ml-auto inline-flex h-5 items-center rounded border border-border bg-background px-1 font-mono text-xs font-medium tracking-normal text-muted-foreground/60">
-          tests/
-        </span>
-      </div>
-
-      <div
-        role="tree"
-        aria-label="用例模块树"
-        ref={treeRef}
-        onKeyDown={onTreeKeyDown}
-        className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-1.5 pb-2"
-      >
-        <div
-          role="treeitem"
-          tabIndex={rowTabIndex("all")}
-          data-scope="all"
-          aria-level={1}
-          aria-selected={scope === null}
-          onClick={() => onSelectScope(null)}
-          onFocus={() => setFocusPath("all")}
-          title="engine/tests/**"
-          className={cn(rowBase, scope === null && rowActive)}
+      {collapsed ? (
+        <button
+          type="button"
+          aria-label="展开用例模块"
+          title="展开用例模块"
+          aria-expanded={false}
+          onClick={toggleCollapsed}
+          className="case-module-rail focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
-          <LayersIcon
-            className="size-3 shrink-0 text-muted-foreground/70"
-            aria-hidden="true"
-          />
-          <span className="truncate">全部用例</span>
-          <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
+          <PanelLeftOpenIcon className="size-3.5" aria-hidden="true" />
+          <span className="case-module-rail-label">用例模块</span>
+          <span className="mt-auto mb-1.5 text-[10px] tabular-nums text-muted-foreground/60">
             {total}
           </span>
-        </div>
+        </button>
+      ) : (
+        <>
+          <div className="pane-head">
+            <span className="pane-title">用例模块</span>
+            <span className="ml-auto inline-flex h-5 shrink-0 items-center rounded border border-border bg-background px-1 font-mono text-xs font-medium tracking-normal text-muted-foreground/60">
+              tests/
+            </span>
+            <button
+              type="button"
+              aria-label="收起用例模块"
+              title="收起用例模块"
+              aria-expanded={true}
+              onClick={toggleCollapsed}
+              className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground/70 hover:bg-border/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+            >
+              <PanelLeftCloseIcon className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
 
-        {tree.map((dir) => {
-          const isExpanded = expanded.has(dir.path)
-          return (
-            <React.Fragment key={dir.path}>
-              <div
-                role="treeitem"
-                tabIndex={rowTabIndex(dir.path)}
-                data-scope={dir.path}
-                aria-level={1}
-                aria-selected={scope === dir.path}
-                aria-expanded={isExpanded}
-                onClick={() => onSelectScope(dir.path)}
-                onFocus={() => setFocusPath(dir.path)}
-                title={dir.path}
-                className={cn(
-                  rowBase,
-                  "pl-[10px] font-medium text-foreground/80",
-                  scope === dir.path && rowActive
-                )}
-              >
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={`${isExpanded ? "折叠" : "展开"} ${dir.label}`}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onToggleDir(dir.path)
-                  }}
-                  className="grid size-[15px] shrink-0 place-items-center rounded text-muted-foreground/70 hover:bg-border/60 hover:text-foreground"
-                >
-                  {isExpanded ? (
-                    <ChevronDownIcon className="size-2.5" aria-hidden="true" />
-                  ) : (
-                    <ChevronRightIcon className="size-2.5" aria-hidden="true" />
-                  )}
-                </button>
-                <FolderIcon
-                  className="size-3 shrink-0 text-muted-foreground/70"
-                  aria-hidden="true"
-                />
-                <span className="truncate">{dir.label}</span>
-                <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
-                  {dir.count}
-                </span>
-              </div>
+          <div
+            role="tree"
+            aria-label="用例模块树"
+            ref={treeRef}
+            onKeyDown={onTreeKeyDown}
+            className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-1.5 pb-2"
+          >
+            <div
+              role="treeitem"
+              tabIndex={rowTabIndex("all")}
+              data-scope="all"
+              aria-level={1}
+              aria-selected={scope === null}
+              onClick={() => onSelectScope(null)}
+              onFocus={() => setFocusPath("all")}
+              title="engine/tests/**"
+              className={cn(rowBase, scope === null && rowActive)}
+            >
+              <LayersIcon
+                className="size-3 shrink-0 text-muted-foreground/70"
+                aria-hidden="true"
+              />
+              <span className="truncate">全部用例</span>
+              <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
+                {total}
+              </span>
+            </div>
 
-              {isExpanded
-                ? dir.files.map((file) => (
-                    <div
-                      key={file.path}
-                      role="treeitem"
-                      tabIndex={rowTabIndex(file.path)}
-                      data-scope={file.path}
-                      aria-level={2}
-                      aria-selected={scope === file.path}
-                      onClick={() => onSelectScope(file.path)}
-                      onFocus={() => setFocusPath(file.path)}
-                      title={`${file.path} · ${gitStateLabel(file.git)}`}
-                      className={cn(
-                        rowBase,
-                        "pl-[30px]",
-                        scope === file.path && rowActive
-                      )}
+            {tree.map((dir) => {
+              const isExpanded = expanded.has(dir.path)
+              return (
+                <React.Fragment key={dir.path}>
+                  <div
+                    role="treeitem"
+                    tabIndex={rowTabIndex(dir.path)}
+                    data-scope={dir.path}
+                    aria-level={1}
+                    aria-selected={scope === dir.path}
+                    aria-expanded={isExpanded}
+                    onClick={() => onSelectScope(dir.path)}
+                    onFocus={() => setFocusPath(dir.path)}
+                    title={dir.path}
+                    className={cn(
+                      rowBase,
+                      "pl-[10px] font-medium text-foreground/80",
+                      scope === dir.path && rowActive
+                    )}
+                  >
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={`${isExpanded ? "折叠" : "展开"} ${dir.label}`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        onToggleDir(dir.path)
+                      }}
+                      className="grid size-[15px] shrink-0 place-items-center rounded text-muted-foreground/70 hover:bg-border/60 hover:text-foreground"
                     >
-                      <FileCodeIcon
-                        className="size-3 shrink-0 text-muted-foreground/70"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{file.label}</span>
-                      <span title={gitStateTooltip(file.git)}>
-                        <GitDot state={file.git} />
-                      </span>
-                      <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
-                        {file.count}
-                      </span>
-                    </div>
-                  ))
-                : null}
-            </React.Fragment>
-          )
-        })}
-      </div>
+                      {isExpanded ? (
+                        <ChevronDownIcon className="size-2.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronRightIcon className="size-2.5" aria-hidden="true" />
+                      )}
+                    </button>
+                    <FolderIcon
+                      className="size-3 shrink-0 text-muted-foreground/70"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{dir.label}</span>
+                    <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
+                      {dir.count}
+                    </span>
+                  </div>
+
+                  {isExpanded
+                    ? dir.files.map((file) => (
+                        <div
+                          key={file.path}
+                          role="treeitem"
+                          tabIndex={rowTabIndex(file.path)}
+                          data-scope={file.path}
+                          aria-level={2}
+                          aria-selected={scope === file.path}
+                          onClick={() => onSelectScope(file.path)}
+                          onFocus={() => setFocusPath(file.path)}
+                          title={`${file.path} · ${gitStateLabel(file.git)}`}
+                          className={cn(
+                            rowBase,
+                            "pl-[30px]",
+                            scope === file.path && rowActive
+                          )}
+                        >
+                          <FileCodeIcon
+                            className="size-3 shrink-0 text-muted-foreground/70"
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{file.label}</span>
+                          <span title={gitStateTooltip(file.git)}>
+                            <GitDot state={file.git} />
+                          </span>
+                          <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
+                            {file.count}
+                          </span>
+                        </div>
+                      ))
+                    : null}
+                </React.Fragment>
+              )
+            })}
+          </div>
+
+          <PaneResizer
+            label="调整用例模块宽度"
+            targetRef={asideRef}
+            min={MIN_MODULE_WIDTH}
+            value={currentWidth}
+            onResize={(next) => onWidthChange(clampWidth(next))}
+            onReset={() => onWidthChange(null)}
+          />
+        </>
+      )}
     </aside>
   )
 }

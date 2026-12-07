@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/tooltip"
 import {
   initializeWindowChrome,
+  retryWindowChrome,
   type WindowChromeMode,
 } from "@/lib/window-chrome"
 
@@ -101,9 +102,14 @@ export type WindowTitleBarProps = {
  * 窗口保留原生装饰启动，前端挂载后调用 `initializeWindowChrome()` 激活
  * `tauri-plugin-decoration`：插件移除原生边框并绘制平台窗口控件（Windows 的
  * 最小化 / 最大化 / 关闭、macOS 的红绿灯），本组件只负责左侧导航、标题、
- * 拖动区与业务按钮。激活失败时回退原生标题栏，业务按钮仍然保留。
+ * 拖动区与业务按钮。
  *
  * 只有空白拖动区带 `data-tauri-drag-region`，按钮不参与拖动；双击由插件处理为最大化。
+ *
+ * 两条标题栏的来历：激活失败时 Rust 会把原生标题栏还原并返回 `native`，此时本组件
+ * 绝不能继续渲染自绘标题栏，否则系统标题栏与应用条会同时出现。因此只有
+ * `mode === "custom"` 才渲染；`native` 先自动重试（偶发超时重启即可恢复），
+ * 仍失败则整条让位给系统标题栏。
  */
 export function WindowTitleBar({
   title,
@@ -122,36 +128,57 @@ export function WindowTitleBar({
   React.useEffect(() => {
     let disposed = false
     let observer: MutationObserver | undefined
+    let retryTimer: number | undefined
+
+    const watchFullscreen = (controls: Element) => {
+      const updateFullscreen = () => {
+        setFullscreen(controls.hasAttribute("data-tauri-decoration-fullscreen"))
+      }
+      updateFullscreen()
+      observer = new MutationObserver(updateFullscreen)
+      observer.observe(controls, {
+        attributes: true,
+        attributeFilter: ["data-tauri-decoration-fullscreen"],
+      })
+    }
+
+    const settle = (next: WindowChromeMode) => {
+      setMode(next)
+      if (next !== "custom") return
+      const controls = document.querySelector(
+        "[data-tauri-plugin-decoration-root]"
+      )
+      if (controls) watchFullscreen(controls)
+    }
 
     // 两个页面常驻挂载、各有一个标题栏；initializeWindowChrome 内部做了模块级去重，
     // StrictMode 重放 effect 也不会重复激活。
-    void initializeWindowChrome()
-      .then((next) => {
+    const activate = async () => {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const next = await (attempt === 0
+          ? initializeWindowChrome()
+          : retryWindowChrome())
         if (disposed) return
-        setMode(next)
-
-        const controls = document.querySelector(
-          "[data-tauri-plugin-decoration-root]"
-        )
-        if (next !== "custom" || !controls) return
-
-        const updateFullscreen = () => {
-          setFullscreen(controls.hasAttribute("data-tauri-decoration-fullscreen"))
+        if (next !== "native" || attempt === 1) {
+          settle(next)
+          return
         }
-        updateFullscreen()
-        observer = new MutationObserver(updateFullscreen)
-        observer.observe(controls, {
-          attributes: true,
-          attributeFilter: ["data-tauri-decoration-fullscreen"],
+        // 回退原生：多半是首帧抖动导致激活超时，等一拍再试一次。
+        await new Promise<void>((resolve) => {
+          retryTimer = window.setTimeout(resolve, 600)
         })
-      })
-      .catch(() => {
-        if (!disposed) setMode("failed")
-      })
+        if (disposed) return
+      }
+    }
+
+    void activate().catch(() => {
+      if (!disposed) setMode("failed")
+    })
 
     return () => {
       disposed = true
       observer?.disconnect()
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
     }
   }, [])
 
@@ -166,6 +193,10 @@ export function WindowTitleBar({
     )
   }
 
+  // 纯浏览器预览（vite dev / 截图回归）没有原生窗口边框，照常渲染自绘条；
+  // 只有真正回退到原生标题栏（native）或还在激活中（loading）才让位。
+  if (mode !== "custom" && mode !== "browser") return null
+
   if (fullscreen) return null
 
   const collapsed = state === "collapsed"
@@ -173,7 +204,7 @@ export function WindowTitleBar({
   return (
     <header
       aria-label="窗口标题栏"
-      className="window-chrome flex shrink-0 items-center border-b border-border bg-sidebar text-sidebar-foreground print:hidden"
+      className="window-chrome flex shrink-0 items-center bg-sidebar text-sidebar-foreground print:hidden"
     >
       <div className="flex min-w-0 items-center gap-1">
         {showSidebarToggle ? (

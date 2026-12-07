@@ -7,6 +7,14 @@ export const TABS: { key: DataTab; label: string; tone?: "bad" }[] = [
   { key: "issue", label: "有校验问题", tone: "bad" },
 ]
 
+/** 状态筛选的文案：筛选弹层与已生效 chips 共用，避免两处各写一份。 */
+export const TAB_LABEL: Record<DataTab, string> = {
+  all: "全部",
+  bound: "已绑定",
+  orphan: "未绑定",
+  issue: "有校验问题",
+}
+
 export const SORT_LABEL: Record<DataSort, string> = {
   file: "文件顺序",
   name: "名称 A–Z",

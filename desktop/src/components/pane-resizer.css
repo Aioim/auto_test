@@ -1,0 +1,48 @@
+/* 通用面板分隔条：用例页与测试数据页共用。
+ *
+ * 分隔条压在目标面板的右边框上：拖动调整宽度，双击恢复默认，左右键也能微调。
+ */
+
+.pane-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  z-index: 3;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after,
+.pane-resizer--dragging::after {
+  background: var(--info);
+}
+
+/* 键盘聚焦时把分隔线加粗，1px 在浅色背景上不够醒目。 */
+.pane-resizer:focus-visible::after {
+  left: 1px;
+  width: 2px;
+}
+
+.pane-resizer:focus-visible {
+  outline: none;
+}
+
+/* 拖动期间禁掉文本选择，避免从代码 / 表格里拖出蓝色选区。 */
+body.pane-resizing {
+  cursor: col-resize;
+  user-select: none;
+}

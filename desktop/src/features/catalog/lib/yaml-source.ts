@@ -1,8 +1,20 @@
 import type { DataGroup, TestBinding } from "../types"
-
-const SECRET_KEY = /^(password|passwd|pwd|secret|token|access_key|api_key|private_key)$/i
+import { isSecretKey } from "./data-issues"
 
 const MASK = "••••••"
+
+/** 行内对象 / 数组里的 `key: value` 对，用于遮罩内联凭据。 */
+const INLINE_PAIR =
+  /([A-Za-z_][\w.-]*)\s*:\s*("[^"]*"|'[^']*'|[^,{}[\]\s]+)/g
+
+const TOP_LEVEL_KEY = /^[A-Za-z_][\w.-]*\s*:/
+
+export interface YamlSourceRange {
+  /** 1-based，包含。 */
+  start: number
+  /** 1-based，包含。 */
+  end: number
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
@@ -23,7 +35,7 @@ function scalar(value: unknown): string {
 }
 
 function maskSecret(key: string, value: unknown, reveal: boolean): unknown {
-  return SECRET_KEY.test(key) && !reveal ? MASK : value
+  return isSecretKey(key) && !reveal ? MASK : value
 }
 
 function objectLines(
@@ -110,6 +122,65 @@ export function buildBindingSnippet(
     `    def ${binding.testName}(${params}):`,
     "        ...",
   ].join("\n")
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/** 在完整 YAML 文件里找到某个 group 的行范围；找不到返回 null。 */
+export function findGroupRange(
+  source: string,
+  group: string
+): YamlSourceRange | null {
+  const lines = source.split("\n")
+  const matcher = new RegExp(`^${escapeRegExp(group)}\\s*:`)
+  const startIndex = lines.findIndex((line) => matcher.test(line))
+  if (startIndex < 0) return null
+
+  let endIndex = lines.length - 1
+  for (let index = startIndex + 1; index < lines.length; index += 1) {
+    if (TOP_LEVEL_KEY.test(lines[index])) {
+      endIndex = index - 1
+      break
+    }
+  }
+  // 末尾空行不算组内容；高亮和复制都不应该带上一大段空白。
+  while (endIndex > startIndex && lines[endIndex].trim() === "") {
+    endIndex -= 1
+  }
+  return { start: startIndex + 1, end: endIndex + 1 }
+}
+
+function maskInlineSecrets(line: string): string {
+  return line.replace(INLINE_PAIR, (full, key: string) =>
+    isSecretKey(key) ? `${key}: ${JSON.stringify(MASK)}` : full
+  )
+}
+
+function maskYamlLine(line: string): string {
+  if (/^\s*#/.test(line)) return line
+
+  const match = line.match(/^(\s*(?:-\s+)?)([A-Za-z_][\w.-]*)\s*:\s*(.*)$/)
+  if (match) {
+    const [, prefix, key, rest] = match
+    if (isSecretKey(key) && rest.trim() && !rest.trim().startsWith("#")) {
+      return `${prefix}${key}: ${JSON.stringify(MASK)}`
+    }
+  }
+
+  return maskInlineSecrets(line)
+}
+
+/**
+ * 遮罩完整 YAML 源里的明文凭据。
+ *
+ * 行首 key、嵌套 key、以及 `request_data: { password: "..." }` 这类内联对象
+ * 都会被替换；注释行保持原样。`reveal` 为显式「显示原文」。
+ */
+export function maskYamlSource(source: string, reveal: boolean): string {
+  if (reveal) return source
+  return source.split("\n").map(maskYamlLine).join("\n")
 }
 
 export type YamlTokenKind =

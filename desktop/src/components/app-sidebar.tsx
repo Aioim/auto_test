@@ -134,6 +134,8 @@ export type AppSidebarProps = {
   caseCount: number
   datasetCount: number
   recentRuns: ShellRecentRun[]
+  /** 当前页面的仓库状态（Git 快照 + 索引来源），由页面填充，停在侧栏底部。 */
+  status?: React.ReactNode
   onNavigate: (view: ShellView) => void
   onOpenSettings: () => void
   onAction: (message: string) => void
@@ -150,6 +152,7 @@ export function AppSidebar({
   caseCount,
   datasetCount,
   recentRuns,
+  status,
   onNavigate,
   onOpenSettings,
   onAction,
@@ -229,15 +232,25 @@ export function AppSidebar({
   return (
     <Sidebar
       collapsible="icon"
-      className="absolute inset-y-0 left-0 h-full border-r"
+      className="absolute inset-y-0 left-0 h-full"
     >
+      {/* 收起态不加水平内边距：48px 导轨减去容器左侧 4px 留白与卡片 2px 边框后只剩 42px，
+       * 再扣掉 px-1 就只剩 34px，而图标按钮是 36px（size-9），会被
+       * overflow-x-hidden 裁掉右侧 2px（选中态的圆角与 1px 内描边被切平），
+       * 且 mx-auto 在“子项宽于容器”时失效、按钮贴左边。
+       * 留白交给容器内边距，内容区直接吃满 42px，按钮居中后左右各留 3px。
+       * 桌面端顶部两种状态都只留 3px：收起态首个图标的 36px 选中态因此与上 / 左
+       * / 右三边等距；展开态「工作区」标签的视觉中心也正好与页面标题中心对齐。
+       * 移动端走 Sheet，没有页面标题可对齐，保留原来的 10px 呼吸感。 */}
       <div
         className={cn(
-          "flex h-full min-h-0 flex-col py-2.5",
-          collapsed ? "px-1" : "px-2.5"
+          "flex h-full min-h-0 flex-col pt-2.5 pb-2.5 md:pt-[3px]",
+          collapsed ? "px-0" : "px-2.5"
         )}
       >
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+        {/* 只要求能滚、不显示滚动条：导航项比内容区矮时用滚轮继续翻，
+            但左侧导航不放滑块（与内容区面板的滚动条是两回事）。 */}
+        <div className="no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
           <nav
             aria-label="主导航"
             className={cn(collapsed && "flex flex-col gap-0.5")}
@@ -311,15 +324,36 @@ export function AppSidebar({
           )}
         </div>
 
-        <div className="mt-auto flex-none border-t border-border pt-2">
+        {/* 仓库状态：Git 快照与索引来源从页头搬到这里，页头只留标题与工具栏。
+         * 收起状态下没有横向空间，与“最近运行”一样整体隐藏。 */}
+        {collapsed || !status ? null : (
+          <div className="mt-3 flex-none border-t border-border pt-2">
+            <div className="flex h-5 items-center px-2.5 text-xs font-semibold tracking-widest text-muted-foreground/60">
+              仓库
+              <span className="ml-auto text-xs font-normal tracking-normal text-muted-foreground/50">
+                只读快照
+              </span>
+            </div>
+            <div className="flex flex-col gap-1.5 pb-0.5">{status}</div>
+          </div>
+        )}
+
+        <div
+          className={cn(
+            "mt-auto flex-none pt-2",
+            collapsed || !status ? "border-t border-border" : null
+          )}
+        >
           <button
             type="button"
             onClick={toggleSidebar}
             aria-label={collapsed ? "展开导航" : "收起导航"}
             title={`${collapsed ? "展开导航" : "收起导航"} (Ctrl+B)`}
             className={cn(
-              "flex h-8 w-full items-center gap-2 rounded-md text-[13px] text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
-              collapsed ? "justify-center px-0" : "px-2 text-left"
+              "flex h-8 items-center gap-2 rounded-md text-[13px] text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+              collapsed
+                ? "mx-auto w-9 justify-center px-0"
+                : "w-full px-2 text-left"
             )}
           >
             {collapsed ? (

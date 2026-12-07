@@ -13,6 +13,16 @@ function isTauriRuntime() {
  */
 let activation: Promise<WindowChromeMode> | null = null
 
+function activate(): Promise<WindowChromeMode> {
+  activation ??= invoke<WindowChromeMode>("activate_window_chrome").catch(
+    (error: unknown) => {
+      activation = null
+      throw error
+    }
+  )
+  return activation
+}
+
 /**
  * 激活应用内窗口装饰（tauri-plugin-decoration）。
  *
@@ -21,11 +31,18 @@ let activation: Promise<WindowChromeMode> | null = null
  */
 export function initializeWindowChrome(): Promise<WindowChromeMode> {
   if (!isTauriRuntime()) return Promise.resolve("browser")
-  activation ??= invoke<WindowChromeMode>("activate_window_chrome").catch(
-    (error: unknown) => {
-      activation = null
-      throw error
-    }
-  )
-  return activation
+  return activate()
+}
+
+/**
+ * 丢弃上一次结果并重新激活。
+ *
+ * `activate_decoration()` 是带 5 秒截止的异步事务，首帧抖动（开发态首屏、
+ * 插件样式表还没落地）会让它偶发超时并回退原生。这种失败重启应用即可恢复，
+ * 所以回退后允许再试一次，而不是把「原生 + 自绘」两条标题栏固化在整个进程生命周期里。
+ */
+export function retryWindowChrome(): Promise<WindowChromeMode> {
+  if (!isTauriRuntime()) return Promise.resolve("browser")
+  activation = null
+  return activate()
 }

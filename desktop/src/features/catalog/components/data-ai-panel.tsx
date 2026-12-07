@@ -174,7 +174,7 @@ export function DataAiPanel({
   return (
     <aside
       id="catalog-ai-panel"
-      className="cat-ai-panel"
+      className="cat-ai-panel cat-scope"
       aria-label="AI 助手"
       aria-hidden={!open}
       inert={!open}

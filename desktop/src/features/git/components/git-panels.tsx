@@ -54,11 +54,14 @@ export function GitFileSection({
   state,
   draft = false,
   onCopy,
+  showHeadline = true,
 }: {
   path: string
   state: GitFileState | null
   draft?: boolean
   onCopy: (text: string, message: string) => void
+  /** 详情头部已经展示状态徽标时关掉状态标题，避免同一屏出现两遍「未提交 / main」。 */
+  showHeadline?: boolean
 }) {
   if (draft) {
     return (
@@ -96,12 +99,14 @@ export function GitFileSection({
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center gap-2">
-        <GitStateBadge state={state} />
-        <span className="min-w-0 truncate text-[11px] text-muted-foreground/60" title={gitStateTooltip(state)}>
-          {state.merged ? "内容已在远端默认分支" : GIT_REPO.branch}
-        </span>
-      </div>
+      {showHeadline ? (
+        <div className="flex items-center gap-2">
+          <GitStateBadge state={state} />
+          <span className="min-w-0 truncate text-[11px] text-muted-foreground/60" title={gitStateTooltip(state)}>
+            {state.merged ? "内容已在远端默认分支" : GIT_REPO.branch}
+          </span>
+        </div>
+      ) : null}
 
       <Row label="仓库">
         <span className="inline-flex min-w-0 items-center gap-1">
@@ -186,7 +191,7 @@ export function GitFileSection({
         <button
           type="button"
           onClick={() => onCopy(logCommand, "已复制 git log 命令（在仓库根执行）")}
-          className="shrink-0 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          className="text-button shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
         >
           复制 git log
         </button>
@@ -198,9 +203,12 @@ export function GitFileSection({
 export function GitHistoryList({
   state,
   onCopy,
+  showLogCommand = true,
 }: {
   state: GitFileState | null
   onCopy: (text: string, message: string) => void
+  /** 同一页签里已经有「复制 git log」时关掉，避免重复入口。 */
+  showLogCommand?: boolean
 }) {
   if (!GIT_REPO.available) {
     return (
@@ -264,18 +272,20 @@ export function GitHistoryList({
 
       <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-muted-foreground/60">
         <span>按文件 · 最近 {state.history.length} 条</span>
-        <button
-          type="button"
-          onClick={() =>
-            onCopy(
-              `git log --follow -n 20 -- "${state.path}"`,
-              "已复制 git log 命令（在仓库根执行）"
-            )
-          }
-          className="shrink-0 underline-offset-2 hover:text-foreground hover:underline"
-        >
-          复制完整 git log
-        </button>
+        {showLogCommand ? (
+          <button
+            type="button"
+            onClick={() =>
+              onCopy(
+                `git log --follow -n 20 -- "${state.path}"`,
+                "已复制 git log 命令（在仓库根执行）"
+              )
+            }
+            className="text-button shrink-0 hover:text-foreground"
+          >
+            复制完整 git log
+          </button>
+        ) : null}
       </div>
     </div>
   )

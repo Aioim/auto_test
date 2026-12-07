@@ -35,6 +35,7 @@ const CLICK_SUPPRESS_MS = 350
 type Tip = {
   x: number
   y: number
+  height: number
   text: string
 }
 
@@ -129,10 +130,24 @@ function findCandidate(node: Element | null): Candidate | null {
   return null
 }
 
-function anchorOf(el: HTMLElement): { x: number; y: number } | null {
+/**
+ * 把目标元素折算成 Radix 的定位锚点。
+ *
+ * 锚点用 1px 宽、与元素同高的竖线：`side="top"` 时气泡落在元素上方，
+ * 顶部空间不足被 Radix 翻到下方时，落点是元素下方而不是元素内部。
+ * 如果只把锚点放在元素顶部（高度 1px），翻转到下方后气泡会盖住元素
+ * 和鼠标指针，指针事件在气泡与元素之间反复进出，提示会一闪一闪。
+ */
+function anchorOf(
+  el: HTMLElement
+): { x: number; y: number; height: number } | null {
   const rect = el.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return null
-  return { x: rect.left + rect.width / 2, y: rect.top }
+  return {
+    x: rect.left + rect.width / 2,
+    y: rect.top,
+    height: Math.max(1, rect.height),
+  }
 }
 
 function isVisible(el: HTMLElement): boolean {
@@ -145,6 +160,10 @@ function isVisible(el: HTMLElement): boolean {
 
 export function GlobalTooltip() {
   const [tip, setTip] = React.useState<Tip | null>(null)
+  // `open` 与 `tip` 分开：关闭时保留最后一条 `tip`（位置与文案），
+  // 让 Radix 的退场动画在原位淡出。若同时把 `tip` 置空，退场中的气泡
+  // 会先丢掉文案、再跟着被拉回 (0,0) 的锚点，缩成左上角一个小方块。
+  const [open, setOpen] = React.useState(false)
   const openTimer = React.useRef<number | null>(null)
   const closeTimer = React.useRef<number | null>(null)
   const hovered = React.useRef<HTMLElement | null>(null)
@@ -176,7 +195,8 @@ export function GlobalTooltip() {
       }
     }
     opened.current = null
-    setTip(null)
+    // 只收起，不清空 `tip`：退场动画需要继续使用最后的位置和文本。
+    setOpen(false)
   }, [clearTimers])
 
   const show = React.useCallback(
@@ -192,6 +212,7 @@ export function GlobalTooltip() {
             ? prev
             : { ...anchor, text: candidate.text }
         )
+        setOpen(true)
         return
       }
 
@@ -211,6 +232,7 @@ export function GlobalTooltip() {
         describedBy,
       }
       setTip({ ...anchor, text: candidate.text })
+      setOpen(true)
     },
     [close]
   )
@@ -325,7 +347,7 @@ export function GlobalTooltip() {
 
   return (
     <Tooltip
-      open={tip !== null}
+      open={open}
       onOpenChange={(next) => {
         if (!next) close()
       }}
@@ -338,7 +360,7 @@ export function GlobalTooltip() {
             left: tip?.x ?? 0,
             top: tip?.y ?? 0,
             width: 1,
-            height: 1,
+            height: tip?.height ?? 1,
             pointerEvents: "none",
           }}
         />
@@ -349,7 +371,7 @@ export function GlobalTooltip() {
         align="center"
         sideOffset={8}
         collisionPadding={8}
-        className="max-w-[min(22rem,calc(100vw-2rem))] text-left"
+        className="pointer-events-none max-w-[min(22rem,calc(100vw-2rem))] text-left"
       >
         <span className="block min-w-0 text-left break-all whitespace-pre-line">
           {tip?.text}

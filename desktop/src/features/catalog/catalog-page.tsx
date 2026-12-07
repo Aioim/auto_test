@@ -1,37 +1,46 @@
 import * as React from "react"
+import { PlusIcon } from "lucide-react"
 import { toast as sonnerToast } from "sonner"
 
+import { PaneResizer } from "@/components/pane-resizer"
 import { DataAiPanel } from "./components/data-ai-panel"
-import { DataDetailSheet } from "./components/data-detail-sheet"
+import { DataDetailPanel } from "./components/data-detail-panel"
 import { DataFileTree } from "./components/data-file-tree"
 import { DataFooter } from "./components/data-footer"
-import { DataPageHead } from "./components/data-page-head"
-import { DataTable, type DataRowAction } from "./components/data-table"
-import { DataToolbar } from "./components/data-toolbar"
+import { DataPageHead, DataSnapshotChip } from "./components/data-page-head"
+import { DataTable } from "./components/data-table"
+import { DataToolbar, DataFacetBar } from "./components/data-toolbar"
+import { DataYamlPanel } from "./components/data-yaml-panel"
 import { NewGroupDialog } from "./components/new-group-dialog"
 import { SOURCE_LABEL } from "./data/data-sources"
 import { createTestDataIndex } from "./data/test-data-index"
 import type { DataAiSummary } from "./data/test-data-ai"
-import {
-  GIT_REPO,
-  countGitFilters,
-  formatGitClock,
-  formatGitDate,
-} from "../git/lib/git-assets"
+import { countGitFilters } from "../git/lib/git-assets"
+import { GitRepoChip } from "../git/components/git-repo-chip"
 import type { GitFilter } from "../git/types"
 import { copyText } from "../cases/lib/clipboard"
+import {
+  SnapshotErrorBar,
+  SnapshotRefreshButton,
+} from "../snapshot/components/snapshot-controls"
+import {
+  dismissError,
+  isSnapshotStale,
+  reload,
+  setDraftsPresent,
+  useSnapshotState,
+} from "../snapshot/store"
 import {
   countsOf,
   fileNodes,
   inSource,
   isBound,
   isFiltered,
-  issueTotals,
   rowsOf,
   treeEntries,
   visibleGroups,
 } from "./lib/data-filters"
-import { analyzeGroup, withIssues } from "./lib/data-issues"
+import { analyzeGroup } from "./lib/data-issues"
 import { buildIndexExport } from "./lib/data-export"
 import { buildGroupYaml } from "./lib/yaml-source"
 import type {
@@ -39,29 +48,74 @@ import type {
   DataGroup,
   DataSourceFilter,
   DataSourceKey,
+  DataTreeEntry,
   DetailTab,
   DraftGroupInput,
 } from "./types"
 import "./catalog-page.css"
 
+const MODULE_WIDTH_KEY = "catalog-module-width"
+const MODULE_COLLAPSED_KEY = "catalog-module-collapsed-v1"
+const MODULE_WIDTH_MIN = 160
+const MODULE_WIDTH_MAX = 320
+
+const CODE_SHARE_KEY = "catalog-code-share"
+const NAV_SHARE_KEY = "catalog-nav-share"
+const CODE_SHARE_MIN = 0.2
+const CODE_SHARE_MAX = 0.55
+const NAV_SHARE_MIN = 0.2
+const NAV_SHARE_MAX = 0.78
+const CODE_WIDTH_MIN = 240
+const NAV_AREA_WIDTH_MIN = 340
+const NAV_WIDTH_MIN = 240
+const DETAIL_WIDTH_MIN = 240
+
 const INITIAL_FILTERS: DataFilters = {
   tab: "all",
   q: "",
   file: null,
-  group: null,
   fields: [],
   secretsOnly: false,
   git: [],
   sort: "file",
 }
 
-const INITIAL_TREE_KEYS = [
-  "dir:login",
-  "file:api_user_cases.yaml",
-  "file:login/login_cases.yaml",
-  "file:login/login_page.yaml",
-  "file:test_cases.yaml",
-]
+function readNumber(key: string, min: number, max: number): number | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return null
+    const value = Number(raw)
+    if (!Number.isFinite(value)) return null
+    return Math.max(min, Math.min(max, value))
+  } catch {
+    return null
+  }
+}
+
+function readBool(key: string, fallback: boolean): boolean {
+  if (typeof window === "undefined") return fallback
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (raw !== null) return raw === "1"
+    return fallback
+  } catch {
+    return fallback
+  }
+}
+
+function allDirKeys(entries: DataTreeEntry[]): string[] {
+  const keys: string[] = []
+  const walk = (list: DataTreeEntry[]) => {
+    list.forEach((entry) => {
+      if (entry.kind !== "dir") return
+      keys.push(entry.key)
+      walk(entry.children)
+    })
+  }
+  walk(entries)
+  return keys
+}
 
 export type DataCatalogPageProps = {
   /** 页面常驻挂载，只有可见页响应全局快捷键与 body class。 */
@@ -74,8 +128,12 @@ export type DataCatalogPageProps = {
   onEnvChange: (env: DataSourceFilter) => void
   /** 回填侧栏计数，保证导航数字与列表同源。 */
   onCountChange: (count: number) => void
+  /** 回填侧栏“仓库”分组：Git 快照 + 索引来源。 */
+  onNavStatusChange: (node: React.ReactNode) => void
   /** 从用例页跳转过来的定位目标（文件 + group）。 */
   focus?: { file: string; group: string } | null
+  /** 跳到用例管理页并选中该条用例（「引用测试」卡片用）。 */
+  onOpenCase?: (caseId: string) => void
 }
 
 export default function DataCatalogPage({
@@ -87,26 +145,59 @@ export default function DataCatalogPage({
   env,
   onEnvChange,
   onCountChange,
+  onNavStatusChange,
   focus,
+  onOpenCase,
 }: DataCatalogPageProps) {
-  const [groups, setGroups] = React.useState<DataGroup[]>(() =>
-    createTestDataIndex()
+  const snapshotState = useSnapshotState()
+  // 草稿是本地状态（未落盘），运行时快照是磁盘事实；分开存，刷新不会吞掉草稿。
+  const [drafts, setDrafts] = React.useState<DataGroup[]>([])
+  const baseGroups = React.useMemo(
+    () =>
+      createTestDataIndex(
+        snapshotState.snapshot
+          ? {
+              groups: snapshotState.snapshot.data.groups,
+              gitFiles: snapshotState.snapshot.git.files,
+            }
+          : undefined
+      ),
+    [snapshotState.snapshot]
+  )
+  const groups = React.useMemo(
+    () => [...drafts, ...baseGroups],
+    [drafts, baseGroups]
   )
   const [filters, setFilters] = React.useState<DataFilters>(INITIAL_FILTERS)
   const [expanded, setExpanded] = React.useState<Set<string>>(
-    () => new Set(INITIAL_TREE_KEYS)
+    () => new Set(allDirKeys(treeEntries(groups)))
   )
 
   const [activeId, setActiveId] = React.useState<string | null>(null)
-  const [detailOpen, setDetailOpen] = React.useState(false)
-  const [detailTab, setDetailTab] = React.useState<DetailTab>("overview")
+  const [detailTab, setDetailTab] = React.useState<DetailTab>("bindings")
+  const [revealedId, setRevealedId] = React.useState<string | null>(null)
+  const [locateSignal, setLocateSignal] = React.useState(0)
 
   const [newOpen, setNewOpen] = React.useState(false)
-  const [checkingAll, setCheckingAll] = React.useState(false)
-  const [checkedAt, setCheckedAt] = React.useState<string | null>(null)
+
+  const [moduleWidth, setModuleWidth] = React.useState<number | null>(() =>
+    readNumber(MODULE_WIDTH_KEY, MODULE_WIDTH_MIN, MODULE_WIDTH_MAX)
+  )
+  const [moduleCollapsed, setModuleCollapsed] = React.useState<boolean>(() =>
+    readBool(MODULE_COLLAPSED_KEY, window.innerWidth < 1100)
+  )
+  const [codeShare, setCodeShare] = React.useState<number | null>(() =>
+    readNumber(CODE_SHARE_KEY, CODE_SHARE_MIN, CODE_SHARE_MAX)
+  )
+  const [navShare, setNavShare] = React.useState<number | null>(() =>
+    readNumber(NAV_SHARE_KEY, NAV_SHARE_MIN, NAV_SHARE_MAX)
+  )
 
   const searchRef = React.useRef<HTMLInputElement>(null)
-  const timers = React.useRef<number[]>([])
+  const codeRef = React.useRef<HTMLDivElement>(null)
+  const navAreaRef = React.useRef<HTMLDivElement>(null)
+  const navRef = React.useRef<HTMLDivElement>(null)
+  const handledFocus = React.useRef<DataCatalogPageProps["focus"]>(null)
 
   const notify = React.useCallback(
     (message: string, kind?: "warn") => {
@@ -116,52 +207,49 @@ export default function DataCatalogPage({
     []
   )
 
-  const schedule = React.useCallback((fn: () => void, ms: number) => {
-    const id = window.setTimeout(fn, ms)
-    timers.current.push(id)
-    return id
-  }, [])
-
-  React.useEffect(
-    () => () => {
-      timers.current.forEach((id) => window.clearTimeout(id))
-      timers.current = []
+  const copy = React.useCallback(
+    (text: string, message: string) => {
+      void copyText(text).then((ok) => {
+        if (ok) notify(message)
+        else notify("复制失败，请手动选择文本", "warn")
+      })
     },
-    []
+    [notify]
   )
+
+  // 刷新是全局操作：一次替换用例、源码、测试数据与 Git，页面只负责给反馈。
+  const refreshAll = React.useCallback(async () => {
+    const result = await reload()
+    if (!result.ok) return
+    const { groups: scanned, files } = result.snapshot.data
+    // 刷新后对账：选中的数据组若已从磁盘消失，退回当前列表首条并说明原因。
+    // 放在事件里而不是 effect 里：只有刷新会改变 id 集合。
+    const known = new Set(scanned.map((group) => `${group.file}#${group.group}`))
+    if (activeId && !known.has(activeId)) {
+      setActiveId(null)
+      setRevealedId(null)
+      notify("原选中数据组已不存在，已回到当前列表首条", "warn")
+    }
+    if (result.snapshot.unchanged) {
+      notify("已是最新 · 无变更")
+      return
+    }
+    const rows = scanned.reduce((sum, group) => sum + group.rows.length, 0)
+    notify(
+      `已刷新 · ${Object.keys(files).length} 文件 / ${scanned.length} 组 / ${rows} 参数`
+    )
+  }, [activeId, notify])
+
+  // 有草稿时不自动刷新：磁盘内容一变，草稿的字段契约可能与文件不再对应。
+  React.useEffect(() => {
+    setDraftsPresent(drafts.length > 0)
+    return () => setDraftsPresent(false)
+  }, [drafts.length])
 
   const scoped = React.useMemo(
     () => groups.filter((group) => inSource(group, env)),
     [groups, env]
   )
-
-  // 用例页点「在测试数据中查看」时定位到具体 group：同步筛选、展开树、打开详情。
-  // focus 是父级每次跳转新建的对象，identity 变化即表示"又跳了一次"。
-  React.useEffect(() => {
-    if (!focus) return
-    const { file, group } = focus
-    const dirNode = file.includes("/") ? `dir:${file.split("/")[0]}` : null
-    setFilters((prev) => ({
-      ...prev,
-      tab: "all",
-      q: "",
-      file,
-      // filters.group 用的是 group id（file#group），不是裸 group 名。
-      group: `${file}#${group}`,
-      fields: [],
-      secretsOnly: false,
-      git: [],
-    }))
-    setExpanded((prev) => {
-      const next = new Set(prev)
-      next.add(`file:${file}`)
-      if (dirNode) next.add(dirNode)
-      return next
-    })
-    setActiveId(`${file}#${group}`)
-    setDetailTab("overview")
-    setDetailOpen(true)
-  }, [focus])
 
   const counts = React.useMemo(() => countsOf(groups, env), [groups, env])
   const visible = React.useMemo(
@@ -172,28 +260,19 @@ export default function DataCatalogPage({
   const tree = React.useMemo(() => treeEntries(scoped), [scoped])
 
   const activeGroup =
-    groups.find((group) => group.id === activeId) ?? null
-  // 从 AI 面板打开的详情可能被当前筛选排除：回退到全量做翻页上下文，
-  // 避免详情显示 "0 / N"、上一条/下一条全禁用；表格筛选保持不变。
+    groups.find((group) => group.id === activeId) ?? visible[0] ?? null
   const activeInVisible = activeGroup
     ? visible.some((group) => group.id === activeGroup.id)
     : false
   const navigationGroups = activeInVisible
     ? visible
     : visibleGroups(groups, { ...INITIAL_FILTERS, sort: filters.sort }, env)
+  const activeGroupId = activeGroup?.id ?? null
   const activeIndex = activeGroup
     ? navigationGroups.findIndex((group) => group.id === activeGroup.id)
     : -1
+  const reveal = activeGroupId ? revealedId === activeGroupId : false
 
-  const checkedLabel = checkedAt
-    ? `校验 ${formatGitClock(checkedAt)} · ${
-        GIT_REPO.available
-          ? `Git 快照 · ${formatGitDate(GIT_REPO.generatedAt)}`
-          : "Git 不可用"
-      }`
-    : GIT_REPO.available
-      ? `Git 快照 · ${formatGitDate(GIT_REPO.generatedAt)}`
-      : "Git 不可用"
   // 与用例页一致：Git 计数跟随“除 Git 外的当前筛选”，勾选 Git 时数字不跳。
   const gitScope = React.useMemo(
     () =>
@@ -234,57 +313,87 @@ export default function DataCatalogPage({
     input.select()
   }, [])
 
-  // 切回本页时把焦点移入搜索框：旧页的触发按钮已 display:none，焦点会落到 body。
-  const hasBeenInactive = React.useRef(false)
-  React.useEffect(() => {
-    if (!active) {
-      hasBeenInactive.current = true
-      return
-    }
-    if (hasBeenInactive.current) focusSearch()
-  }, [active, focusSearch])
-
-  const focusRow = React.useCallback((id: string | null) => {
-    if (!id) {
-      searchRef.current?.focus()
-      return
-    }
-    const row = document.querySelector<HTMLElement>(
-      `tr[data-group-id="${CSS.escape(id)}"]`
-    )
-    // 目标行不在当前筛选结果里时退回搜索框，避免焦点落到 body。
-    ;(row ?? searchRef.current)?.focus()
+  const expandDirsForFile = React.useCallback((file: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      const dirs = file.split("/").slice(0, -1)
+      let prefix = ""
+      dirs.forEach((part) => {
+        prefix = prefix ? `${prefix}/${part}` : part
+        next.add(`dir:${prefix}`)
+      })
+      return next
+    })
   }, [])
+
+  // 切换 group 时同时收起「显示原文」，避免旧 group 的凭据状态带到新选择上。
+  const activateGroup = React.useCallback((id: string | null) => {
+    setActiveId(id)
+    setRevealedId(null)
+  }, [])
+
+  // 用例页点「在测试数据中查看」时定位到具体 group：同步文件范围、展开树、选中。
+  // focus 是父级每次跳转新建的对象，只能通过 effect 把外部导航意图落到页面状态；
+  // 放到 rAF 里执行，避免在 effect 同步阶段触发级联渲染。
+  React.useEffect(() => {
+    if (!focus || handledFocus.current === focus) return
+    handledFocus.current = focus
+    const { file, group } = focus
+    // 目标 group 不在当前来源下时切到「全部」，避免详情有内容、列表却是空的。
+    const target = groups.find((entry) => entry.id === `${file}#${group}`)
+    if (target && env !== "all" && !target.sources.includes(env)) {
+      onEnvChange("all")
+    }
+    const frame = window.requestAnimationFrame(() => {
+      setFilters((prev) => ({
+        ...prev,
+        tab: "all",
+        q: "",
+        file,
+        fields: [],
+        secretsOnly: false,
+        git: [],
+      }))
+      expandDirsForFile(file)
+      activateGroup(`${file}#${group}`)
+      setDetailTab("bindings")
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [activateGroup, env, expandDirsForFile, focus, groups, onEnvChange])
 
   const syncActive = React.useCallback(
     (rows: DataGroup[]) => {
-      if (!activeId) return
-      if (rows.some((group) => group.id === activeId)) return
+      if (activeId && rows.some((group) => group.id === activeId)) return
       if (!rows.length) {
-        setDetailOpen(false)
-        setActiveId(null)
+        activateGroup(null)
         return
       }
-      setActiveId(rows[0].id)
-      setDetailTab("overview")
+      activateGroup(rows[0].id)
     },
-    [activeId]
+    [activateGroup, activeId]
   )
 
   const applyFilters = React.useCallback(
     (patch: Partial<DataFilters>) => {
       const next = { ...filters, ...patch }
       setFilters(next)
+      setRevealedId(null)
       syncActive(visibleGroups(groups, next, env))
     },
     [env, filters, groups, syncActive]
   )
 
-  const clearAll = () => {
+  const clearAll = React.useCallback(() => {
     const next: DataFilters = { ...INITIAL_FILTERS, sort: filters.sort }
     setFilters(next)
+    setRevealedId(null)
     syncActive(visibleGroups(groups, next, env))
-  }
+  }, [env, filters.sort, groups, syncActive])
+
+  const clearFacets = React.useCallback(() => {
+    // 状态已并入筛选层，清空时一起回到「全部」，否则弹层里看着干净、列表仍是子集。
+    applyFilters({ tab: "all", fields: [], secretsOnly: false, git: [] })
+  }, [applyFilters])
 
   const toggleField = (field: string) => {
     applyFilters({
@@ -294,22 +403,25 @@ export default function DataCatalogPage({
     })
   }
 
-  const toggleGit = (filter: GitFilter) => {
-    applyFilters({
-      git: filters.git.includes(filter)
-        ? filters.git.filter((item) => item !== filter)
-        : [...filters.git, filter],
-    })
-  }
+  const toggleGit = React.useCallback(
+    (filter: GitFilter) => {
+      applyFilters({
+        git: filters.git.includes(filter)
+          ? filters.git.filter((item) => item !== filter)
+          : [...filters.git, filter],
+      })
+    },
+    [applyFilters, filters.git]
+  )
 
-  const showUnsubmitted = () => {
+  const showUnsubmitted = React.useCallback(() => {
     // 保留环境 / tab / 搜索 / 文件范围，只切换 Git 维度。
     applyFilters({ git: ["unsubmitted"] })
-  }
+  }, [applyFilters])
 
-  const clearGit = () => {
+  const clearGit = React.useCallback(() => {
     applyFilters({ git: [] })
-  }
+  }, [applyFilters])
 
   const emptyState = (() => {
     if (filters.git.length !== 1) return undefined
@@ -349,7 +461,7 @@ export default function DataCatalogPage({
   const changeEnv = (nextEnv: DataSourceFilter) => {
     if (env === nextEnv) return
     onEnvChange(nextEnv)
-    setCheckedAt(null)
+    setRevealedId(null)
     syncActive(visibleGroups(groups, filters, nextEnv))
     if (nextEnv === "prod") {
       notify("已切换到 prod · 只读，禁止 UI 自动化", "warn")
@@ -360,28 +472,9 @@ export default function DataCatalogPage({
     }
   }
 
-  const expandForFile = React.useCallback((file: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev)
-      next.add(`file:${file}`)
-      const dirs = file.split("/").slice(0, -1)
-      let prefix = ""
-      dirs.forEach((part) => {
-        prefix = prefix ? `${prefix}/${part}` : part
-        next.add(`dir:${prefix}`)
-      })
-      return next
-    })
-  }, [])
-
   const selectFile = (file: string) => {
-    applyFilters({ file: file || null, group: null })
-    if (file) expandForFile(file)
-  }
-
-  const selectGroup = (group: DataGroup) => {
-    applyFilters({ file: group.file, group: group.id })
-    expandForFile(group.file)
+    applyFilters({ file: file || null })
+    if (file) expandDirsForFile(file)
   }
 
   const toggleTreeKey = (key: string) => {
@@ -393,30 +486,12 @@ export default function DataCatalogPage({
     })
   }
 
-  const openGroup = (id: string) => {
-    setActiveId(id)
-    setDetailTab("overview")
-    setDetailOpen(true)
-  }
-
-  const closeDetail = () => setDetailOpen(false)
-
-  const stepGroup = (delta: number) => {
-    if (activeIndex < 0) return
-    const target = navigationGroups[activeIndex + delta]
-    if (!target) return
-    setActiveId(target.id)
-    setDetailOpen(true)
-    schedule(() => {
-      const selector =
-        delta > 0
-          ? '[aria-label="下一个数据组"]:not([disabled])'
-          : '[aria-label="上一个数据组"]:not([disabled])'
-      const next =
-        document.querySelector<HTMLButtonElement>(selector) ??
-        document.querySelector<HTMLButtonElement>('[aria-label="关闭详情"]')
-      next?.focus()
-    }, 30)
+  const selectRow = (id: string) => {
+    if (activeGroup?.id === id) {
+      setLocateSignal((value) => value + 1)
+      return
+    }
+    activateGroup(id)
   }
 
   const openBindings = () => {
@@ -427,20 +502,28 @@ export default function DataCatalogPage({
       return
     }
     setFilters({ ...INITIAL_FILTERS, sort: filters.sort })
-    setActiveId(bound.id)
+    activateGroup(bound.id)
     setDetailTab("bindings")
-    setDetailOpen(true)
   }
 
-  const copy = React.useCallback(
-    (text: string, message: string) => {
-      void copyText(text).then((ok) => {
-        if (ok) notify(message)
-        else notify("复制失败，请手动选择文本", "warn")
-      })
-    },
-    [notify]
-  )
+  const stepGroup = (delta: number) => {
+    if (activeIndex < 0) return
+    const target = navigationGroups[activeIndex + delta]
+    if (!target) return
+    activateGroup(target.id)
+  }
+
+  const toggleReveal = () => {
+    if (!activeGroup) return
+    setRevealedId(reveal ? null : activeGroup.id)
+  }
+
+  const copyGroupYaml = (group: DataGroup) => {
+    copy(
+      buildGroupYaml(group),
+      "已复制 YAML（凭据已遮罩）"
+    )
+  }
 
   const exportIndex = () => {
     if (!visible.length) {
@@ -451,83 +534,6 @@ export default function DataCatalogPage({
       JSON.stringify(buildIndexExport(visible), null, 2),
       `已复制 ${visible.length} 个数据组的索引 JSON（不含参数值）`
     )
-  }
-
-  const runCheck = (id: string) => {
-    if (checkingAll) {
-      notify("校验正在进行中", "warn")
-      return
-    }
-    const target = groups.find((group) => group.id === id)
-    if (!target) return
-    schedule(() => {
-      const next = withIssues(target)
-      const errors = next.issues.filter(
-        (issue) => issue.level === "error"
-      ).length
-      setGroups((prev) =>
-        prev.map((group) => (group.id === id ? next : group))
-      )
-      notify(
-        next.issues.length
-          ? `校验完成 · ${next.group} · ${
-              errors
-                ? `${errors} 个错误`
-                : `${next.issues.length} 个告警`
-            }`
-          : `校验完成 · ${next.group} · 通过`,
-        errors ? "warn" : undefined
-      )
-    }, 600)
-  }
-
-  const checkAll = () => {
-    if (checkingAll) {
-      notify("校验正在进行中", "warn")
-      return
-    }
-    const totals = issueTotals(groups, env)
-    setCheckingAll(true)
-    schedule(() => {
-      setGroups((prev) => prev.map((group) => withIssues(group)))
-      setCheckingAll(false)
-      setCheckedAt(new Date().toISOString())
-      notify(
-        `校验完成 · ${counts.all} 组 · ${totals.errors} 错误 / ${totals.warns} 告警`,
-        totals.errors ? "warn" : undefined
-      )
-    }, 900)
-  }
-
-  const runRowAction = (id: string, action: DataRowAction) => {
-    const group = groups.find((item) => item.id === id)
-    if (!group) return
-    if (action === "copy") {
-      copy(group.id, "已复制 file#group")
-      return
-    }
-    if (action === "yaml") {
-      copy(buildGroupYaml(group), "已复制 YAML（凭据已遮罩）")
-      return
-    }
-    if (action === "check") {
-      runCheck(id)
-      return
-    }
-    if (action === "copy-path") {
-      copy(group.path, "已复制文件路径")
-      return
-    }
-    if (action === "log") {
-      copy(
-        `git log --follow -n 20 -- "${group.path}"`,
-        "已复制 git log 命令（在仓库根执行）"
-      )
-      return
-    }
-    setActiveId(id)
-    setDetailTab(action === "rows" ? "rows" : "bindings")
-    setDetailOpen(true)
   }
 
   const createGroup = (input: DraftGroupInput) => {
@@ -565,12 +571,11 @@ export default function DataCatalogPage({
       draft: true,
     }
     const next = { ...draft, issues: analyzeGroup(draft) }
-    setGroups((prev) => [next, ...prev])
-    expandForFile(input.file)
+    setDrafts((prev) => [next, ...prev])
+    expandDirsForFile(input.file)
     setFilters({ ...INITIAL_FILTERS, sort: filters.sort })
-    setActiveId(next.id)
-    setDetailTab("overview")
-    setDetailOpen(true)
+    activateGroup(next.id)
+    setDetailTab("bindings")
     setNewOpen(false)
     // prod 只读：草稿不写生产，切到 beta 查看更符合预期。
     if (env === "prod") onEnvChange("beta")
@@ -581,27 +586,167 @@ export default function DataCatalogPage({
     )
   }
 
+  const resizeCode = React.useCallback((nextWidth: number) => {
+    const total =
+      (codeRef.current?.getBoundingClientRect().width ?? 0) +
+      (navAreaRef.current?.getBoundingClientRect().width ?? 0)
+    if (total <= 0) return
+    setCodeShare(
+      Math.max(CODE_SHARE_MIN, Math.min(CODE_SHARE_MAX, nextWidth / total))
+    )
+  }, [])
+
+  const resizeNav = React.useCallback((nextWidth: number) => {
+    const total = navAreaRef.current?.clientWidth ?? 0
+    if (total <= 0) return
+    setNavShare(
+      Math.max(NAV_SHARE_MIN, Math.min(NAV_SHARE_MAX, nextWidth / total))
+    )
+  }, [])
+
   React.useEffect(() => {
     if (!active) return
-    document.body.classList.toggle("catalog-sheet-open", detailOpen)
     document.body.classList.toggle("catalog-ai-open", aiOpen)
-    return () => {
-      document.body.classList.remove("catalog-sheet-open")
-      document.body.classList.remove("catalog-ai-open")
+    return () => document.body.classList.remove("catalog-ai-open")
+  }, [active, aiOpen])
+
+  // 模块宽度 / 收起 / 两处分隔条比例跨刷新保留。
+  React.useEffect(() => {
+    try {
+      if (moduleWidth === null) {
+        window.localStorage.removeItem(MODULE_WIDTH_KEY)
+      } else {
+        window.localStorage.setItem(MODULE_WIDTH_KEY, String(moduleWidth))
+      }
+    } catch {
+      // 存储被禁用时只影响持久化，不影响当前布局。
     }
-  }, [active, aiOpen, detailOpen])
+  }, [moduleWidth])
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        MODULE_COLLAPSED_KEY,
+        moduleCollapsed ? "1" : "0"
+      )
+    } catch {
+      // 同上。
+    }
+  }, [moduleCollapsed])
+
+  React.useEffect(() => {
+    try {
+      if (codeShare === null) {
+        window.localStorage.removeItem(CODE_SHARE_KEY)
+      } else {
+        window.localStorage.setItem(CODE_SHARE_KEY, String(codeShare))
+      }
+    } catch {
+      // 同上。
+    }
+  }, [codeShare])
+
+  React.useEffect(() => {
+    try {
+      if (navShare === null) {
+        window.localStorage.removeItem(NAV_SHARE_KEY)
+      } else {
+        window.localStorage.setItem(NAV_SHARE_KEY, String(navShare))
+      }
+    } catch {
+      // 同上。
+    }
+  }, [navShare])
 
   // 外壳的侧栏计数只消费页面数据，避免导航里再写死一份。
   React.useEffect(() => {
     onCountChange(groups.length)
   }, [groups.length, onCountChange])
 
+  // 仓库状态（分支 / 未提交计数 / 索引来源）渲染到侧栏底部：它描述的是仓库与
+  // 索引的现状，不属于本页操作，页头因此只剩标题、环境与工具栏。
+  const navStatus = React.useMemo(
+    () => (
+      <>
+        <GitRepoChip
+          scopeLabel="个数据组"
+          counts={gitCounts}
+          fileCount={files.length}
+          activeGit={filters.git}
+          onToggleGit={toggleGit}
+          onClearGit={clearGit}
+          onShowUnsubmitted={showUnsubmitted}
+          onCopy={copy}
+          compact
+        />
+        <DataSnapshotChip
+          env={env}
+          fileCount={files.length}
+          groupCount={counts.all}
+          rowCount={rowsOf(scoped)}
+          compact
+          refreshing={snapshotState.status === "refreshing"}
+          stale={isSnapshotStale(snapshotState)}
+        />
+      </>
+    ),
+    [
+      clearGit,
+      copy,
+      counts.all,
+      env,
+      files.length,
+      filters.git,
+      gitCounts,
+      scoped,
+      showUnsubmitted,
+      snapshotState,
+      toggleGit,
+    ]
+  )
+
+  React.useEffect(() => {
+    onNavStatusChange(navStatus)
+  }, [navStatus, onNavStatusChange])
+
+  // 选中行不在表格视口内时只滚表格自己的容器，避免连带滚动外壳。
+  React.useEffect(() => {
+    if (!activeGroupId) return
+    const frame = window.requestAnimationFrame(() => {
+      const scroller = document.querySelector<HTMLElement>(".cat-data-scroll")
+      const row = scroller?.querySelector<HTMLElement>(
+        `tr[data-group-id="${CSS.escape(activeGroupId)}"]`
+      )
+      if (!scroller || !row) return
+      const rowRect = row.getBoundingClientRect()
+      const viewRect = scroller.getBoundingClientRect()
+      const stickyHead =
+        scroller.querySelector("thead")?.getBoundingClientRect().height ?? 0
+      const visibleTop = viewRect.top + stickyHead
+      if (rowRect.top < visibleTop) {
+        scroller.scrollTop -= visibleTop - rowRect.top
+      } else if (rowRect.bottom > viewRect.bottom) {
+        scroller.scrollTop += rowRect.bottom - viewRect.bottom
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeGroupId])
+
+  // 切回本页时把焦点移入搜索框：旧页的触发按钮已 display:none，焦点会落到 body。
+  const hasBeenInactive = React.useRef(false)
+  React.useEffect(() => {
+    if (!active) {
+      hasBeenInactive.current = true
+      return
+    }
+    if (hasBeenInactive.current) focusSearch()
+  }, [active, focusSearch])
+
   React.useEffect(() => {
     // 页面常驻后台，只有可见时才响应全局快捷键，避免和用例页抢键。
     if (!active) return
 
     const onKeyDown = (event: KeyboardEvent) => {
-      // 组合输入 / 已被弹层处理过的按键不再参与全局快捷键。
       if (event.isComposing || event.keyCode === 229) return
       if (event.defaultPrevented) return
 
@@ -614,20 +759,11 @@ export default function DataCatalogPage({
       const ctrlOrMeta = event.ctrlKey || event.metaKey
 
       if (event.key === "Escape") {
-        if (settingsOpen) return
-        if (newOpen) {
-          setNewOpen(false)
-          return
-        }
-        if (detailOpen) {
-          setDetailOpen(false)
-          return
-        }
+        if (settingsOpen || newOpen) return
         if (aiOpen) {
           const panel = document.getElementById("catalog-ai-panel")
           if (panel?.contains(document.activeElement)) {
             onAiOpenChange(false)
-            return
           }
         }
         return
@@ -637,7 +773,6 @@ export default function DataCatalogPage({
         !ctrlOrMeta &&
         event.key === "/" &&
         !editable &&
-        !detailOpen &&
         !newOpen &&
         !settingsOpen
       ) {
@@ -648,21 +783,28 @@ export default function DataCatalogPage({
 
       if (!ctrlOrMeta || event.altKey) return
 
+      // Ctrl+Shift+R 刷新整包快照；不用 Ctrl+R，避免与窗口/页面刷新混淆。
+      if (event.shiftKey && event.key.toLowerCase() === "r") {
+        event.preventDefault()
+        if (!newOpen && !settingsOpen) void refreshAll()
+        return
+      }
+
       if (event.key === ",") {
         event.preventDefault()
-        if (!detailOpen && !newOpen && !settingsOpen) onOpenSettings()
+        if (!newOpen && !settingsOpen) onOpenSettings()
         return
       }
 
       if (event.key.toLowerCase() === "k") {
         event.preventDefault()
-        if (!detailOpen && !newOpen && !settingsOpen) focusSearch()
+        if (!newOpen && !settingsOpen) focusSearch()
         return
       }
 
       if (event.key.toLowerCase() === "j") {
         event.preventDefault()
-        if (!detailOpen && !newOpen && !settingsOpen) {
+        if (!newOpen && !settingsOpen) {
           onAiOpenChange(!aiOpen)
         }
       }
@@ -673,111 +815,212 @@ export default function DataCatalogPage({
   }, [
     active,
     aiOpen,
-    detailOpen,
     focusSearch,
     newOpen,
     onAiOpenChange,
     onOpenSettings,
+    refreshAll,
     settingsOpen,
   ])
 
   return (
     <>
       <div
-        className="cat-page cat-page-embedded"
+        className="flex min-h-0 min-w-0 flex-1 gap-[3px] pr-1"
         data-ai-open={active && aiOpen}
-        data-sheet-open={active && detailOpen}
       >
-        <div className="cat-shell">
-          <main className="cat-main">
-            <div className="cat-content">
-              <DataPageHead
-                env={env}
-                checkingAll={checkingAll}
+        {/* 壳层间距：块与块之间 3px，与窗口左（侧栏容器）/右（本行 pr-1）/下边 4px，顶部贴标题栏。 */}
+        <div className="flex min-w-0 flex-1 flex-col pt-0 pb-1 pl-[3px]">
+          {/* 页面标题与按钮和工具栏一起放进同一张卡片：之前标题行浮在卡片外，
+           * 红框里的工具栏看着像「半截」，现在整块是一个面板。 */}
+          <section
+            aria-label="测试数据"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[6px] border border-border bg-background shadow-xs"
+          >
+            <DataPageHead>
+              <DataToolbar
+                groups={scoped}
+                filters={filters}
+                counts={counts}
                 gitCounts={gitCounts}
-                activeGit={filters.git}
-                onToggleGit={toggleGit}
-                onClearGit={clearGit}
-                onShowUnsubmitted={showUnsubmitted}
+                searchRef={searchRef}
+                env={env}
                 onEnvChange={changeEnv}
-                onCheckAll={checkAll}
-                onNew={() => setNewOpen(true)}
-                onCopy={copy}
+                onTabChange={(tab) => applyFilters({ tab })}
+                onSearchChange={(q) => applyFilters({ q })}
+                onToggleField={toggleField}
+                onToggleSecrets={() =>
+                  applyFilters({ secretsOnly: !filters.secretsOnly })
+                }
+                onToggleGit={toggleGit}
+                onSortChange={(sort) => applyFilters({ sort })}
+                onClearFacets={clearFacets}
+                trailing={
+                  <>
+                    <SnapshotRefreshButton
+                      status={snapshotState.status}
+                      attempt={snapshotState.attempt}
+                      onReload={() => void refreshAll()}
+                    />
+                    <button
+                      type="button"
+                      className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium whitespace-nowrap text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
+                      onClick={() => setNewOpen(true)}
+                    >
+                      <PlusIcon className="size-3.5" aria-hidden="true" />
+                      新增数据组
+                    </button>
+                  </>
+                }
+              />
+            </DataPageHead>
+
+            {snapshotState.error ? (
+              <SnapshotErrorBar
+                failure={snapshotState.error}
+                onRetry={() => void refreshAll()}
+                onDismiss={dismissError}
+              />
+            ) : null}
+
+            <DataFacetBar
+              filters={filters}
+              onTabChange={(tab) => applyFilters({ tab })}
+              onToggleField={toggleField}
+              onToggleSecrets={() =>
+                applyFilters({ secretsOnly: !filters.secretsOnly })
+              }
+              onToggleGit={toggleGit}
+              onClearAll={clearAll}
+            />
+
+            <div className="flex min-h-0 flex-1">
+              <DataFileTree
+                entries={tree}
+                file={filters.file}
+                expanded={expanded}
+                onToggle={toggleTreeKey}
+                onSelectFile={selectFile}
+                total={counts.all}
+                width={moduleWidth}
+                collapsed={moduleCollapsed}
+                onWidthChange={setModuleWidth}
+                onToggleCollapsed={() => setModuleCollapsed((value) => !value)}
               />
 
-              <section className="cat-panel" aria-label="测试数据">
-                <DataToolbar
-                  groups={scoped}
-                  filters={filters}
-                  counts={counts}
-                  gitCounts={gitCounts}
-                  searchRef={searchRef}
-                  onTabChange={(tab) => applyFilters({ tab })}
-                  onSearchChange={(q) => applyFilters({ q })}
-                  onToggleField={toggleField}
-                  onToggleSecrets={() =>
-                    applyFilters({ secretsOnly: !filters.secretsOnly })
+              <div className="flex min-h-0 min-w-0 flex-1">
+                <div
+                  ref={codeRef}
+                  className="cat-yaml-column relative flex min-h-0 min-w-0 flex-1 flex-col"
+                  style={
+                    codeShare !== null ? { flex: `${codeShare} 1 0` } : undefined
                   }
-                  onToggleGit={toggleGit}
-                  onSortChange={(sort) => applyFilters({ sort })}
-                  onClearAll={clearAll}
-                />
-
-                <div className="cat-panel-body">
-                  <DataFileTree
-                    entries={tree}
-                    file={filters.file}
-                    groupId={filters.group}
-                    expanded={expanded}
-                    onToggle={toggleTreeKey}
-                    onSelectFile={selectFile}
-                    onSelectGroup={selectGroup}
+                >
+                  <DataYamlPanel
+                    group={activeGroup}
+                    reveal={reveal}
+                    onToggleReveal={toggleReveal}
+                    onCopy={copy}
+                    locateSignal={locateSignal}
                   />
+                  <PaneResizer
+                    label="调整 YAML 源宽度"
+                    targetRef={codeRef}
+                    min={CODE_WIDTH_MIN}
+                    minNext={NAV_AREA_WIDTH_MIN}
+                    onResize={resizeCode}
+                    onReset={() => setCodeShare(null)}
+                  />
+                </div>
 
-                  <div className="cat-table-col">
+                <div
+                  ref={navAreaRef}
+                  className={`cat-nav-area flex min-h-0 flex-none border-l border-border${
+                    navShare !== null ? " cat-nav-area--split" : ""
+                  }`}
+                  style={
+                    codeShare !== null || navShare !== null
+                      ? ({
+                          ...(codeShare !== null
+                            ? { flex: `${1 - codeShare} 1 0` }
+                            : {}),
+                          ...(navShare !== null
+                            ? {
+                                "--cat-nav-weight": navShare,
+                                "--cat-detail-weight": 1 - navShare,
+                              }
+                            : {}),
+                        } as React.CSSProperties)
+                      : undefined
+                  }
+                >
+                  <div
+                    ref={navRef}
+                    className="cat-nav-column relative flex min-h-0 flex-1 flex-col bg-background"
+                  >
                     <DataTable
                       groups={visible}
-                      env={env}
-                      activeId={activeId}
-                      onRowClick={openGroup}
-                      onRowAction={runRowAction}
+                      activeId={activeGroup?.id ?? null}
+                      onRowClick={selectRow}
+                      onCopyYaml={copyGroupYaml}
                       onClearFilters={clearAll}
                       emptyState={emptyState}
                     />
                     <DataFooter
-                      env={env}
-                      checkedLabel={checkedLabel}
                       total={counts.all}
                       rows={rowsOf(scoped)}
                       visibleCount={visible.length}
                       visibleRows={rowsOf(visible)}
-                      orphanCount={counts.orphan}
                       filtered={isFiltered(filters)}
-                      onReport={() => {
-                        applyFilters({ tab: "issue" })
-                        notify(
-                          `已筛出 ${counts.issue} 个有校验问题的数据组`
-                        )
-                      }}
                       onExport={exportIndex}
+                    />
+                    <PaneResizer
+                      label="调整数据列表与详情宽度"
+                      targetRef={navRef}
+                      min={NAV_WIDTH_MIN}
+                      minNext={DETAIL_WIDTH_MIN}
+                      onResize={resizeNav}
+                      onReset={() => setNavShare(null)}
+                      className="cat-nav-resizer"
+                    />
+                  </div>
+
+                  <div className="cat-detail-column flex min-h-0 flex-1 flex-col border-l border-border bg-background">
+                    <DataDetailPanel
+                      group={activeGroup}
+                      env={env}
+                      tab={detailTab}
+                      onTabChange={setDetailTab}
+                      index={activeIndex}
+                      total={navigationGroups.length}
+                      canPrev={activeIndex > 0}
+                      canNext={
+                        activeIndex >= 0 &&
+                        activeIndex < navigationGroups.length - 1
+                      }
+                      onPrev={() => stepGroup(-1)}
+                      onNext={() => stepGroup(1)}
+                      reveal={reveal}
+                      onCopy={copy}
+                      onOpenCase={onOpenCase}
                     />
                   </div>
                 </div>
-              </section>
+              </div>
             </div>
-
-            <DataAiPanel
-              open={active && aiOpen}
-              env={env}
-              contextLabel={contextLabel}
-              summary={aiSummary}
-              onClose={() => onAiOpenChange(false)}
-              onOpenBindings={openBindings}
-              onToast={notify}
-              onCopy={copy}
-            />
-          </main>
+          </section>
         </div>
+
+        <DataAiPanel
+          open={active && aiOpen}
+          env={env}
+          contextLabel={contextLabel}
+          summary={aiSummary}
+          onClose={() => onAiOpenChange(false)}
+          onOpenBindings={openBindings}
+          onToast={notify}
+          onCopy={copy}
+        />
       </div>
 
       {active && newOpen ? (
@@ -789,30 +1032,6 @@ export default function DataCatalogPage({
           onToast={notify}
         />
       ) : null}
-
-      <DataDetailSheet
-        open={active && detailOpen && Boolean(activeGroup)}
-        onOpenChange={(open) => {
-          if (!open) closeDetail()
-        }}
-        group={activeGroup}
-        env={env}
-        tab={detailTab}
-        onTabChange={setDetailTab}
-        index={activeIndex}
-        total={navigationGroups.length}
-        canPrev={activeIndex > 0}
-        canNext={
-          activeIndex >= 0 && activeIndex < navigationGroups.length - 1
-        }
-        onPrev={() => stepGroup(-1)}
-        onNext={() => stepGroup(1)}
-        onRestoreFocus={() => focusRow(activeId)}
-        onCopy={copy}
-        onRunCheck={() => {
-          if (activeGroup) runCheck(activeGroup.id)
-        }}
-      />
     </>
   )
 }

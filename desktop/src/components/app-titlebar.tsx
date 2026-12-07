@@ -71,7 +71,7 @@ export function AppTitlebar({
             type="button"
             onClick={onRepo}
             title="切换项目"
-            className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <FolderIcon className="size-3.5" aria-hidden="true" />
             auto_test

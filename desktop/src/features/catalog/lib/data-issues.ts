@@ -31,6 +31,11 @@ const PII_KEYS = new Set([
 
 export type FieldKind = "plain" | "secret" | "pii"
 
+/** 敏感 key 的统一判断入口：参数行展示、YAML 遮罩都走这里，避免规则漂移。 */
+export function isSecretKey(field: string): boolean {
+  return SECRET_KEYS.has(field.toLowerCase())
+}
+
 export function fieldKind(field: string): FieldKind {
   const key = field.toLowerCase()
   if (SECRET_KEYS.has(key)) return "secret"
@@ -52,7 +57,7 @@ export function secretPaths(value: unknown, prefix = ""): string[] {
   const paths: string[] = []
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
     const path = prefix ? `${prefix}.${key}` : key
-    if (SECRET_KEYS.has(key.toLowerCase()) && isFilled(child)) {
+    if (isSecretKey(key) && isFilled(child)) {
       paths.push(path)
     } else if (child && typeof child === "object") {
       paths.push(...secretPaths(child, path))
@@ -206,7 +211,7 @@ export function redactDeep(value: unknown, reveal: boolean): unknown {
     return Object.fromEntries(
       Object.entries(value as Record<string, unknown>).map(([key, child]) => {
         if (!reveal) {
-          if (SECRET_KEYS.has(key.toLowerCase())) return [key, MASK]
+          if (isSecretKey(key)) return [key, MASK]
           if (PII_KEYS.has(key.toLowerCase()) && typeof child === "string") {
             return [key, maskPii(child)]
           }

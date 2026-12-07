@@ -77,7 +77,7 @@ export function NewGroupDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="cat-dialog gap-0 overflow-hidden p-0 sm:max-w-[640px]"
+        className="cat-dialog cat-scope gap-0 overflow-hidden p-0 sm:max-w-[640px]"
         onOpenAutoFocus={(event) => {
           event.preventDefault()
           groupRef.current?.focus()

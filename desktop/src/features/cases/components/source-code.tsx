@@ -71,8 +71,10 @@ export function SourceCode({
   return (
     <div
       ref={scrollRef}
+      tabIndex={0}
+      aria-label="源码（可用方向键滚动）"
       className={cn(
-        "relative overflow-auto bg-background",
+        "case-source-scroll relative overflow-auto bg-background",
         fill ? "min-h-0 flex-1" : maxHeightClass
       )}
     >

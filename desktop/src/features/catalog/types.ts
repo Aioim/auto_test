@@ -90,7 +90,7 @@ export interface DataFileNode {
   rows: number
 }
 
-/** 左侧树节点：目录可以嵌套，文件下挂 group。 */
+/** 左侧树节点：目录可以嵌套；文件是最后层级，groups 只用于计数与过滤。 */
 export type DataTreeEntry =
   | {
       kind: "file"
@@ -115,15 +115,15 @@ export type DataTreeEntry =
 
 export type DataTab = "all" | BindingState | "issue"
 export type DataSort = "file" | "name" | "rows" | "issues" | "updated"
-export type DetailTab = "overview" | "rows" | "source" | "bindings" | "history"
+/** 源码常驻在左侧 YAML 面板，参数值也在源码里；详情页签只留引用与 Git。
+ * （原「概览」「参数行」两个页签已删除，概览里的说明/字段契约/来源/校验一并移除。） */
+export type DetailTab = "bindings" | "history"
 
 export interface DataFilters {
   tab: DataTab
   q: string
   /** 文件节点过滤（树）。 */
   file: string | null
-  /** group 节点过滤（树）。 */
-  group: string | null
   /** 字段筛选：只要 group 的字段集合包含这些字段。 */
   fields: string[]
   /** 只看含明文凭据的 group。 */

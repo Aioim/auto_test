@@ -7,6 +7,7 @@
 
 import { CASE_INDEX_META, CASE_ROWS } from "../data/case-index"
 import { gitStateOf, repoPathOfCase } from "../../git/lib/git-assets"
+import type { GitFileState } from "../../git/types"
 import type {
   CaseAsset,
   CaseIndexMeta,
@@ -107,15 +108,30 @@ export function isReady(row: CaseItem): boolean {
   return row.skipInfo === null
 }
 
-/** 从生成文件构建页面索引；页面只调用一次并缓存。 */
-export function createCaseIndex(): CaseIndex {
+/** 构建页面索引的输入；缺省用编译进 bundle 的生成文件。 */
+export interface CaseIndexInput {
+  rows?: CaseRow[]
+  meta?: CaseIndexMeta
+  /** 运行时快照的 Git 文件状态；缺省读模块内的生成快照。 */
+  gitFiles?: Record<string, GitFileState>
+}
+
+/**
+ * 从生成文件或运行时快照构建页面索引。
+ *
+ * 派生结论（可执行性、跳过归因、展示标题、Git 状态）全部在这里算一次，
+ * 数据来源换了就整批重算，不缓存旧结论。
+ */
+export function createCaseIndex(input: CaseIndexInput = {}): CaseIndex {
+  const rows = input.rows ?? CASE_ROWS
+  const meta = input.meta ?? CASE_INDEX_META
   const paramTotals = new Map<string, number>()
-  for (const row of CASE_ROWS) {
+  for (const row of rows) {
     const key = definitionKey(row)
     paramTotals.set(key, (paramTotals.get(key) ?? 0) + 1)
   }
 
-  const items: CaseItem[] = CASE_ROWS.map((row, index) => ({
+  const items: CaseItem[] = rows.map((row, index) => ({
     ...row,
     suite: suiteOf(row.file),
     asset: assetOf(row),
@@ -123,11 +139,11 @@ export function createCaseIndex(): CaseIndex {
     paramTotal: paramTotals.get(definitionKey(row)) ?? 1,
     skipInfo: skipInfoOf(row),
     displayTitle: displayTitleOf(row),
-    git: gitStateOf(repoPathOfCase(row.file)),
+    git: gitStateOf(repoPathOfCase(row.file), input.gitFiles),
     order: index,
   }))
   return {
-    meta: { ...CASE_INDEX_META },
+    meta: { ...meta },
     items,
   }
 }
@@ -150,18 +166,4 @@ export function formatGeneratedAt(iso: string): string {
 export function paramLabel(row: CaseItem): string | null {
   if (row.param === null) return null
   return row.param === "" ? "（空 id）" : row.param
-}
-
-/** 详情里展示的完整定位：`tests/unit/test_x.py::TestY::test_z[param]`。 */
-export function locationLabel(row: CaseItem): string {
-  return `${row.file}:${row.line}`
-}
-
-/**
- * 列表里的文件名：去掉 `.py` 后缀。
- * 不剥 `test_` 前缀——`test_example.py` 剥完会变成毫无辨识度的 `example`。
- */
-export function shortFileLabel(file: string): string {
-  const name = file.split("/").pop() ?? file
-  return name.endsWith(".py") ? name.slice(0, -3) : name
 }

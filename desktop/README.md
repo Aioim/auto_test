@@ -55,34 +55,52 @@ npm run tauri:build    # 安装包
 
 ## 测试数据页面
 
-`App.tsx` 默认挂载 `src/features/catalog/catalog-page.tsx`：
+`App.tsx` 默认挂载 `src/features/catalog/catalog-page.tsx`，布局与用例管理页对齐为四栏：
+
+**数据文件树 → YAML 源 → 数据组列表 → 常驻详情**
 
 - 一行 = 一个 YAML group（pytest 参数化的最小单位），不是数据库数据集；
-- 左侧树按真实目录：目录 → YAML 文件 → group；
-- 表格列：数据组 / 文件 / 形态·条数 / 绑定测试 / 校验 / 来源 / **Git** / 操作；
+- 左侧树按真实目录：目录 → YAML 文件；文件是最后层级，只负责过滤范围，group 在中间列表选中；
+- YAML 源常驻，支持「整个文件 / 当前组」、行号、当前 group 高亮、定位、换行、凭据遮罩与复制；
+- 列表只保留数据组 / 参数条数 / 校验 / 绑定 / 凭据 / Git 状态点，行内动作是复制 YAML；
 - 环境 `beta / alpha / prod`（`all` 为只读聚合），`prod` 只读且禁止 UI 自动化；
-- 详情：概览 / 参数行 / 源文件 / 引用测试 / 历史；历史来自真实 Git 快照；
-- Git 状态按文件粒度，由 `src/features/git` 提供；
-- 当前没有 sidecar：YAML 解析、绑定关系仍是内嵌快照；校验在前端计算；新增数据组只生成内存草稿；
-- 已删除假的“切换分支”“重新扫描”入口，页面不再提供假动作。
+- 详情常驻右侧：概览 / 参数行 / 引用测试 / Git；源码已上移到 YAML 面板，不再重复；
+- Git 状态按文件粒度，由 `src/features/git` 提供；历史来自真实 Git 快照；
+- 树宽、收起状态、源列/导航列比例保存到 localStorage，分隔条可拖动、双击复位；
+- 当前没有 sidecar：YAML 解析、绑定关系与文件源仍是内嵌只读快照；校验在前端同步计算；新增数据组只生成内存草稿；
+- 已删除假的“切换分支”“重新扫描”入口、Sheet 详情与假校验进度。
 
 ```text
 src/features/catalog/
-├── catalog-page.tsx              # 页面状态编排、筛选/环境/校验/快捷键
-├── catalog-page.css              # 原型尺寸、响应式断点、Sheet/菜单/AI 样式
+├── catalog-page.tsx              # 页面状态编排、筛选/环境/校验/快捷键/布局
+├── catalog-page.css              # 四栏布局、YAML 源、参数行、详情、AI/弹窗样式
 ├── types.ts                      # DataGroup / TestBinding / Git 字段
 ├── data/
 │   ├── test-data-index.ts        # YAML group 快照（4 文件 / 9 group / 19 行）
+│   ├── file-sources.ts           # 完整 YAML 文件只读快照（源面板用）
 │   ├── data-sources.ts           # beta / alpha / prod
 │   ├── data-meta.ts              # tab / 排序 / 问题类型文案
 │   └── test-data-ai.ts           # AI 种子对话与预设回答
 ├── lib/
 │   ├── data-filters.ts           # 来源过滤、tab 计数、Git 筛选、树聚合
-│   ├── data-issues.ts            # 字段识别、校验、脱敏
+│   ├── data-issues.ts            # 字段识别、校验、脱敏、敏感 key 判断
 │   ├── data-export.ts            # 索引 JSON 导出（不含参数值）
-│   └── yaml-source.ts            # YAML 片段重建 + 高亮 + pytest 片段
-└── components/                   # head/toolbar/tree/table/footer/sheet/dialog/ai
+│   └── yaml-source.ts            # group 范围、文件级遮罩、高亮 + pytest 片段
+└── components/
+    ├── data-page-head.tsx        # 标题 + 环境 + 工具栏（同一行）
+    ├── data-toolbar.tsx          # tab / 搜索 / 字段·凭据·Git 筛选 / 排序 / 新增
+    ├── data-file-tree.tsx        # 可调宽、可收起的文件树
+    ├── data-yaml-panel.tsx       # 常驻 YAML 源（整文件/当前组）
+    ├── data-table.tsx            # 单行数据组列表
+    ├── data-detail-panel.tsx     # 常驻详情外壳与页签
+    ├── data-detail-sections.tsx  # 概览 / 参数行 / 引用测试 / Git
+    ├── data-footer.tsx           # 范围与索引 JSON 导出
+    ├── data-badges.tsx           # 来源 / 校验 / 形态 / 凭据徽标
+    ├── data-ai-panel.tsx         # AI 助手
+    └── new-group-dialog.tsx      # 新增数据组草稿
 ```
+
+分隔条组件 `src/components/pane-resizer.tsx` 与用例页共用。
 
 ## 用例管理页面
 
@@ -90,26 +108,29 @@ src/features/catalog/
 `src/features/cases/case-management-page.tsx`：
 
 - 一行 = 一个 pytest nodeid；数据来自 `data/case-index.ts`（`export_case_index.py` 生成）；
-- 列：用例 / 文件:行 / **Git** / 标记 / 数据 / 最近运行 / 操作；
+- 四栏：用例模块树 → 用例源码 → 用例列表 → 常驻详情（无 Sheet）；
+- 列表只保留用例 / 参数实例 / 运行状态点 / 复制命令，其余事实在详情里；
 - tab：全部 / 可执行 / 跳过 / 最近失败 / 无元数据；Git 是独立筛选维度；
-- 详情：概览 / 源码 / 数据 / 运行 / 历史；Git 概览与历史来自 `features/git`；
+- 详情页签：数据 / 执行 / Git；源码常驻左侧，Git 概览与历史来自 `features/git`；
 - 运行 = 复制 pytest 命令，页面不执行；没有新建、导入、分支切换等假入口。
 
 ```text
 src/features/cases/
 ├── case-management-page.tsx      # 页面状态编排、筛选/选择/复制命令/快捷键
-├── case-page.css                 # 自定义断点、Sheet/AI 定位、表格列隐藏
+├── case-page.css                 # 自定义断点、表格、源码高亮、AI 定位
 ├── types.ts
 ├── data/
 │   ├── case-index.ts             # 生成文件：pytest 收集 + 最近一次运行
+│   ├── case-sources.ts           # 生成文件：真实 .py 源码快照
 │   ├── case-labels.ts            # marker / suite / tab / skip 文案与色调
 │   └── case-ai.ts                # AI 面板的事实与回答
 ├── lib/
 │   ├── case-health.ts            # 可执行性、跳过归因、格式化、索引构建
 │   ├── case-filters.ts           # tab 计数、过滤、排序、树聚合
 │   ├── case-command.ts           # pytest 命令构造
+│   ├── case-source.ts            # 源码定位
 │   └── clipboard.ts
-└── components/                   # head/toolbar/tree/table/sheet/badges/ai
+└── components/                   # head/toolbar/tree/table/code/nav/detail/badges/ai
 ```
 
 ## Git 状态快照（两页共用）
@@ -126,7 +147,7 @@ cd engine
 - 粒度：**文件**；同一文件内的多条用例、多个 YAML group 共享状态；
 - “合入”= 文件内容已出现在远端默认分支（如 `origin/main`），不表达 PR 评审状态；
 - 页面显示 Git 快照时间与相对时间（超过 7 天提示过期）；不是实时读取，刷新方式是在终端重新生成；
-- 页头 chip 的四个计数可点击筛选，计数跟随“除 Git 外”的当前搜索 / tab / 目录 / 环境；
+- 侧栏「仓库」里 Git chip 的四个计数可点击筛选，计数跟随“除 Git 外”的当前搜索 / tab / 目录 / 环境；
 - 详情提供远端提交、复制 commit SHA 与 `git log --follow` 命令；
 - 当前 `engine/`、`desktop/` 尚未入库时，页面会如实显示全部“未提交”，这是正确结果。
 
@@ -138,7 +159,7 @@ src/features/git/
 └── components/
     ├── git-badge.tsx             # 状态徽标 / 树圆点 / 列表单元格
     ├── git-panels.tsx            # 详情 Git 区块 / 提交历史
-    └── git-repo-chip.tsx         # 页头分支 + 未提交计数 + 重生成命令
+    └── git-repo-chip.tsx         # 侧栏仓库 chip：分支 + 未提交计数 + 重生成命令
 ```
 
 验证：
@@ -186,6 +207,8 @@ React 只负责左侧导航、标题、拖动区与业务按钮。
 
 - 标题栏：`src/components/window-title-bar.tsx`（`.window-chrome`，32px，与插件控件同高）
 - 激活：`src/lib/window-chrome.ts` → Rust `activate_window_chrome`（`src-tauri/src/lib.rs`）；失败时恢复原生标题栏并返回 `native`
+- 回退约定：**只有 `custom`（以及纯浏览器预览的 `browser`）才渲染自绘标题栏**；`native` 先自动重试一次激活，仍失败则整条让位给系统标题栏。否则会出现「系统标题栏 + 32px 应用条」两条并存
+- 诊断：激活失败时 Rust 用 `eprintln!` 打出 `kind`（`FrontendUnavailable` / `StylesheetLoad` / `ActivationTimeout` / `NativeApply` …）与 `detail`，终端可见；不要再把 `DecorationError` 只换成 `"native"` 丢掉
 - 拖动：只有空白区带 `data-tauri-drag-region`，双击由插件处理为最大化；左右留白用插件测量的
   `--tauri-plugin-decoration-left/right-clearance`，不写死控件宽度
 - 业务按钮：`actions` 数组声明，图标按钮 + tooltip；新增按钮不需要动窗口逻辑

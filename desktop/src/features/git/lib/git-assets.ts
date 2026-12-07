@@ -10,6 +10,7 @@ import type {
   GitFileState,
   GitFilter,
   GitFilterCounts,
+  GitIndex,
   GitLifecycle,
 } from "../types"
 
@@ -17,6 +18,19 @@ export const GIT_REPO = GIT_INDEX.repo
 export const GIT_FILES = GIT_INDEX.files
 export const GIT_REGEN_COMMAND =
   "cd engine && .venv\\Scripts\\python scripts/export_git_status.py"
+
+/**
+ * 用运行时快照替换 Git 数据（`reload_snapshot` 成功后由快照 store 调用）。
+ *
+ * 就地覆盖 `GIT_REPO` / `GIT_FILES` 而不是重新导出一对新常量：这两个对象被导航
+ * 徽标、仓库 chip、Git 详情面板等十余处直接引用，逐处改成函数调用只会增加噪声。
+ * 快照是全局单例，页面重渲染由快照版本驱动，因此就地更新是安全的。
+ */
+export function setActiveGitIndex(index: GitIndex): void {
+  for (const path of Object.keys(GIT_FILES)) delete GIT_FILES[path]
+  Object.assign(GIT_FILES, index.files)
+  Object.assign(GIT_REPO, index.repo)
+}
 
 /** 超过这个时长就提示快照可能过期；只影响提示，不篡改状态。 */
 export const GIT_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
@@ -105,7 +119,10 @@ export function repoPathOfDataGroup(path: string): string {
 }
 
 /** 按仓库路径查 Git 状态；兼容带/不带 engine 前缀的两种写法。 */
-export function gitStateOf(path: string): GitFileState | null {
+export function gitStateOf(
+  path: string,
+  files: Record<string, GitFileState> = GIT_FILES
+): GitFileState | null {
   const normalized = normalize(path)
   const candidates = [normalized]
   if (normalized.startsWith("engine/")) {
@@ -114,7 +131,7 @@ export function gitStateOf(path: string): GitFileState | null {
     candidates.push(`engine/${normalized}`)
   }
   for (const candidate of candidates) {
-    const found = GIT_FILES[candidate]
+    const found = files[candidate]
     if (found) return found
   }
   return null

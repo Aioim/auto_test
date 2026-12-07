@@ -42,16 +42,9 @@ export type CaseQuick =
 export type CaseQuickFilter = Exclude<CaseQuick, "none">
 
 export type SortKey = "order" | "title" | "file" | "duration" | "commit"
-export type DetailTab = "overview" | "source" | "data" | "run" | "history"
+/** 右侧常驻详情面板的页签；源码由左侧代码面板承担，数据 / 执行 / Git 各自独立。 */
+export type DetailTab = "data" | "run" | "history"
 export type BoundFilter = "any" | "bound" | "unbound"
-
-/** 行操作：全部落到剪贴板或详情页，没有"假执行"。 */
-export type CaseAction =
-  | "copy-command"
-  | "copy-nodeid"
-  | "copy-path"
-  | "open-source"
-  | "open-data"
 
 export interface CaseSkip {
   reason: string

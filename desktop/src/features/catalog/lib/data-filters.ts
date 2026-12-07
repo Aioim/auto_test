@@ -32,7 +32,7 @@ export function countsOf(groups: DataGroup[], env: DataSourceFilter): DataCounts
   }
 }
 
-/** 文件 → group 的树节点；按路径排序，保证新建草稿不会打乱目录顺序。 */
+/** 文件 → group 聚合；按路径排序，给页头计数与新增对话框提供文件列表。 */
 export function fileNodes(groups: DataGroup[]): DataFileNode[] {
   const byFile = new Map<string, DataGroup[]>()
   groups.forEach((group) => {
@@ -149,7 +149,7 @@ function toEntries(bucket: Bucket, prefix: string): DataTreeEntry[] {
   })
 }
 
-/** 按真实目录结构生成树：目录可嵌套，文件下挂 group。 */
+/** 按真实目录结构生成树：目录可嵌套，YAML 文件是最后层级；groups 只用于计数。 */
 export function treeEntries(groups: DataGroup[]): DataTreeEntry[] {
   const bucket: Bucket = { entries: [] }
   const sorted = [...groups].sort(
@@ -174,9 +174,7 @@ export function visibleGroups(
   else if (filters.tab === "orphan") list = list.filter((group) => !isBound(group))
   else if (filters.tab === "issue") list = list.filter(hasIssue)
 
-  if (filters.group) {
-    list = list.filter((group) => group.id === filters.group)
-  } else if (filters.file) {
+  if (filters.file) {
     list = list.filter((group) => group.file === filters.file)
   }
 
@@ -260,7 +258,6 @@ export function isFiltered(filters: DataFilters): boolean {
   return (
     filters.tab !== "all" ||
     Boolean(filters.file) ||
-    Boolean(filters.group) ||
     Boolean(filters.q.trim()) ||
     filters.fields.length > 0 ||
     filters.secretsOnly ||

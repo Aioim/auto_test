@@ -195,9 +195,120 @@
     }
 }
 
+/* ---------- 面板标题栏（用例管理 / 测试数据共用） ----------
+ *
+ * 两个页面各有四个面板，标题栏都在同一条水平带上。以前两边各写一套：
+ * 底色分别用 muted/30、muted/20、muted 100%，标题字号 10/11/12px、字重 500/600
+ * 混着来，四列并排一眼就能看出错位。这里收成唯一一份定义，两边只挂类名：
+ * `.pane-head` 管容器（同高 / 同底色 / 同内边距），`.pane-title` 管标题排版，
+ * `.pane-file` 管「标题位置的等宽文件名」（YAML 源、用例代码）。
+ * 规则刻意不放进 @layer：要压过 Tailwind 工具类，和 case-page.css 的做法一致。 */
+:root {
+  --pane-head-height: 34px;
+  --pane-head-bg: color-mix(in oklab, var(--muted) 60%, var(--background));
+  --pane-head-fg: var(--muted-foreground);
+  --pane-title-size: 12px;
+  --pane-title-weight: 500;
+  --pane-title-tracking: 1.2px;
+  --pane-mono: "SFMono-Regular", "Cascadia Code", "Cascadia Mono", Consolas,
+    "Liberation Mono", monospace;
+}
+
+.pane-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: var(--pane-head-height);
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--pane-head-bg);
+  color: var(--pane-head-fg);
+}
+
+.pane-title {
+  flex: 0 0 auto;
+  color: inherit;
+  font-size: var(--pane-title-size);
+  font-weight: var(--pane-title-weight);
+  letter-spacing: var(--pane-title-tracking);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* 文件名比中文标题长，允许收缩并省略；字号字重仍与 .pane-title 对齐。 */
+.pane-file {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 42%;
+  overflow: hidden;
+  color: inherit;
+  font-family: var(--pane-mono);
+  font-size: var(--pane-title-size);
+  font-weight: var(--pane-title-weight);
+  letter-spacing: 0;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 左侧导航 / AI 面板：与内容区同款圆角卡片 ----------
+ *
+ * 内容区是「灰底 + 白卡片（6px 圆角、1px 边框、xs 阴影）」，
+ * 侧栏与 AI 面板也是面板就得同款。壳层留白统一为：
+ * 三个主轴区块（左侧导航 / 内容区 / AI 面板）之间 3px，
+ * 与窗口左、右、下边 4px，与顶部标题栏 0px（卡片直接顶到标题栏）。
+ * 侧栏是 shadcn 的 absolute 结构，留白用容器内边距做，卡片本身画在 inner 上。 */
+.case-root [data-slot="sidebar-container"] {
+  padding: 0 0 4px 4px;
+  border-right: 0;
+}
+
+.case-root [data-slot="sidebar-inner"] {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  box-shadow: var(--shadow-xs);
+}
+
+/* 收起成图标列时容器只有 48px：左侧留 4px 窗口边距，右侧不留（与内容区的间距由内容卡片自己的留白给）。
+ * 卡片因此是 48-4=44px，减掉 1px 边框后内容区 42px —— 36px 的图标按钮（size-9）居中后左右各 3px，
+ * 所以 app-sidebar 的收起态不能再加 px 内边距，否则 34px 装不下 36px 按钮、右侧会被裁掉。 */
+.case-root
+  [data-slot="sidebar"][data-collapsible="icon"]
+  [data-slot="sidebar-container"] {
+  padding: 0 0 4px 4px;
+}
+
 /* 第三方弹层（toast）默认 13px，这里对齐到 12px 基准 */
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
   font-size: 0.75rem;
+}
+
+/* ---------- 文字按钮：hover 下划线，离文字 2px（全局唯一一份） ----------
+ *
+ * 文字按钮（复制 / 清除 / 跳转一类的纯文本操作）hover 时只给一条下划线，
+ * 下划线离文字 2px。Geist 下浏览器默认的 `text-underline-offset: auto` 几乎
+ * 贴着字形，观感偏挤；此前各处分别写了 underline-offset-2、underline-offset-4
+ * （shadcn 的 link 变体）和不写，三种值混在一起，同一屏里能看出高低差。
+ *
+ * 用法：新代码直接给元素挂 `.text-button`；shadcn 的 link 变体（button / badge）
+ * 由 `[data-variant="link"]` 兜住，不必再单独写偏移量。
+ * 规则刻意不放进 @layer：要压过 Tailwind 的 underline-offset-* 工具类。 */
+:root {
+  --text-button-underline-offset: 2px;
+}
+
+.text-button,
+[data-slot="button"][data-variant="link"],
+[data-slot="badge"][data-variant="link"] {
+  text-underline-offset: var(--text-button-underline-offset);
+}
+
+.text-button:hover,
+[data-slot="button"][data-variant="link"]:hover,
+[data-slot="badge"][data-variant="link"]:hover {
+  text-decoration-line: underline;
 }
 
 /* 应用内标题栏：左右留白由插件测量的原生控件区（clearance）决定，不写死按钮宽度。 */
@@ -219,4 +330,203 @@ html
   [data-tauri-decoration-platform="windows"]
   [data-tauri-decoration-control] {
   width: 46px;
+}
+
+/* ---------- 窗口控件（最小化 / 最大化 / 关闭）的配色 ----------
+ *
+ * 插件自带的 controls.css 只认系统 `prefers-color-scheme`：图标默认 #202020，
+ * 系统深色时才是 #f5f5f5。应用内的深色是 `html.dark` 切换的（见 theme-provider），
+ * 于是「系统浅色 + 应用深色」时图标仍是近黑色，压在深色标题栏上几乎看不见；
+ * 反过来「系统深色 + 应用浅色」则是白图标落在浅色标题栏上。
+ * 这里统一改用标题栏前景色（--sidebar-foreground，两套主题各自合适），
+ * 选择器前缀 html 让特异性高过插件那条，不依赖样式注入顺序。 */
+html [data-tauri-plugin-decoration-root] [data-tauri-decoration-control] {
+  color: var(--sidebar-foreground);
+}
+
+html
+  [data-tauri-plugin-decoration-root]
+  [data-tauri-decoration-control]:hover,
+html
+  [data-tauri-plugin-decoration-root]
+  [data-tauri-decoration-control][data-tauri-decoration-hover] {
+  background: color-mix(in oklab, var(--sidebar-foreground) 14%, transparent);
+}
+
+/* 关闭键保留系统的红底白叉，两个主题下都不变。 */
+html
+  [data-tauri-plugin-decoration-root]
+  [data-tauri-decoration-control="close"]:hover,
+html
+  [data-tauri-plugin-decoration-root]
+  [data-tauri-decoration-control="close"][data-tauri-decoration-hover] {
+  color: #fff;
+  background: #c42b1c;
+}
+
+html
+  [data-tauri-plugin-decoration-root]
+  [data-tauri-decoration-control]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
+}
+
+/* ---------- 滚动条：全应用一套 ----------
+ *
+ * 所有滚动条共用一个外观：12px 轨道、透明底色、6px 圆角滑块，指针进入滚动区
+ * 才浮现，悬停 / 拖动时再深一档。两套实现共用下面这组变量，改一处两边一起变：
+ * - 两个表格列表（用例 / 数据组）由 components/overlay-scroll.tsx 画滑块，
+ *   原生滚动条彻底隐藏，因此不占位、内容与表头同宽；
+ * - 其余面板仍走原生滚动，用 `::-webkit-scrollbar` 画成同一条滑块；指针进入
+ *   滚动区时由 src/lib/scroll-hover.ts 给元素打标记再浮现（原因见下）。
+ *
+ * 原生这条路只能用伪元素：一旦写了 scrollbar-width / scrollbar-color，
+ * Chromium 就忽略 `::-webkit-scrollbar`，退回系统那条带两端箭头的经典滚动条，
+ * 宽度、箭头、轨道底色都和列表对不上。页面里因此不再出现这两个属性。 */
+:root {
+  --scrollbar-size: 12px;
+  --scrollbar-thumb-size: 6px;
+  /* 用不透明色而不是「半透明前景色」：列表的滑块浮在行背景上、面板的滑块压
+   * 在轨道里，两者底色不同，半透明会让同一条滑块深浅不一。这里直接按页面底色
+   * 混好，原生与悬浮两条滑块在任何背景上都完全一致。 */
+  --scrollbar-thumb: color-mix(
+    in oklab,
+    var(--muted-foreground) 46%,
+    var(--background)
+  );
+  --scrollbar-thumb-hover: color-mix(
+    in oklab,
+    var(--muted-foreground) 68%,
+    var(--background)
+  );
+}
+
+*::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+}
+
+/* 轨道不铺底色：滚动条只留一条滑块，面板背景直接透出来。 */
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-track-piece,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 系统自带的两端箭头是经典滚动条最显眼的“旧样式”，统一去掉。 */
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 12px 轨道 - 3px 透明边 × 2 = 6px 滑块，与列表的悬浮滑块等宽等高。 */
+*::-webkit-scrollbar-thumb {
+  border: calc((var(--scrollbar-size) - var(--scrollbar-thumb-size)) / 2) solid
+    transparent;
+  border-radius: 999px;
+  background-color: transparent;
+  background-clip: padding-box;
+}
+
+/* 与列表一致：指针进入滚动区才浮现（悬停滚动条本身时命中对象仍是滚动容器，
+ * 所以滑块不会在指针移上去时消失）。标记由 src/lib/scroll-hover.ts 打上：
+ * Chromium 不会因为 :hover 变化重绘滚动条伪元素，只能靠属性变化触发重绘。 */
+[data-scroll-hot]::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+
+/* 滚动条自己的悬停 / 拖动状态由内核处理，能正常重绘，这里只加深一档。 */
+*::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+/* 只要求能滚、不显示滚动条：左侧导航用它（导航项多到装不下时用滚轮继续翻，
+ * 但不在导航栏里画一条滑块）。`scrollbar-width: none` 同时不占 12px 轨道。 */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* ---------- 列表悬浮滚动条（数据组 / 用例列表共用） ----------
+ *
+ * 列表的原生滚动条不占位：内核那条隐藏掉（`scrollbar-width: none` + 宽度 0 的
+ * webkit 槽），由 components/overlay-scroll.tsx 在内容之上画滑块。
+ * 这样表格宽度就是面板宽度，行分隔线一路铺到右边缘，表头与内容也不再
+ * 需要靠 gutter 补边对齐。滑块默认透明，hover / 滚动 / 拖拽时才显示。 */
+.overlay-scroll {
+  position: relative;
+  min-height: 0;
+}
+
+.overlay-scroll-body {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -ms-overflow-style: none;
+}
+
+/* 原生滚动条必须在这里彻底关掉，且不依赖样式注入顺序：列表两侧装的是表格，
+ * 一旦多出一条占位轨道，内容就会比表头窄几像素。`.overlay-scroll` 前缀把
+ * 特异性抬到 (0,2,0)，即使以后页面级再写 scrollbar-width 也压得住。 */
+.overlay-scroll > .overlay-scroll-body {
+  scrollbar-width: none;
+}
+
+.overlay-scroll-body::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.overlay-scroll-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--scrollbar-size);
+  opacity: 0;
+  transition: opacity 140ms ease;
+  pointer-events: none;
+}
+
+.overlay-scroll-bar[data-visible="true"] {
+  opacity: 1;
+}
+
+/* 与原生那条对齐：12px 轨道里居中放 6px 滑块（两侧各留 3px）。 */
+.overlay-scroll-thumb {
+  position: absolute;
+  top: 0;
+  right: calc((var(--scrollbar-size) - var(--scrollbar-thumb-size)) / 2);
+  width: var(--scrollbar-thumb-size);
+  border-radius: 999px;
+  background: var(--scrollbar-thumb);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  transition: background-color 140ms ease;
+}
+
+/* 滑块透明时也铺在内容的右边缘：不可见就别拦指针，否则会挡住行尾按钮的点击。 */
+.overlay-scroll-bar[data-visible="false"] .overlay-scroll-thumb {
+  pointer-events: none;
+}
+
+.overlay-scroll-thumb:hover,
+.overlay-scroll-thumb[data-dragging="true"] {
+  background: var(--scrollbar-thumb-hover);
+}
+
+.overlay-scroll-thumb[data-dragging="true"] {
+  cursor: grabbing;
 }

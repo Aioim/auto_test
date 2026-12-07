@@ -91,6 +91,8 @@ export type GitRepoChipProps = {
   onClearGit?: () => void
   onShowUnsubmitted?: () => void
   onCopy: (text: string, message: string) => void
+  /** 塞进左侧导航时用：撑满宽度、收紧间距，弹层改为向右展开。 */
+  compact?: boolean
 }
 
 export function GitRepoChip({
@@ -102,6 +104,7 @@ export function GitRepoChip({
   onClearGit,
   onShowUnsubmitted,
   onCopy,
+  compact = false,
 }: GitRepoChipProps) {
   const [open, setOpen] = useState(false)
   const remoteLabel = gitRemoteLabel()
@@ -109,6 +112,7 @@ export function GitRepoChip({
   const stale = isGitSnapshotStale(GIT_REPO.generatedAt)
   const onlyUnsubmitted =
     activeGit.length === 1 && activeGit[0] === "unsubmitted"
+  const popoverAlign = compact ? "start" : "end"
 
   if (!GIT_REPO.available) {
     return (
@@ -116,15 +120,21 @@ export function GitRepoChip({
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-warning-border bg-warning-soft px-2 text-xs whitespace-nowrap text-warning shadow-xs transition-colors hover:bg-warning-soft/80"
+            className={cn(
+              "inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-warning-border bg-warning-soft px-2 text-xs whitespace-nowrap text-warning shadow-xs transition-colors hover:bg-warning-soft/80",
+              compact && "w-full min-w-0 gap-1 px-1.5"
+            )}
             title={GIT_REPO.error ?? "Git 不可用"}
           >
-            <TriangleAlertIcon className="size-3.5" aria-hidden="true" />
-            Git 不可用
-            <ChevronDownIcon className="size-3 opacity-60" aria-hidden="true" />
+            <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">Git 不可用</span>
+            <ChevronDownIcon
+              className="ml-auto size-3 shrink-0 opacity-60"
+              aria-hidden="true"
+            />
           </button>
         </PopoverTrigger>
-        <PopoverContent align="end" className="w-[320px] p-3">
+        <PopoverContent align={popoverAlign} className="w-[320px] p-3">
           <div className="space-y-2 text-xs text-muted-foreground">
             <p className="m-0 font-medium text-foreground">没有读取到 Git 仓库</p>
             <p className="m-0 break-words">{GIT_REPO.error ?? "未知错误"}</p>
@@ -158,24 +168,37 @@ export function GitRepoChip({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs whitespace-nowrap text-foreground/80 shadow-xs transition-colors hover:bg-muted"
+          className={cn(
+            "inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs whitespace-nowrap text-foreground/80 shadow-xs transition-colors hover:bg-muted",
+            compact && "w-full min-w-0 gap-1 px-1.5"
+          )}
           title={`Git 快照 · ${formatGitDate(GIT_REPO.generatedAt)}（${snapshotAge}）· 点击查看详情`}
         >
-          <GitBranchIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-          <span className="hidden min-[1100px]:inline">{GIT_REPO.branch}</span>
+          <GitBranchIcon
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              compact ? "inline" : "hidden min-[1100px]:inline"
+            )}
+          >
+            {GIT_REPO.branch}
+          </span>
           {GIT_REPO.ahead > 0 ? (
-            <span className="case-sheet-monospace text-[10px] text-muted-foreground/60">
+            <span className="case-sheet-monospace shrink-0 text-[10px] text-muted-foreground/60">
               +{GIT_REPO.ahead}
             </span>
           ) : null}
           {GIT_REPO.behind > 0 ? (
-            <span className="case-sheet-monospace text-[10px] text-muted-foreground/60">
+            <span className="case-sheet-monospace shrink-0 text-[10px] text-muted-foreground/60">
               -{GIT_REPO.behind}
             </span>
           ) : null}
           <span
             className={cn(
-              "inline-flex h-[18px] items-center rounded border px-1.5 text-[10px] font-medium",
+              "inline-flex h-[18px] shrink-0 items-center rounded border px-1.5 text-[10px] font-medium",
               pendingTone
             )}
             title={
@@ -187,13 +210,13 @@ export function GitRepoChip({
             {pendingLabel}
           </span>
           {fileCount ? (
-            <span className="text-[10px] text-muted-foreground/60">
+            <span className="shrink-0 text-[10px] text-muted-foreground/60">
               {fileCount} 文件
             </span>
           ) : null}
           {activeGit.length ? (
             <span
-              className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground/70"
+              className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-muted-foreground/70"
               title={`已按 Git 筛选：${activeGit
                 .map((filter) => GIT_FILTER_LABEL[filter])
                 .join("、")}`}
@@ -208,10 +231,13 @@ export function GitRepoChip({
               title="Git 快照已超过 7 天，建议重新生成"
             />
           ) : null}
-          <ChevronDownIcon className="size-3 text-muted-foreground/60" aria-hidden="true" />
+          <ChevronDownIcon
+            className="ml-auto size-3 shrink-0 text-muted-foreground/60"
+            aria-hidden="true"
+          />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[348px] p-0">
+      <PopoverContent align={popoverAlign} className="w-[348px] p-0">
         <div className="space-y-1.5 px-3 pt-3 pb-2">
           <Fact label="仓库" value={GIT_REPO.name} />
           {fileCount ? (

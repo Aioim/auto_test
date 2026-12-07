@@ -1,70 +1,49 @@
-import { ShieldCheckIcon } from "lucide-react"
-
-import { SOURCE_LABEL, sourceOf } from "../data/data-sources"
-import type { DataSourceFilter } from "../types"
+import { CopyIcon } from "lucide-react"
 
 export type DataFooterProps = {
-  env: DataSourceFilter
-  checkedLabel: string
   total: number
   rows: number
   visibleCount: number
   visibleRows: number
-  orphanCount: number
   filtered: boolean
-  onReport: () => void
   onExport: () => void
 }
 
+/** 列表页脚：只保留范围与导出；来源 / 校验 / Git 快照在页头快照弹层里。 */
 export function DataFooter({
-  env,
-  checkedLabel,
   total,
   rows,
   visibleCount,
   visibleRows,
-  orphanCount,
   filtered,
-  onReport,
   onExport,
 }: DataFooterProps) {
   return (
-    <div className="cat-foot">
-      <div className="cat-foot-source">
-        <ShieldCheckIcon aria-hidden="true" />
-        <b>{SOURCE_LABEL[env]}</b>
-        <span className="cat-hide-narrow">来源</span>
-        <code>{env === "all" ? "按组来源" : sourceOf(env).host}</code>
-        <span className="cat-sep">·</span>
-        <span className="cat-foot-checked" title={checkedLabel}>
-          {checkedLabel}
-        </span>
-        <button type="button" className="cat-link-btn" onClick={onReport}>
-          查看校验报告
-        </button>
-      </div>
-      <div className="cat-foot-summary">
-        <span>
-          {filtered ? (
-            <>
-              <b>{visibleCount}</b> / {total} 个数据组 · <b>{visibleRows}</b> /{" "}
-              {rows} 条参数
-            </>
-          ) : (
-            <>
-              <b>{total}</b> 个数据组 · {rows} 条参数 · {orphanCount} 个未绑定
-            </>
-          )}
-        </span>
-        <button
-          type="button"
-          className="cat-link-btn"
-          title="复制当前可见数据组的索引 JSON（不含参数值）"
-          onClick={onExport}
-        >
-          复制索引 JSON
-        </button>
-      </div>
+    <div className="flex h-8 flex-none items-center gap-2 border-t border-border bg-muted/20 px-3 text-xs text-muted-foreground">
+      <span className="case-footer-range min-w-0 truncate tabular-nums text-muted-foreground/70">
+        {filtered ? (
+          <>
+            <b className="font-medium text-foreground/80">{visibleCount}</b> /{" "}
+            {total} 个数据组 ·{" "}
+            <b className="font-medium text-foreground/80">{visibleRows}</b> /{" "}
+            {rows} 条参数
+          </>
+        ) : (
+          <>
+            <b className="font-medium text-foreground/80">{total}</b> 个数据组 ·{" "}
+            {rows} 条参数
+          </>
+        )}
+      </span>
+      <button
+        type="button"
+        onClick={onExport}
+        title="复制当前可见数据组的索引 JSON（不含参数值）"
+        className="text-button ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <CopyIcon className="size-3" aria-hidden="true" />
+        复制索引 JSON
+      </button>
     </div>
   )
 }

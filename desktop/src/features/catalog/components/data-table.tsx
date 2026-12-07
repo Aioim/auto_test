@@ -1,45 +1,34 @@
-import { useState } from "react"
-import type { KeyboardEvent } from "react"
+/**
+ * 数据组导航列表：一行 = 一个 YAML group。
+ *
+ * 列表只负责「选中哪组数据」：group 名、参数条数、绑定与凭据标记。
+ * 校验状态、Git 状态、字段契约、来源都在右侧常驻详情里看，因此表格保持单行，
+ * 行尾不再重复放状态圆点（一份状态只出现一次）。
+ */
+
+import * as React from "react"
+import { cn } from "cn"
 import {
-  ActivityIcon,
   CopyIcon,
-  FileCode2Icon,
-  FileTextIcon,
-  GitBranchIcon,
+  Link2OffIcon,
   LinkIcon,
-  MoreHorizontalIcon,
-  Rows3Icon,
+  SearchIcon,
+  ShieldAlertIcon,
 } from "lucide-react"
 
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-
-import { GitStateCell } from "../../git/components/git-badge"
+import { Button } from "@/components/ui/button"
+import { OverlayScroll } from "@/components/overlay-scroll"
 import { secretFields } from "../lib/data-issues"
-import type { DataGroup, DataSourceFilter } from "../types"
-import { CheckChip, FormTag, OrphanTag, SecretMark, SourceChips } from "./data-badges"
-
-export type DataRowAction =
-  | "rows"
-  | "bindings"
-  | "copy"
-  | "yaml"
-  | "check"
-  | "copy-path"
-  | "log"
+import type { DataGroup } from "../types"
 
 export type DataTableProps = {
   groups: DataGroup[]
-  env: DataSourceFilter
   activeId: string | null
   onRowClick: (id: string) => void
-  onRowAction: (id: string, action: DataRowAction) => void
+  /** 行内只保留「复制 YAML」；其余动作在常驻详情里完成。 */
+  onCopyYaml: (group: DataGroup) => void
   onClearFilters: () => void
+  /** Git 筛选为空时给出可操作的解释，而不是泛泛的“没有匹配”。 */
   emptyState?: {
     title: string
     hint: string
@@ -50,39 +39,39 @@ export type DataTableProps = {
 
 export function DataTable({
   groups,
-  env,
   activeId,
   onRowClick,
-  onRowAction,
+  onCopyYaml,
   onClearFilters,
   emptyState,
 }: DataTableProps) {
-  // 整张表只保留一个 Tab 停靠点：键盘停留的行 → 打开详情的行 → 首行。
-  const [focusedId, setFocusedId] = useState<string | null>(null)
+  // 表头固定在滚动区之外，滚动条浮在内容之上（OverlayScroll）：内容与表头等宽，
+  // 两张 table 共用一份 colgroup 就天然对齐；行分隔线也能铺到面板右边缘。
+  // 整张表只保留一个 Tab 停靠点：键盘停留的行 → 当前选中行 → 首行。
+  const [focusedId, setFocusedId] = React.useState<string | null>(null)
+  const ids = groups.map((group) => group.id)
   const tabStopId =
-    focusedId && groups.some((group) => group.id === focusedId)
+    focusedId && ids.includes(focusedId)
       ? focusedId
-      : groups.some((group) => group.id === activeId)
+      : ids.includes(activeId ?? "")
         ? activeId
-        : (groups[0]?.id ?? null)
+        : (ids[0] ?? null)
 
   const onRowKeyDown = (
-    event: KeyboardEvent<HTMLTableRowElement>,
+    event: React.KeyboardEvent<HTMLTableRowElement>,
     id: string
   ) => {
-    const target = event.target as HTMLElement
-    if (target.closest("button")) return
+    if ((event.target as HTMLElement).closest("button")) return
 
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
-      const row = event.currentTarget
-      const rows = Array.from(
-        row.parentElement?.querySelectorAll<HTMLTableRowElement>(
+      const nodes = Array.from(
+        event.currentTarget.parentElement?.querySelectorAll<HTMLTableRowElement>(
           "tr[data-group-id]"
         ) ?? []
       )
-      const index = rows.indexOf(row)
-      rows[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus()
+      const index = nodes.indexOf(event.currentTarget)
+      nodes[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus()
       return
     }
 
@@ -93,200 +82,164 @@ export function DataTable({
   }
 
   return (
-    <div className="cat-table-scroll">
-      <table className="cat-table">
-        <colgroup>
-          <col />
-          <col className="cat-col-file" />
-          <col className="cat-col-form" />
-          <col className="cat-col-binding" />
-          <col className="cat-col-check" />
-          <col className="cat-col-source" />
-          <col className="cat-col-updated" />
-          <col className="cat-col-actions" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th>数据组</th>
-            <th className="cat-col-file">文件</th>
-            <th className="cat-col-form">形态 / 条数</th>
-            <th className="cat-col-binding">绑定测试</th>
-            <th className="cat-col-check">校验</th>
-            <th className="cat-col-source">来源</th>
-            <th className="cat-col-updated">Git</th>
-            <th>
-              <span className="cat-sr-only">操作</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {groups.length === 0 ? (
-            <tr className="cat-empty-row">
-              <td colSpan={8}>
-                <div className="cat-empty">
-                  <span className="cat-empty-icon">
-                    <FileTextIcon aria-hidden="true" />
-                  </span>
-                  <strong>{emptyState?.title ?? "没有匹配的数据组"}</strong>
-                  <span>{emptyState?.hint ?? "试试调整搜索、状态或数据来源"}</span>
-                  <button
-                    type="button"
-                    className="cat-btn cat-btn-outline cat-btn-sm"
-                    onClick={emptyState?.onAction ?? onClearFilters}
-                  >
-                    {emptyState?.actionLabel ?? "清除筛选"}
-                  </button>
-                </div>
-              </td>
+    <div className="cat-data-list flex min-h-0 flex-1 flex-col">
+      {/* 表头独立于滚动区：滚动条不再压住「数据组」那一条。 */}
+      <div className="cat-data-head">
+        <table className="cat-data-table">
+          <colgroup>
+            <col />
+            <col className="cat-col-actions" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>数据组</th>
+              <th>
+                <span className="sr-only">操作</span>
+              </th>
             </tr>
-          ) : (
-            groups.map((group) => {
-              const binding = group.bindings[0]
-              const secrets = secretFields(group)
-              return (
-                <tr
-                  key={group.id}
-                  data-group-id={group.id}
-                  tabIndex={group.id === tabStopId ? 0 : -1}
-                  aria-current={activeId === group.id ? "true" : undefined}
-                  onFocus={() => setFocusedId(group.id)}
-                  className={activeId === group.id ? "selected" : undefined}
-                  onClick={() => onRowClick(group.id)}
-                  onKeyDown={(event) => onRowKeyDown(event, group.id)}
-                >
-                  <td>
-                    <div className="cat-group-name">
-                      <span
-                        className="cat-name-text"
-                        title={`${group.id} · ${group.fields.length} 个字段 · ${
-                          group.desc || "未填写说明"
-                        }`}
-                      >
-                        {group.group}
-                      </span>
-                      {group.draft ? (
-                        <span className="cat-tag-draft">草稿</span>
-                      ) : null}
-                      {secrets.length ? <SecretMark /> : null}
-                    </div>
-                  </td>
+          </thead>
+        </table>
+      </div>
 
-                  <td className="cat-col-file">
-                    <span className="cat-cell-file" title={group.path}>
-                      <code>{group.file}</code>
+      <OverlayScroll className="min-h-0 flex-1" scrollClassName="cat-data-scroll">
+        <table className="cat-data-table">
+          <colgroup>
+            <col />
+            <col className="cat-col-actions" />
+          </colgroup>
+          <tbody>
+            {groups.length === 0 ? (
+              <tr>
+                <td colSpan={2} className="h-[240px]!">
+                  <div className="flex flex-col items-center justify-center gap-1.5 text-xs whitespace-normal text-muted-foreground/70">
+                    <span className="mb-0.5 grid size-9 place-items-center rounded-full bg-muted text-muted-foreground/80">
+                      <SearchIcon className="size-4.5" aria-hidden="true" />
                     </span>
-                  </td>
-
-                  <td className="cat-col-form">
-                    <span className="cat-form-cell">
-                      <FormTag form={group.form} />
-                      <span className="cat-cell-note">{group.rows.length} 条</span>
+                    <strong className="text-xs font-medium text-foreground/80">
+                      {emptyState?.title ?? "没有匹配的数据组"}
+                    </strong>
+                    <span className="text-center">
+                      {emptyState?.hint ?? "试试调整搜索、状态或数据来源"}
                     </span>
-                  </td>
-
-                  <td className="cat-col-binding">
-                    {binding ? (
-                      <span
-                        className="cat-bind-cell"
-                        title={`${binding.testFile}::${binding.className}::${binding.testName}（第 ${binding.markerLine} 行）`}
-                      >
-                        <LinkIcon aria-hidden="true" />
-                        <span className="cat-bind-name">{binding.className}</span>
-                      </span>
-                    ) : (
-                      <OrphanTag />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="mt-1 h-7 text-xs"
+                      onClick={emptyState?.onAction ?? onClearFilters}
+                    >
+                      {emptyState?.actionLabel ?? "清除筛选"}
+                    </Button>
+                  </div>
+                </td>
+              </tr>
+            ) : (
+              groups.map((group, index) => {
+                const masked = secretFields(group).length > 0
+                const binding = group.bindings[0]
+                const isActive = activeId === group.id
+                return (
+                  <tr
+                    key={group.id}
+                    data-group-id={group.id}
+                    tabIndex={group.id === tabStopId ? 0 : -1}
+                    aria-current={isActive ? "true" : undefined}
+                    onFocus={() => setFocusedId(group.id)}
+                    onClick={(event) => {
+                      if ((event.target as HTMLElement).closest("button")) return
+                      onRowClick(group.id)
+                    }}
+                    onKeyDown={(event) => onRowKeyDown(event, group.id)}
+                    className={cn(
+                      "group",
+                      index % 2 === 1 && "cat-data-row-alt",
+                      isActive && "cat-data-row-selected"
                     )}
-                  </td>
-
-                  <td className="cat-col-check">
-                    <CheckChip group={group} />
-                  </td>
-
-                  <td className="cat-col-source">
-                    <SourceChips sources={group.sources} active={env} />
-                  </td>
-
-                  <td className="cat-col-updated">
-                    <GitStateCell state={group.git} draft={group.draft} />
-                  </td>
-
-                  <td>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
+                  >
+                    <td className="min-w-0">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="cat-mono min-w-0 truncate text-xs font-medium text-foreground"
+                          title={`${group.id}\n${group.fields.length} 个字段\n${
+                            group.desc || "未填写说明"
+                          }`}
+                        >
+                          {group.group}
+                        </span>
+                        {group.draft ? (
+                          <span className="inline-flex h-4 shrink-0 items-center rounded border border-violet-border bg-violet-soft px-1 text-[10px] leading-none font-medium text-violet">
+                            草稿
+                          </span>
+                        ) : null}
+                        <span
+                          className="shrink-0 rounded border border-border bg-muted/40 px-1 text-[10px] tabular-nums text-muted-foreground"
+                          title={`${group.rows.length} 条参数`}
+                        >
+                          {group.rows.length} 行
+                        </span>
+                        {binding ? (
+                          <span
+                            role="img"
+                            aria-label={`${group.bindings.length} 处测试引用`}
+                            title={`${binding.testFile}::${binding.className}::${binding.testName}`}
+                            className="inline-flex shrink-0"
+                          >
+                            <LinkIcon
+                              className="size-3 text-info"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        ) : (
+                          <span
+                            role="img"
+                            aria-label="没有测试引用"
+                            title="未绑定测试"
+                            className="inline-flex shrink-0"
+                          >
+                            <Link2OffIcon
+                              className="size-3 text-muted-foreground/50"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        )}
+                        {masked ? (
+                          <span
+                            role="img"
+                            aria-label="含明文凭据"
+                            title="含明文凭据，详情默认遮罩"
+                            className="inline-flex shrink-0"
+                          >
+                            <ShieldAlertIcon
+                              className="size-3 text-critical"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="flex items-center justify-end">
                         <button
                           type="button"
-                          className="cat-row-more"
-                          aria-label={`更多操作：${group.group}`}
-                          title="更多操作"
-                          onClick={(event) => event.stopPropagation()}
+                          aria-label={`复制 ${group.group} 的 YAML 片段`}
+                          title="复制 YAML 片段（凭据已遮罩）"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            onCopyYaml(group)
+                          }}
+                          className="grid size-6 place-items-center rounded-md text-muted-foreground/60 opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-info-soft hover:text-info focus-visible:opacity-100"
                         >
-                          <MoreHorizontalIcon aria-hidden="true" />
+                          <CopyIcon className="size-3.5" aria-hidden="true" />
                         </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="end"
-                        sideOffset={4}
-                        className="cat-menu cat-row-menu"
-                      >
-                        <DropdownMenuItem
-                          className="cat-menu-item"
-                          onSelect={() => onRowAction(group.id, "rows")}
-                        >
-                          <Rows3Icon aria-hidden="true" />
-                          查看参数行
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="cat-menu-item"
-                          onSelect={() => onRowAction(group.id, "bindings")}
-                        >
-                          <LinkIcon aria-hidden="true" />
-                          查看引用测试
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="cat-menu-item"
-                          onSelect={() => onRowAction(group.id, "check")}
-                        >
-                          <ActivityIcon aria-hidden="true" />
-                          校验这个组
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator className="cat-menu-sep" />
-                        <DropdownMenuItem
-                          className="cat-menu-item"
-                          onSelect={() => onRowAction(group.id, "copy")}
-                        >
-                          <CopyIcon aria-hidden="true" />
-                          复制 file#group
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="cat-menu-item"
-                          onSelect={() => onRowAction(group.id, "yaml")}
-                        >
-                          <FileCode2Icon aria-hidden="true" />
-                          复制 YAML 片段
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="cat-menu-item"
-                          onSelect={() => onRowAction(group.id, "copy-path")}
-                        >
-                          <FileCode2Icon aria-hidden="true" />
-                          复制文件路径
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="cat-menu-item"
-                          onSelect={() => onRowAction(group.id, "log")}
-                        >
-                          <GitBranchIcon aria-hidden="true" />
-                          复制 git log 命令
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </td>
-                </tr>
-              )
-            })
-          )}
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })
+            )}
         </tbody>
-      </table>
+        </table>
+      </OverlayScroll>
     </div>
   )
 }

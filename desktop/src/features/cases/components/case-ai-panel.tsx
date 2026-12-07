@@ -162,7 +162,7 @@ export function CaseAiPanel({
         open ? "flex" : "hidden"
       )}
     >
-      <div className="flex h-11 flex-none items-center gap-2 border-b border-border px-3">
+      <div className="flex h-[46px] flex-none items-center gap-2 border-b border-border px-3">
         <span className="grid size-6 shrink-0 place-items-center rounded-md bg-gradient-to-br from-zinc-700 to-zinc-950 text-white shadow-xs">
           <SparklesIcon className="size-3.5" aria-hidden="true" />
         </span>

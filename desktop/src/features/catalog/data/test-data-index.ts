@@ -1,43 +1,26 @@
 import type {
   DataGroup,
-  DataSourceKey,
-  GroupForm,
   ParamRow,
   TestBinding,
 } from "../types"
 import { gitStateOf } from "../../git/lib/git-assets"
 import { analyzeGroup } from "../lib/data-issues"
+import type { RawBinding, RawDataGroup } from "../../snapshot/types"
+import type { GitFileState } from "../../git/types"
 
 /**
  * 只读索引快照。
  *
  * 内容与 `engine/test_data/test_cases/*.yaml` 一致（4 个文件 / 9 个 group /
  * 19 条参数行），绑定关系取自 `engine/tests/api/test_example.py` 的
- * `@pytest.mark.yaml_data`。正式实现应由 sidecar 扫描目录返回同样的结构；
- * 当前桌面端没有 sidecar，所以先内嵌快照。
+ * `@pytest.mark.yaml_data`。这里保留的是**构建期**的那一份；运行期刷新由
+ * `reload_snapshot` 命令返回同样形状的数据，两者走同一个派生函数。
  */
 
-interface RawGroup {
-  file: string
-  group: string
-  position: number
-  form: GroupForm
-  desc: string
-  rows: Record<string, unknown>[]
-  bindings: BindingSeed[]
-  sources: DataSourceKey[]
-}
+type RawGroup = RawDataGroup
+type BindingSeed = RawBinding
 
-interface BindingSeed {
-  testFile: string
-  className: string
-  testName: string
-  markerLine: number
-  params: string[]
-  fixtures: string[]
-}
-
-const RAW_GROUPS: RawGroup[] = [
+const DEFAULT_GROUPS: RawGroup[] = [
   {
     file: "api_user_cases.yaml",
     group: "create_user",
@@ -300,9 +283,19 @@ function toRows(group: string, rows: Record<string, unknown>[]): ParamRow[] {
   })
 }
 
-export function createTestDataIndex(): DataGroup[] {
-  return RAW_GROUPS.map((raw) => {
-    const fields = Object.keys(raw.rows[0] ?? {})
+/** 构建数据页索引的输入；缺省用编译进 bundle 的生成文件。 */
+export interface TestDataIndexInput {
+  groups?: RawGroup[]
+  /** 运行时快照的 Git 文件状态；缺省读模块内的生成快照。 */
+  gitFiles?: Record<string, GitFileState>
+}
+
+export function createTestDataIndex(
+  input: TestDataIndexInput = {}
+): DataGroup[] {
+  const groups = input.groups ?? DEFAULT_GROUPS
+  return groups.map((raw) => {
+    const fields = raw.fields ?? Object.keys(raw.rows[0] ?? {})
     const path = `engine/test_data/test_cases/${raw.file}`
     const base: DataGroup = {
       id: `${raw.file}#${raw.group}`,
@@ -317,7 +310,7 @@ export function createTestDataIndex(): DataGroup[] {
       bindings: raw.bindings.map((seed) => toBinding(seed, fields)),
       issues: [],
       sources: raw.sources,
-      git: gitStateOf(path),
+      git: gitStateOf(path, input.gitFiles),
     }
     return { ...base, issues: analyzeGroup(base) }
   })

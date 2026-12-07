@@ -10,15 +10,28 @@ import { toast as sonnerToast } from "sonner"
 
 import type { ShellRecentRun } from "@/components/app-sidebar"
 import { CaseAiPanel } from "./components/case-ai-panel"
-import { CaseDetailSheet } from "./components/case-detail-sheet"
+import { CaseCodePanel } from "./components/case-code-panel"
 import { CaseModuleTree } from "./components/case-module-tree"
-import { CasePageHead } from "./components/case-page-head"
+import { CaseDetailPanel } from "./components/case-navigation-panel"
+import { CasePageHead, CaseSnapshotChip } from "./components/case-page-head"
 import { CaseTable } from "./components/case-table"
-import { CaseToolbar } from "./components/case-toolbar"
+import { CaseFacetBar, CaseToolbar } from "./components/case-toolbar"
+import { PaneResizer } from "@/components/pane-resizer"
 import { buildFacts } from "./data/case-ai"
 import { STATE_LABEL } from "./data/case-labels"
 import { countGitFilters } from "../git/lib/git-assets"
+import { GitRepoChip } from "../git/components/git-repo-chip"
 import type { GitFilter } from "../git/types"
+import {
+  SnapshotErrorBar,
+  SnapshotRefreshButton,
+} from "../snapshot/components/snapshot-controls"
+import {
+  dismissError,
+  isSnapshotStale,
+  reload,
+  useSnapshotState,
+} from "../snapshot/store"
 import { copyText } from "./lib/clipboard"
 import { MAX_BATCH_CASES, nodeidCommand, pytestCommand } from "./lib/case-command"
 import {
@@ -37,17 +50,74 @@ import {
 } from "./lib/case-health"
 import type {
   BoundFilter,
-  CaseAction,
   CaseFilters,
   CaseQuick,
-  CaseTab,
-  DetailTab,
   SkipKind,
   SortKey,
 } from "./types"
 import "./case-page.css"
 
 const PAGE_SIZE = 100
+const MODULE_WIDTH_KEY = "case-module-width"
+const MODULE_COLLAPSED_KEY = "case-module-collapsed-v2"
+const MODULE_WIDTH_MIN = 160
+const MODULE_WIDTH_MAX = 320
+
+// 代码 / 导航 / 详情两处分隔条。宽度存成比例，窗口缩放时按比例伸缩，
+// 不会像固定像素那样把某一栏挤没；双击恢复 CSS 默认布局。
+const CODE_SHARE_KEY = "case-code-share"
+const NAV_SHARE_KEY = "case-nav-share"
+const CODE_SHARE_MIN = 0.24
+const CODE_SHARE_MAX = 0.68
+const NAV_SHARE_MIN = 0.22
+const NAV_SHARE_MAX = 0.78
+const CODE_WIDTH_MIN = 240
+const NAV_AREA_WIDTH_MIN = 340
+const NAV_WIDTH_MIN = 160
+const DETAIL_WIDTH_MIN = 160
+
+function readShare(key: string, min: number, max: number): number | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return null
+    const value = Number(raw)
+    if (!Number.isFinite(value)) return null
+    return Math.max(min, Math.min(max, value))
+  } catch {
+    // 隐私模式 / 存储被禁用时退回 CSS 默认宽度。
+    return null
+  }
+}
+
+function readModuleWidth(): number | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = window.localStorage.getItem(MODULE_WIDTH_KEY)
+    if (!raw) return null
+    const value = Number(raw)
+    if (!Number.isFinite(value)) return null
+    return Math.max(
+      MODULE_WIDTH_MIN,
+      Math.min(MODULE_WIDTH_MAX, Math.round(value))
+    )
+  } catch {
+    // 隐私模式 / 存储被禁用时退回 CSS 默认宽度。
+    return null
+  }
+}
+
+function readModuleCollapsed(): boolean {
+  if (typeof window === "undefined") return false
+  try {
+    const raw = window.localStorage.getItem(MODULE_COLLAPSED_KEY)
+    if (raw !== null) return raw === "1"
+    // 左右结构在最小窗口下先收起模块树，给代码列留出可读宽度。
+    return window.innerWidth < 1100
+  } catch {
+    return false
+  }
+}
 
 const INITIAL_FILTERS: CaseFilters = {
   tab: "all",
@@ -71,8 +141,12 @@ export type CaseManagementPageProps = {
   /** 回填侧栏计数，保证导航数字与列表同源。 */
   onCountChange: (count: number) => void
   onRecentRunsChange: (runs: ShellRecentRun[]) => void
+  /** 回填侧栏“仓库”分组：Git 快照 + 索引来源。 */
+  onNavStatusChange: (node: React.ReactNode) => void
   /** 跳到测试数据页，可选定位到某个 YAML group。 */
   onOpenCatalog?: (target?: { file: string; group: string }) => void
+  /** 从数据页「引用测试」卡片跳过来的定位目标（用例 id）。 */
+  focus?: { caseId: string } | null
 }
 
 export default function CaseManagementPage({
@@ -83,9 +157,25 @@ export default function CaseManagementPage({
   onOpenSettings,
   onCountChange,
   onRecentRunsChange,
+  onNavStatusChange,
   onOpenCatalog,
+  focus,
 }: CaseManagementPageProps) {
-  const [index] = React.useState(() => createCaseIndex())
+  // 索引来自快照：未刷新过时就是编译进 bundle 的那份，刷新成功后整批换新。
+  const snapshotState = useSnapshotState()
+  const index = React.useMemo(
+    () =>
+      createCaseIndex(
+        snapshotState.snapshot
+          ? {
+              rows: snapshotState.snapshot.cases.rows,
+              meta: snapshotState.snapshot.cases.meta,
+              gitFiles: snapshotState.snapshot.git.files,
+            }
+          : undefined
+      ),
+    [snapshotState.snapshot]
+  )
   const items = index.items
 
   const counts = React.useMemo(() => countsOf(items), [items])
@@ -97,20 +187,32 @@ export default function CaseManagementPage({
   const [filters, setFilters] = React.useState<CaseFilters>(INITIAL_FILTERS)
   const [page, setPage] = React.useState(0)
   const [checked, setChecked] = React.useState<Set<string>>(() => new Set())
-  // 列表内展开的源码行：按 nodeid 记录，翻页/筛选后仍保留。
-  const [expandedSource, setExpandedSource] = React.useState<Set<string>>(
-    () => new Set()
+  // 用例模块树：拖拽调宽 / 收起；宽度为 null 时沿用 CSS 默认值。
+  const [moduleWidth, setModuleWidth] = React.useState<number | null>(
+    readModuleWidth
+  )
+  const [moduleCollapsed, setModuleCollapsed] =
+    React.useState<boolean>(readModuleCollapsed)
+  // 代码列 / 导航列占各自容器的比例；null 表示沿用 CSS 默认布局。
+  const [codeShare, setCodeShare] = React.useState<number | null>(() =>
+    readShare(CODE_SHARE_KEY, CODE_SHARE_MIN, CODE_SHARE_MAX)
+  )
+  const [navShare, setNavShare] = React.useState<number | null>(() =>
+    readShare(NAV_SHARE_KEY, NAV_SHARE_MIN, NAV_SHARE_MAX)
   )
   const [expanded, setExpanded] = React.useState<Set<string>>(
     () => new Set(tree.map((dir) => dir.path))
   )
 
   const [activeId, setActiveId] = React.useState<string | null>(null)
-  const [detailOpen, setDetailOpen] = React.useState(false)
-  const [detailTab, setDetailTab] = React.useState<DetailTab>("overview")
+  // 再次点击已选中的用例时递增，代码面板据此滚回该用例首行。
+  const [codeLocate, setCodeLocate] = React.useState(0)
 
   const searchRef = React.useRef<HTMLInputElement>(null)
-  const focusTimer = React.useRef<number | null>(null)
+  const codeRef = React.useRef<HTMLDivElement>(null)
+  const navAreaRef = React.useRef<HTMLDivElement>(null)
+  const navRef = React.useRef<HTMLDivElement>(null)
+  const handledFocus = React.useRef<CaseManagementPageProps["focus"]>(null)
 
   const notify = React.useCallback(
     (message: string, kind?: "warn") => {
@@ -129,6 +231,27 @@ export default function CaseManagementPage({
     },
     [notify]
   )
+
+  // 刷新是全局操作：一次替换用例、源码、测试数据与 Git，页面只负责给反馈。
+  const refreshAll = React.useCallback(async () => {
+    const result = await reload()
+    if (!result.ok) return
+    const { meta, rows } = result.snapshot.cases
+    // 刷新后对账：已消失的选中与勾选必须丢弃，否则详情会停在幽灵用例上。
+    // 放在事件里而不是 effect 里：只有刷新会改变 id 集合，不需要每次渲染都检查。
+    const known = new Set(rows.map((row) => row.id))
+    setChecked((prev) => {
+      const next = new Set([...prev].filter((id) => known.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+    if (activeId && !known.has(activeId)) {
+      setActiveId(null)
+      notify("原选中用例已不存在，已回到当前列表首条", "warn")
+    }
+    setPage(0)
+    if (result.snapshot.unchanged) notify("已是最新 · 无变更")
+    else notify(`已刷新 · ${meta.caseCount} 条用例 / ${meta.fileCount} 文件`)
+  }, [activeId, notify])
 
   const visible = React.useMemo(
     () => applyCaseFilters(items, filters),
@@ -152,10 +275,40 @@ export default function CaseManagementPage({
     [visible, currentPage]
   )
 
-  const activeCase = React.useMemo(
-    () => items.find((item) => item.id === activeId) ?? null,
-    [items, activeId]
-  )
+  const activeCase = React.useMemo(() => {
+    if (activeId) return items.find((item) => item.id === activeId) ?? null
+    // 左右结构里代码列常驻：尚未点选时默认展示当前筛选结果的第一条。
+    return visible[0] ?? null
+  }, [items, activeId, visible])
+
+  // 数据页「引用测试」卡片反向跳转：先清掉可能挡住目标的筛选，再按排序后的
+  // 全量位置翻页选中（目标可能不在第一页）。focus 是父级每次跳转新建的对象，
+  // 只能靠 identity 判断「又跳了一次」；放到 rAF 里执行，避免同步阶段级联渲染。
+  React.useEffect(() => {
+    if (!focus || handledFocus.current === focus) return
+    handledFocus.current = focus
+    const target = items.find((item) => item.id === focus.caseId) ?? null
+    const frame = window.requestAnimationFrame(() => {
+      if (!target) {
+        notify(
+          "用例索引里没有这条用例 · 可能已删除，重新生成索引后再试",
+          "warn"
+        )
+        return
+      }
+      const nextFilters: CaseFilters = { ...INITIAL_FILTERS, sort: filters.sort }
+      const ordered = sortCases(items, nextFilters.sort)
+      const position = ordered.findIndex((item) => item.id === target.id)
+      setFilters(nextFilters)
+      setPage(position >= 0 ? Math.floor(position / PAGE_SIZE) : 0)
+      setActiveId(target.id)
+      // 左侧代码面板按 locateSignal 滚回该用例首行，与再次点选行为一致。
+      setCodeLocate((value) => value + 1)
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [filters.sort, focus, items, notify])
+
+
   const checkedCases = React.useMemo(
     () => items.filter((item) => checked.has(item.id)),
     [items, checked]
@@ -166,8 +319,8 @@ export default function CaseManagementPage({
     [visible]
   )
   const hiddenChecked = React.useMemo(
-    () => [...checked].filter((id) => !visibleIdSet.has(id)).length,
-    [checked, visibleIdSet]
+    () => checkedCases.filter((item) => !visibleIdSet.has(item.id)).length,
+    [checkedCases, visibleIdSet]
   )
 
   // 从 AI 面板打开的用例可能被当前筛选排除：此时用全量做翻页上下文。
@@ -218,14 +371,18 @@ export default function CaseManagementPage({
   const syncActive = React.useCallback(
     (rows: readonly { id: string }[]) => {
       if (!activeId) return
-      if (rows.some((item) => item.id === activeId)) return
-      setDetailTab("overview")
+      const index = rows.findIndex((item) => item.id === activeId)
+      if (index >= 0) {
+        // 筛选后把列表带到当前用例所在页，右侧导航与左侧代码保持对应。
+        setPage(Math.floor(index / PAGE_SIZE))
+        return
+      }
       if (!rows.length) {
-        setDetailOpen(false)
         setActiveId(null)
         return
       }
       setActiveId(rows[0].id)
+      setPage(0)
     },
     [activeId]
   )
@@ -263,13 +420,16 @@ export default function CaseManagementPage({
     })
   }
 
-  const toggleGit = (filter: GitFilter) => {
-    applyFilters({
-      git: filters.git.includes(filter)
-        ? filters.git.filter((item) => item !== filter)
-        : [...filters.git, filter],
-    })
-  }
+  const toggleGit = React.useCallback(
+    (filter: GitFilter) => {
+      applyFilters({
+        git: filters.git.includes(filter)
+          ? filters.git.filter((item) => item !== filter)
+          : [...filters.git, filter],
+      })
+    },
+    [applyFilters, filters.git]
+  )
 
   const setBound = (bound: BoundFilter) => applyFilters({ bound })
 
@@ -426,29 +586,29 @@ export default function CaseManagementPage({
     }
   }
 
-  const openCase = React.useCallback((id: string) => {
-    setActiveId(id)
-    setDetailTab("overview")
-    setDetailOpen(true)
-  }, [])
+  const selectCase = React.useCallback(
+    (id: string) => {
+      // 已经是当前用例：再点一次不是重复选中，而是把左侧代码滚到它的首行。
+      if (activeCase?.id === id) {
+        setCodeLocate((value) => value + 1)
+        return
+      }
+      setActiveId(id)
+    },
+    [activeCase?.id]
+  )
 
   const stepCase = (delta: number) => {
     if (activeIndex < 0) return
     const target = navigationCases[activeIndex + delta]
     if (!target) return
     setActiveId(target.id)
-    if (focusTimer.current !== null) window.clearTimeout(focusTimer.current)
-    focusTimer.current = window.setTimeout(() => {
-      focusTimer.current = null
-      const selector =
-        delta > 0
-          ? '[aria-label="下一条用例"]:not([disabled])'
-          : '[aria-label="上一条用例"]:not([disabled])'
-      const next =
-        document.querySelector<HTMLButtonElement>(selector) ??
-        document.querySelector<HTMLButtonElement>('[aria-label="关闭详情"]')
-      next?.focus()
-    }, 30)
+    // 上一条 / 下一条可能跨页：把表格切到目标行所在页，选中行保持可见。
+    const visibleIndex = visible.findIndex((item) => item.id === target.id)
+    if (visibleIndex >= 0) {
+      const targetPage = Math.floor(visibleIndex / PAGE_SIZE)
+      setPage((prev) => (prev === targetPage ? prev : targetPage))
+    }
   }
 
   const toggleChecked = (id: string) => {
@@ -459,15 +619,6 @@ export default function CaseManagementPage({
       return next
     })
   }
-
-  const toggleSource = React.useCallback((id: string) => {
-    setExpandedSource((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }, [])
 
   const toggleAll = () => {
     const ids = pageRows.map((item) => item.id)
@@ -496,51 +647,44 @@ export default function CaseManagementPage({
     copy(command, `已复制 ${checkedCases.length} 条用例的运行命令`)
   }
 
-  const rowAction = (id: string, action: CaseAction) => {
+  // 翻页后选中目标页第一条，左侧代码与右侧导航一起切过去。
+  const goToPage = (nextPage: number) => {
+    const targetPage = Math.max(0, Math.min(pageCount - 1, nextPage))
+    setPage(targetPage)
+    const first = visible[targetPage * PAGE_SIZE]
+    if (first) setActiveId(first.id)
+  }
+
+  // 行内操作只剩「复制运行命令」：nodeid / 路径 / 测试数据入口都在右侧详情，
+  // 再次点击当前行则把代码面板定位回该用例。
+  const copyCommand = (id: string) => {
     const item = items.find((entry) => entry.id === id)
     if (!item) return
-    switch (action) {
-      case "copy-command":
-        copy(nodeidCommand(item), "已复制运行命令")
-        return
-      case "copy-nodeid":
-        copy(item.id, "已复制 nodeid")
-        return
-      case "copy-path":
-        copy(`${item.file}:${item.line}`, "已复制 路径:行")
-        return
-      case "open-source":
-        setActiveId(id)
-        setDetailTab("source")
-        setDetailOpen(true)
-        return
-      case "open-data":
-        if (item.data) openCatalogAt(item.data.file, item.data.group)
-        return
-    }
+    copy(nodeidCommand(item), "已复制运行命令")
   }
 
   const openCatalogAt = (file: string, group: string) => {
-    setDetailOpen(false)
     if (onOpenCatalog) onOpenCatalog({ file, group })
     else notify(`打开测试数据 · ${file}#${group}`, "warn")
   }
 
-  React.useEffect(() => {
-    if (!active) return
-    document.body.classList.toggle("case-sheet-open", detailOpen)
-    return () => document.body.classList.remove("case-sheet-open")
-  }, [active, detailOpen])
-
-  // 源码页的 Sheet 更宽，toast 需要同步避让（见 case-page.css）。
-  React.useEffect(() => {
-    if (!active) return
-    document.body.classList.toggle(
-      "case-source-open",
-      detailOpen && detailTab === "source"
+  const resizeCode = React.useCallback((nextWidth: number) => {
+    const total =
+      (codeRef.current?.getBoundingClientRect().width ?? 0) +
+      (navAreaRef.current?.getBoundingClientRect().width ?? 0)
+    if (total <= 0) return
+    setCodeShare(
+      Math.max(CODE_SHARE_MIN, Math.min(CODE_SHARE_MAX, nextWidth / total))
     )
-    return () => document.body.classList.remove("case-source-open")
-  }, [active, detailOpen, detailTab])
+  }, [])
+
+  const resizeNav = React.useCallback((nextWidth: number) => {
+    const total = navAreaRef.current?.clientWidth ?? 0
+    if (total <= 0) return
+    setNavShare(
+      Math.max(NAV_SHARE_MIN, Math.min(NAV_SHARE_MAX, nextWidth / total))
+    )
+  }, [])
 
   React.useEffect(() => {
     if (!active) return
@@ -548,10 +692,100 @@ export default function CaseManagementPage({
     return () => document.body.classList.remove("case-ai-open")
   }, [active, aiOpen])
 
+  // 模块宽度 / 收起状态跨刷新保留：调过一次后不用每次重来。
+  React.useEffect(() => {
+    try {
+      if (moduleWidth === null) {
+        window.localStorage.removeItem(MODULE_WIDTH_KEY)
+      } else {
+        window.localStorage.setItem(MODULE_WIDTH_KEY, String(moduleWidth))
+      }
+    } catch {
+      // 存储被禁用时只影响持久化，不影响当前布局。
+    }
+  }, [moduleWidth])
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        MODULE_COLLAPSED_KEY,
+        moduleCollapsed ? "1" : "0"
+      )
+    } catch {
+      // 同上。
+    }
+  }, [moduleCollapsed])
+
+  // 代码 / 导航的比例同样跨刷新保留；双击分隔条后删除 key，回到响应式默认。
+  React.useEffect(() => {
+    try {
+      if (codeShare === null) {
+        window.localStorage.removeItem(CODE_SHARE_KEY)
+      } else {
+        window.localStorage.setItem(CODE_SHARE_KEY, String(codeShare))
+      }
+    } catch {
+      // 存储被禁用时只影响持久化，不影响当前布局。
+    }
+  }, [codeShare])
+
+  React.useEffect(() => {
+    try {
+      if (navShare === null) {
+        window.localStorage.removeItem(NAV_SHARE_KEY)
+      } else {
+        window.localStorage.setItem(NAV_SHARE_KEY, String(navShare))
+      }
+    } catch {
+      // 同上。
+    }
+  }, [navShare])
+
   // 外壳的侧栏计数与最近运行只消费页面数据，避免导航里再写死一份。
   React.useEffect(() => {
     onCountChange(index.meta.caseCount)
   }, [onCountChange, index.meta.caseCount])
+
+  // 仓库状态（分支 / 未提交计数 / 索引来源）渲染到侧栏底部：它描述的是仓库与
+  // 索引的现状，不属于本页操作，页头因此只剩标题与工具栏。
+  const navStatus = React.useMemo(
+    () => (
+      <>
+        <GitRepoChip
+          scopeLabel="条用例"
+          counts={gitCounts}
+          fileCount={index.meta.fileCount}
+          activeGit={filters.git}
+          onToggleGit={toggleGit}
+          onClearGit={clearGit}
+          onShowUnsubmitted={showUnsubmitted}
+          onCopy={copy}
+          compact
+        />
+        <CaseSnapshotChip
+          meta={index.meta}
+          onCopy={copy}
+          compact
+          refreshing={snapshotState.status === "refreshing"}
+          stale={isSnapshotStale(snapshotState)}
+        />
+      </>
+    ),
+    [
+      clearGit,
+      copy,
+      filters.git,
+      gitCounts,
+      index.meta,
+      showUnsubmitted,
+      snapshotState,
+      toggleGit,
+    ]
+  )
+
+  React.useEffect(() => {
+    onNavStatusChange(navStatus)
+  }, [navStatus, onNavStatusChange])
 
   const recentRuns = React.useMemo<ShellRecentRun[]>(() => {
     const withRun = items.filter((item) => item.lastRun)
@@ -576,12 +810,31 @@ export default function CaseManagementPage({
     onRecentRunsChange(recentRuns)
   }, [onRecentRunsChange, recentRuns])
 
-  React.useEffect(
-    () => () => {
-      if (focusTimer.current !== null) window.clearTimeout(focusTimer.current)
-    },
-    []
-  )
+  // 源码面板打开、翻页或上/下条切换后，保证选中的行仍在表格视口内。
+  // 只滚表格自己的纵向容器：scrollIntoView 会连带滚动 overflow-hidden 的外壳，
+  // 在 1100px 附近会把整页内容横向推歪。
+  React.useEffect(() => {
+    if (!activeId) return
+    const frame = window.requestAnimationFrame(() => {
+      const scroller = document.querySelector<HTMLElement>(".case-table-scroll")
+      const row = scroller?.querySelector<HTMLElement>(
+        `tr[data-case-id="${CSS.escape(activeId)}"]`
+      )
+      if (!scroller || !row) return
+      const rowRect = row.getBoundingClientRect()
+      const viewRect = scroller.getBoundingClientRect()
+      // 表头是 sticky 的，行滚到容器顶部会被表头盖住，留出表头高度。
+      const stickyHead =
+        scroller.querySelector("thead")?.getBoundingClientRect().height ?? 0
+      const visibleTop = viewRect.top + stickyHead
+      if (rowRect.top < visibleTop) {
+        scroller.scrollTop -= visibleTop - rowRect.top
+      } else if (rowRect.bottom > viewRect.bottom) {
+        scroller.scrollTop += rowRect.bottom - viewRect.bottom
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeId, currentPage])
 
   const hasBeenInactive = React.useRef(false)
   React.useEffect(() => {
@@ -609,7 +862,7 @@ export default function CaseManagementPage({
       const ctrlOrMeta = event.ctrlKey || event.metaKey
 
       if (event.key === "Escape") {
-        if (settingsOpen || detailOpen) return
+        if (settingsOpen) return
         if (aiOpen) {
           const panel = document.getElementById("case-ai-panel")
           if (panel?.contains(document.activeElement)) {
@@ -620,13 +873,7 @@ export default function CaseManagementPage({
         return
       }
 
-      if (
-        event.key === "/" &&
-        !ctrlOrMeta &&
-        !editable &&
-        !settingsOpen &&
-        !detailOpen
-      ) {
+      if (event.key === "/" && !ctrlOrMeta && !editable && !settingsOpen) {
         event.preventDefault()
         focusSearch()
         return
@@ -634,21 +881,28 @@ export default function CaseManagementPage({
 
       if (!ctrlOrMeta || event.altKey) return
 
+      // Ctrl+Shift+R 刷新整包快照；不用 Ctrl+R，避免与窗口/页面刷新混淆。
+      if (event.shiftKey && event.key.toLowerCase() === "r") {
+        event.preventDefault()
+        void refreshAll()
+        return
+      }
+
       if (event.key === ",") {
         event.preventDefault()
-        if (!detailOpen) onOpenSettings()
+        onOpenSettings()
         return
       }
 
       if (event.key.toLowerCase() === "j") {
         event.preventDefault()
-        if (!settingsOpen && !detailOpen) onAiOpenChange(!aiOpen)
+        if (!settingsOpen) onAiOpenChange(!aiOpen)
         return
       }
 
       if (event.key.toLowerCase() === "k") {
         event.preventDefault()
-        if (!settingsOpen && !detailOpen) focusSearch()
+        if (!settingsOpen) focusSearch()
       }
     }
 
@@ -657,52 +911,66 @@ export default function CaseManagementPage({
   }, [
     active,
     aiOpen,
-    detailOpen,
     focusSearch,
     onAiOpenChange,
     onOpenSettings,
+    refreshAll,
     settingsOpen,
   ])
 
   return (
     <>
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col gap-2 p-2">
-          <CasePageHead
-            meta={index.meta}
-            counts={counts}
-            quick={filters.quick}
-            onQuickChange={setQuick}
-            fileCount={index.meta.fileCount}
-            gitCounts={gitCounts}
-            activeGit={filters.git}
-            onToggleGit={toggleGit}
-            onClearGit={clearGit}
-            onShowUnsubmitted={showUnsubmitted}
-            onCopy={copy}
-          />
-
+      {/* 壳层间距：块与块之间 3px，与窗口左（侧栏容器）/右（本行 pr-1）/下边 4px，顶部贴标题栏。 */}
+      <div className="flex min-h-0 min-w-0 flex-1 gap-[3px] pr-1">
+        <div className="flex min-w-0 flex-1 flex-col pt-0 pb-1 pl-[3px]">
+          {/* 与测试数据页一致：页面标题与按钮紧随工具栏，同一张卡片包住。 */}
           <section
             aria-label="用例列表"
-            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border bg-background shadow-xs"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[6px] border border-border bg-background shadow-xs"
           >
-            <CaseToolbar
+            <CasePageHead>
+              <CaseToolbar
+                filters={filters}
+                counts={counts}
+                gitCounts={gitCounts}
+                markers={markers}
+                skipKinds={skipKinds}
+                searchRef={searchRef}
+                onQuickChange={setQuick}
+                onSearchChange={(q) => applyFilters({ q })}
+                onToggleMarker={toggleMarker}
+                onToggleSkipKind={toggleSkipKind}
+                onToggleGit={toggleGit}
+                onBoundChange={setBound}
+                onClearFacets={clearFacets}
+                onSortChange={(sort: SortKey) => applyFilters({ sort })}
+                trailing={
+                  <SnapshotRefreshButton
+                    status={snapshotState.status}
+                    attempt={snapshotState.attempt}
+                    onReload={() => void refreshAll()}
+                  />
+                }
+              />
+            </CasePageHead>
+
+            {snapshotState.error ? (
+              <SnapshotErrorBar
+                failure={snapshotState.error}
+                onRetry={() => void refreshAll()}
+                onDismiss={dismissError}
+              />
+            ) : null}
+
+            <CaseFacetBar
               filters={filters}
-              counts={counts}
-              gitCounts={gitCounts}
-              markers={markers}
               skipKinds={skipKinds}
-              searchRef={searchRef}
-              onTabChange={(tab: CaseTab) => applyFilters({ tab })}
               onQuickChange={setQuick}
-              onSearchChange={(q) => applyFilters({ q })}
               onToggleMarker={toggleMarker}
               onToggleSkipKind={toggleSkipKind}
               onToggleGit={toggleGit}
               onBoundChange={setBound}
-              onClearFacets={clearFacets}
               onClearAll={clearAll}
-              onSortChange={(sort: SortKey) => applyFilters({ sort })}
             />
 
             <div className="flex min-h-0 flex-1">
@@ -713,38 +981,112 @@ export default function CaseManagementPage({
                 expanded={expanded}
                 onSelectScope={selectScope}
                 onToggleDir={toggleDir}
+                width={moduleWidth}
+                collapsed={moduleCollapsed}
+                onWidthChange={setModuleWidth}
+                onToggleCollapsed={() => setModuleCollapsed((value) => !value)}
               />
 
-              <div className="flex min-w-0 flex-1 flex-col">
-                <CaseTable
-                  rows={pageRows}
-                  checked={checked}
-                  activeId={activeId}
-                  sort={filters.sort}
-                  onRowClick={openCase}
-                  onToggleChecked={toggleChecked}
-                  onToggleAll={toggleAll}
-                  onRowAction={rowAction}
-                  onSort={(sort) => applyFilters({ sort })}
-                  onClearFilters={clearAll}
-                  expandedSource={expandedSource}
-                  onToggleSource={toggleSource}
-                  onCopy={copy}
-                  rangeText={rangeText}
-                  pageLabel={pageLabel}
-                  canPrev={currentPage > 0}
-                  canNext={currentPage < pageCount - 1}
-                  onPrevPage={() => setPage((prev) => Math.max(0, prev - 1))}
-                  onNextPage={() =>
-                    setPage((prev) => Math.min(pageCount - 1, prev + 1))
+              <div className="flex min-h-0 min-w-0 flex-1">
+                <div
+                  ref={codeRef}
+                  className="case-code-column relative flex min-h-0 min-w-0 flex-1 flex-col"
+                  style={
+                    codeShare !== null ? { flex: `${codeShare} 1 0` } : undefined
                   }
-                  selectionCount={checked.size}
-                  hiddenCount={hiddenChecked}
-                  onClearSelection={() => setChecked(new Set())}
-                  onCopySelectionCommand={copySelection}
-                  snapshotAt={index.meta.generatedAt}
-                  emptyState={emptyState}
-                />
+                >
+                  <CaseCodePanel
+                    item={activeCase}
+                    onCopy={copy}
+                    locateSignal={codeLocate}
+                  />
+                  <PaneResizer
+                    label="调整用例代码宽度"
+                    targetRef={codeRef}
+                    min={CODE_WIDTH_MIN}
+                    minNext={NAV_AREA_WIDTH_MIN}
+                    onResize={resizeCode}
+                    onReset={() => setCodeShare(null)}
+                  />
+                </div>
+
+                <div
+                  ref={navAreaRef}
+                  className={`case-nav-area flex min-h-0 flex-none border-l border-border${
+                    navShare !== null ? " case-nav-area--split" : ""
+                  }`}
+                  style={
+                    codeShare !== null || navShare !== null
+                      ? ({
+                          ...(codeShare !== null
+                            ? { flex: `${1 - codeShare} 1 0` }
+                            : {}),
+                          ...(navShare !== null
+                            ? {
+                                "--case-nav-weight": navShare,
+                                "--case-detail-weight": 1 - navShare,
+                              }
+                            : {}),
+                        } as React.CSSProperties)
+                      : undefined
+                  }
+                >
+                  <div
+                    ref={navRef}
+                    className="case-nav-column relative flex min-h-0 flex-1 flex-col bg-background"
+                  >
+                    <CaseTable
+                      rows={pageRows}
+                      checked={checked}
+                      activeId={activeCase?.id ?? null}
+                      sort={filters.sort}
+                      onRowClick={selectCase}
+                      onToggleChecked={toggleChecked}
+                      onToggleAll={toggleAll}
+                      onCopyCommand={copyCommand}
+                      onSort={(sort) => applyFilters({ sort })}
+                      onClearFilters={clearAll}
+                      rangeText={rangeText}
+                      pageLabel={pageLabel}
+                      canPrev={currentPage > 0}
+                      canNext={currentPage < pageCount - 1}
+                      onPrevPage={() => goToPage(currentPage - 1)}
+                      onNextPage={() => goToPage(currentPage + 1)}
+                      selectionCount={checkedCases.length}
+                      hiddenCount={hiddenChecked}
+                      onClearSelection={() => setChecked(new Set())}
+                      onCopySelectionCommand={copySelection}
+                      emptyState={emptyState}
+                    />
+                    <PaneResizer
+                      label="调整用例导航与详情宽度"
+                      targetRef={navRef}
+                      min={NAV_WIDTH_MIN}
+                      minNext={DETAIL_WIDTH_MIN}
+                      onResize={resizeNav}
+                      onReset={() => setNavShare(null)}
+                      className="case-nav-resizer"
+                    />
+                  </div>
+
+                  <div className="case-detail-column flex min-h-0 flex-1 flex-col border-l border-border bg-background">
+                    <CaseDetailPanel
+                      item={activeCase}
+                      index={activeIndex}
+                      total={navigationCases.length}
+                      canPrev={activeIndex > 0}
+                      canNext={
+                        activeIndex >= 0 &&
+                        activeIndex < navigationCases.length - 1
+                      }
+                      onPrev={() => stepCase(-1)}
+                      onNext={() => stepCase(1)}
+                      onOpenData={openCatalogAt}
+                      onCopy={copy}
+                      snapshotAt={index.meta.generatedAt}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           </section>
@@ -758,37 +1100,17 @@ export default function CaseManagementPage({
           activeCaseId={activeCase?.id ?? null}
           onOpenCase={(id) => {
             onAiOpenChange(false)
-            openCase(id)
+            selectCase(id)
+            focusRow(id)
           }}
           onOpenSource={(id) => {
             onAiOpenChange(false)
-            setActiveId(id)
-            setDetailTab("source")
-            setDetailOpen(true)
+            selectCase(id)
+            focusRow(id)
           }}
           onCopy={copy}
         />
       </div>
-
-      <CaseDetailSheet
-        open={active && detailOpen && Boolean(activeCase)}
-        onOpenChange={(open) => {
-          if (!open) setDetailOpen(false)
-        }}
-        item={activeCase}
-        detailTab={detailTab}
-        onDetailTabChange={setDetailTab}
-        index={activeIndex}
-        total={navigationCases.length}
-        canPrev={activeIndex > 0}
-        canNext={activeIndex >= 0 && activeIndex < navigationCases.length - 1}
-        onPrev={() => stepCase(-1)}
-        onNext={() => stepCase(1)}
-        onRestoreFocus={() => focusRow(activeId)}
-        onCopy={copy}
-        onOpenData={openCatalogAt}
-        snapshotAt={index.meta.generatedAt}
-      />
     </>
   )
 }
