@@ -40,6 +40,40 @@ def test_plain_text_is_not_over_masked():
     assert mask_sensitive_data(text) == text
 
 
+@pytest.mark.parametrize(
+    ("raw", "secret"),
+    [
+        # 引号里的值可能带空格：旧的无引号规则只遮到第一个空格
+        ('password="my secret pass"', "secret pass"),
+        ("token='a b c'", "a b c"),
+        ("secret: 'x y z'", "y z"),
+        # 连接串（DSN）：既没有敏感 key 也没有 '='，旧规则完全不匹配
+        ("mysql://root:hunter2@10.0.0.1:3306/db", "hunter2"),
+        ("postgres://app:p%40ss@db.local/app", "p%40ss"),
+        ("redis://:s3cret@cache:6379/0", "s3cret"),
+        ("mongodb+srv://u:pw123@cluster.example/db", "pw123"),
+    ],
+)
+def test_masks_quoted_values_and_dsns(raw, secret):
+    masked = mask_sensitive_data(raw)
+    assert secret not in masked
+    assert "***" in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "passwordless: true",
+        "bypass=1",
+        "monkey=banana",
+        "see https://example.com/docs and https://example.com:8443/x",
+        "cost=12.5 keyword=abc",
+    ],
+)
+def test_new_rules_do_not_over_mask(text):
+    assert mask_sensitive_data(text) == text
+
+
 def test_masking_is_idempotent():
     raw = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc"
     once = mask_sensitive_data(raw)

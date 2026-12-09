@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import random
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -77,19 +76,27 @@ def test_reseed_restarts_instance_rng():
     assert [generator.random_int(0, 1000) for _ in range(5)] == first
 
 
-def test_batch_generate_async_preserves_input_order_with_progress():
-    """as_completed 按完成顺序返回；慢任务必须先完成也不能打乱结果顺序。"""
-    counter = iter(range(8))
+def test_batch_generate_async_preserves_input_order_with_progress(monkeypatch):
+    """as_completed 按完成顺序返回；慢任务最后完成也不能打乱结果顺序。
 
-    def generate():
-        index = next(counter)
-        if index == 0:
-            time.sleep(0.05)
-        return index
+    这里把 ``asyncio.to_thread`` 换成受控协程：任务在事件循环里按创建顺序
+    取号、按相反顺序完成，从而**确定性地**证明"结果顺序 = 任务下标顺序"
+    而不是完成顺序。旧写法依赖真实线程抢全局计数器，线程调度一抖就失败。
+    """
+    ordinals = iter(range(8))
+    completed: list[int] = []
+
+    async def fake_to_thread(_fn, *_args, **_kwargs):
+        index = next(ordinals)
+        await asyncio.sleep(0.01 * (8 - index))  # 下标越小越晚完成
+        completed.append(index)
+        return {"value": index}
+
+    monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
 
     result = _run_async(
         DataGenerator.batch_generate_async(
-            {"value": generate},
+            {"value": lambda: 0},
             count=8,
             concurrency=8,
             show_progress=True,
@@ -97,6 +104,8 @@ def test_batch_generate_async_preserves_input_order_with_progress():
     )
 
     assert [record["value"] for record in result] == list(range(8))
+    # 完成顺序与结果顺序确实相反（否则这个用例证明不了任何事）
+    assert completed == list(reversed(range(8)))
 
 
 def test_dict_generation_uses_instance_rng():

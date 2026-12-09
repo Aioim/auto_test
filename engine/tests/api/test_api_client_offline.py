@@ -15,6 +15,8 @@ APIClient 离线单测（不装 responses/requests_mock，不联网）。
 
 from __future__ import annotations
 
+import contextlib
+import inspect
 import json
 from types import SimpleNamespace
 
@@ -90,9 +92,15 @@ class RecordingAllure:
 
     def __init__(self):
         self.attachments: list[str] = []
+        self.steps: list[str] = []
 
     def attach(self, body, name=None, attachment_type=None):
         self.attachments.append(body)
+
+    @contextlib.contextmanager
+    def step(self, title):
+        self.steps.append(title)
+        yield
 
 
 @pytest.fixture
@@ -322,6 +330,31 @@ def test_allure_attachments_omit_request_secrets(client, allure):
     assert "***" in combined
 
 
+def test_request_is_not_decorated_with_allure_step():
+    """回归：``@allure.step`` 会通过 ``func_parameters`` 把实参写进报告
+
+    ``allure_commons`` 的 ``StepContext.__call__`` 会序列化函数的全部实参，
+    ``json={"password": ...}`` 与 ``Authorization`` 会绕过 ``_request_impl``
+    里的脱敏直达 allure-results。request() 必须是普通函数。
+    """
+    assert inspect.isfunction(client_module.APIClient.request)
+
+
+def test_allure_step_title_omits_request_secrets(client, allure):
+    client.session = FakeSession([FakeResponse(payload={"ok": True})])
+
+    client.post(
+        "/login?access_token=url-token-123",
+        json={"username": "alice", "password": "hunter2-secret"},
+        headers={"Authorization": "Bearer bear-token-abc"},
+    )
+
+    assert allure.steps, "request() 应产生一个 allure step"
+    joined = "\n".join(allure.steps)
+    for secret in ("hunter2-secret", "url-token-123", "bear-token-abc"):
+        assert secret not in joined
+
+
 def test_close_closes_underlying_session(client):
     client.session = FakeSession()
 
@@ -359,3 +392,32 @@ def test_bearer_opaque_token_is_masked():
     masked = APIClient._mask_sensitive_strings("Request failed: Authorization: Bearer opaque-token-xyz")
 
     assert "opaque-token-xyz" not in masked
+
+
+# ==================== 企业 CA：CUSTOM_CA_BUNDLE 必须有消费者 ====================
+def test_custom_ca_bundle_is_forwarded_to_requests(client, monkeypatch, tmp_path):
+    ca = tmp_path / "corp-ca.pem"
+    ca.write_text("-----BEGIN CERTIFICATE-----", encoding="utf-8")
+    monkeypatch.setenv("CUSTOM_CA_BUNDLE", str(ca))
+
+    client.get("/health")
+
+    assert client.session.calls[0]["verify"] == str(ca)
+
+
+def test_explicit_verify_wins_over_custom_ca_bundle(client, monkeypatch, tmp_path):
+    ca = tmp_path / "corp-ca.pem"
+    ca.write_text("-----BEGIN CERTIFICATE-----", encoding="utf-8")
+    monkeypatch.setenv("CUSTOM_CA_BUNDLE", str(ca))
+
+    client.get("/health", verify=False)
+
+    assert client.session.calls[0]["verify"] is False
+
+
+def test_missing_ca_bundle_is_ignored(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("CUSTOM_CA_BUNDLE", str(tmp_path / "gone.pem"))
+
+    client.get("/health")
+
+    assert "verify" not in client.session.calls[0]

@@ -17,6 +17,7 @@
 import hashlib
 import os
 import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, cast
@@ -27,6 +28,32 @@ from cryptography.fernet import Fernet, InvalidToken
 from config import PROJECT_ROOT, settings
 from logger import logger, security_logger
 from security.secret_str import SecretStr
+
+
+def restrict_permissions(path: Path) -> None:
+    """把密钥/备份文件收紧到"仅当前用户可读写"。
+
+    POSIX 用 ``chmod 600``。Windows 上 ``chmod`` 只改只读位，**完全不限制
+    读取**：不做 ACL 收紧时，同一台机器上的任何账号都能读走主密钥。
+    这里用 ``icacls`` 去掉继承并只授权当前用户。
+    收紧失败只记 debug——不能因为权限命令不可用就让加密初始化失败。
+    """
+    path = Path(path)
+    try:
+        if os.name != "nt":
+            path.chmod(0o600)
+            return
+        user = os.environ.get("USERNAME") or os.environ.get("USER")
+        if not user:
+            return
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+            check=False,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception as exc:  # noqa: BLE001 - 权限收紧是尽力而为
+        logger.debug("收紧 %s 的权限失败: %s", path, exc)
 
 
 class SecurityFatalError(RuntimeError):
@@ -49,6 +76,17 @@ class SecurityConfig:
     KEY_FILE: Final[Path] = PROJECT_ROOT / "environments" / ".secret_key"
     KEY_LENGTH: Final[int] = 44  # Fernet 密钥必须为 44 字节 URL 安全 base64
     FERNET_VERSION: Final[int] = 0x80  # Fernet 规范版本标识
+
+    @classmethod
+    def resolve_key_path(cls) -> Path:
+        """实际使用的密钥文件路径。
+
+        默认仍是 ``environments/.secret_key``（全环境共用一把钥匙）；
+        需要按环境隔离时用 ``AUTOTEST_SECRET_KEY_PATH=/secure/prod.key``
+        显式指定，避免"改默认路径"把已有 ``ENC[...]`` 密文全部作废。
+        """
+        override = os.environ.get("AUTOTEST_SECRET_KEY_PATH", "").strip()
+        return Path(override).expanduser() if override else cls.KEY_FILE
 
     ENV: Final[str] = str(getattr(settings, "env", "dev")).lower()
     IS_PRODUCTION: Final[bool] = ENV in ("prod", "production", "staging")
@@ -122,10 +160,12 @@ class SecretsManager:
     def __init__(self):
         self._fernet: Fernet | None = None
         self._encrypted_cache: dict[str, bytes] = {}
+        # 每次实例化时解析：支持 AUTOTEST_SECRET_KEY_PATH 覆盖（按环境分钥）
+        self._key_path: Path = SecurityConfig.resolve_key_path()
 
         try:
             self._load_key_file()
-            security_logger.info("[OK] Encryption initialized from %s", SecurityConfig.KEY_FILE.name)
+            security_logger.info("[OK] Encryption initialized from %s", self._key_path.name)
         except FileNotFoundError as e:
             self._handle_missing_key(e)
         except (ValueError, InvalidSignature) as e:
@@ -142,10 +182,10 @@ class SecretsManager:
 
     def _load_key_file(self) -> None:
         """安全加载密钥文件（严格验证）"""
-        if not SecurityConfig.KEY_FILE.exists():
-            raise FileNotFoundError(f"Key file not found: {SecurityConfig.KEY_FILE}")
+        if not self._key_path.exists():
+            raise FileNotFoundError(f"Key file not found: {self._key_path}")
 
-        with open(SecurityConfig.KEY_FILE, "rb") as f:
+        with open(self._key_path, "rb") as f:
             raw_key = f.read()
 
         stripped_key = raw_key.strip()
@@ -163,7 +203,7 @@ class SecretsManager:
         """处理缺失密钥：只告警，不写文件。"""
         if SecurityConfig.IS_PRODUCTION and not SecurityConfig.IS_CI:
             self._fatal(
-                f"MISSING KEY FILE IN PRODUCTION: {SecurityConfig.KEY_FILE}\n"
+                f"MISSING KEY FILE IN PRODUCTION: {self._key_path}\n"
                 "Policy: Production environments MUST have pre-generated keys"
             )
 
@@ -174,7 +214,7 @@ class SecretsManager:
             "   生成开发密钥: python -c \"import sys; sys.path.insert(0,'src'); "
             'from security import generate_key_file; generate_key_file()"\n'
             "   生产环境请预先生成并分发密钥（禁止自动生成）。",
-            SecurityConfig.KEY_FILE,
+            self._key_path,
         )
 
     def _handle_invalid_key(self, exc: Exception) -> None:
@@ -187,14 +227,14 @@ class SecretsManager:
         """
         if SecurityConfig.IS_PRODUCTION and not SecurityConfig.IS_CI:
             self._fatal(
-                f"INVALID KEY IN PRODUCTION: {SecurityConfig.KEY_FILE}\n"
+                f"INVALID KEY IN PRODUCTION: {self._key_path}\n"
                 f"Error: {exc}\n"
                 "Policy: Production keys must be pre-validated"
             )
 
         # 输出诊断信息，便于定位是换行符还是截断问题
         try:
-            with open(SecurityConfig.KEY_FILE, "rb") as f:
+            with open(self._key_path, "rb") as f:
                 raw = f.read()
             logger.warning("Key file diagnosis:\n%s", _analyze_key_integrity(raw))
         except Exception:
@@ -225,20 +265,18 @@ class SecretsManager:
         if SecurityConfig.IS_PRODUCTION and not SecurityConfig.AUTO_GENERATE_IN_PROD:
             raise RuntimeError("Auto-key generation forbidden in production")
 
-        if not SecurityConfig.KEY_FILE.exists():
+        if not self._key_path.exists():
             key = Fernet.generate_key()
-            SecurityConfig.KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+            self._key_path.parent.mkdir(parents=True, exist_ok=True)
 
             # 原子写入：临时文件 + 重命名
-            temp_path = SecurityConfig.KEY_FILE.with_suffix(".tmp")
+            temp_path = self._key_path.with_suffix(".tmp")
             with open(temp_path, "wb") as f:
                 f.write(key)
                 f.flush()
                 os.fsync(f.fileno())
-            temp_path.rename(SecurityConfig.KEY_FILE)
-
-            if os.name != "nt":
-                SecurityConfig.KEY_FILE.chmod(0o600)
+            temp_path.rename(self._key_path)
+            restrict_permissions(self._key_path)
 
         self._load_key_file()
 
@@ -303,16 +341,15 @@ class SecretsManager:
         return self._fernet is not None
 
     def get_status(self) -> dict[str, Any]:
+        key_path = SecurityConfig.resolve_key_path()
         return {
             "encrypted": self.is_encrypted(),
             "environment": "production" if SecurityConfig.IS_PRODUCTION else "development",
-            "key_file": str(SecurityConfig.KEY_FILE),
-            "key_file_exists": SecurityConfig.KEY_FILE.exists(),
+            "key_file": str(key_path),
+            "key_file_exists": key_path.exists(),
             "key_valid": self._fernet is not None,
             "secrets_cached": len(self._encrypted_cache),
-            "auto_generated": (
-                not SecurityConfig.KEY_FILE.exists() and self.is_encrypted() and not SecurityConfig.IS_PRODUCTION
-            ),
+            "auto_generated": (not key_path.exists() and self.is_encrypted() and not SecurityConfig.IS_PRODUCTION),
         }
 
 
@@ -392,7 +429,7 @@ def generate_key_file(filepath: str | None = None, force: bool = False) -> str:
     if SecurityConfig.IS_PRODUCTION and not SecurityConfig.IS_CI:
         raise RuntimeError("Key generation forbidden in production environment")
 
-    key_path = Path(filepath) if filepath else SecurityConfig.KEY_FILE
+    key_path = Path(filepath) if filepath else SecurityConfig.resolve_key_path()
     if key_path.exists() and not force:
         raise FileExistsError(
             f"密钥文件已存在: {key_path.resolve()}。"
@@ -418,8 +455,7 @@ def generate_key_file(filepath: str | None = None, force: bool = False) -> str:
     # 必须用 os.replace：Path.rename 在 Windows 上目标已存在会抛 WinError 183
     os.replace(temp_path, key_path)
 
-    if os.name != "nt":
-        key_path.chmod(0o600)
+    restrict_permissions(key_path)
 
     # 只输出密钥的 SHA-256 摘要前缀（不可逆），不要打印密钥原文的任何片段
     fingerprint = hashlib.sha256(key).hexdigest()[:12]

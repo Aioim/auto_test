@@ -201,3 +201,54 @@ def test_screenshot_only_once_per_error_and_keeps_recent_n(page, tmp_path):
     remaining = sorted(p.name for p in tmp_path.glob("*.png"))
     assert remaining == ["error_2.png", "error_3.png"]
     assert not (tmp_path / "error_1.png").exists()
+
+
+# ==================== 装饰器：不能把断言失败吞成通过 ====================
+from monitoring.error_monitor import monitor_errors  # noqa: E402
+
+
+def test_monitor_errors_reraises_body_assertion(page):
+    """auto_continue 只影响"检测到的页面错误"，被测函数的断言失败必须上抛"""
+
+    @monitor_errors(page, auto_continue_after_screenshot=True, screenshot_on_error=False)
+    def body():
+        raise AssertionError("业务断言失败")
+
+    with pytest.raises(AssertionError, match="业务断言失败"):
+        body()
+
+
+def test_monitor_errors_reraises_body_exception(page):
+    @monitor_errors(page, auto_continue_after_screenshot=True, screenshot_on_error=False)
+    def body():
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        body()
+
+
+def test_monitor_errors_auto_continue_applies_to_detected_page_errors(page):
+    """检测到页面错误时，auto_continue=True 不抛异常，但返回值仍是函数结果"""
+    page.page_errors = [{"selector": ".error", "text": "页面报错"}]
+
+    @monitor_errors(
+        page,
+        error_selectors=[".error"],
+        auto_continue_after_screenshot=True,
+        screenshot_on_error=False,
+    )
+    def body():
+        return "result"
+
+    assert body() == "result"
+
+
+def test_monitor_errors_raises_assertion_for_detected_errors_by_default(page):
+    page.page_errors = [{"selector": ".error", "text": "页面报错"}]
+
+    @monitor_errors(page, error_selectors=[".error"], screenshot_on_error=False)
+    def body():
+        return "result"
+
+    with pytest.raises(AssertionError, match="检测到错误"):
+        body()

@@ -281,3 +281,36 @@ def teardown_module(module):
 
     with lazy_mod._module_lock:
         lazy_mod._module_instances.clear()
+
+
+# ---------------------------------------------------------------------------
+# 脱敏过滤器必须挂在 handler 上（子 logger 会绕过 logger 级 filter）
+# ---------------------------------------------------------------------------
+
+
+class TestSensitiveFilterOnHandlers:
+    def test_filter_is_attached_to_handlers(self):
+        from logger.filters import SensitiveDataFilter
+        from logger.lazy import LazyLogger
+
+        logger = LazyLogger.get("filter_probe", log_to_console=True, log_to_file=False)
+
+        assert logger.handlers, "应有 console handler"
+        assert not any(isinstance(f, SensitiveDataFilter) for f in logger.filters), (
+            "logger 级 filter 拦不住子 logger 的记录"
+        )
+        for handler in logger.handlers:
+            assert any(isinstance(f, SensitiveDataFilter) for f in handler.filters)
+
+    def test_child_logger_output_is_masked(self, capfd):
+        from logger.lazy import LazyLogger
+
+        LazyLogger.get("mask_probe", log_to_console=True, log_to_file=False)
+        child = logging.getLogger("mask_probe.child")
+
+        child.error('password="my secret pass"')
+
+        out, err = capfd.readouterr()
+        combined = out + err
+        assert "my secret pass" not in combined
+        assert "******" in combined

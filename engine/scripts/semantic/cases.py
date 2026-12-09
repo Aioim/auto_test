@@ -123,16 +123,80 @@ def collect_items(engine_root: Path, paths: Sequence[str]) -> tuple[list[Any], s
     return collector.items, pytest.__version__
 
 
-def _has_test_files(engine_root: Path, paths: Sequence[str]) -> bool:
+def _iter_test_files(engine_root: Path, paths: Sequence[str]) -> list[str]:
+    """列出 ``paths`` 下所有 ``test_*.py``（相对 engine_root 的 POSIX 路径）
+
+    批量收集失败后要退化为逐文件收集，必须先知道有哪些候选文件：
+    ``pytest --collect-only`` 在导入期就抛错，失败文件根本不会出现在结果里。
+    """
+    found: set[str] = set()
     for raw in paths:
         base = engine_root / raw
         if not base.exists():
             continue
-        if base.is_file() and base.name.startswith("test_") and base.suffix == ".py":
-            return True
-        for _ in base.rglob("test_*.py"):
-            return True
-    return False
+        if base.is_file():
+            if base.name.startswith("test_") and base.suffix == ".py":
+                try:
+                    found.add(_relative_path(engine_root, base))
+                except (OSError, ValueError):
+                    continue
+            continue
+        for path in base.rglob("test_*.py"):
+            try:
+                found.add(_relative_path(engine_root, path))
+            except (OSError, ValueError):
+                continue
+    return sorted(found)
+
+
+def _collect_per_file(
+    engine_root: Path,
+    repo_root: Path,
+    files: Sequence[str],
+    texts: dict[str, str],
+    junit_results: dict[str, dict[str, Any]],
+    junit_rel: str | None,
+) -> tuple[list[Unit], str | None, int]:
+    """逐文件收集：一个坏文件只影响自己。
+
+    Returns:
+        ``(units, pytest_version, 成功收集的文件数)``
+    """
+    units: list[Unit] = []
+    pytest_version: str | None = None
+    ok_files = 0
+    for file in files:
+        try:
+            file_items, file_version = collect_items(engine_root, (file,))
+        except CollectionError as exc:
+            units.append(
+                _build_unit(
+                    engine_root,
+                    repo_root,
+                    file,
+                    [],
+                    texts,
+                    junit_results,
+                    junit_rel,
+                    extra_warnings=[warning("collection-error", "error", str(exc))],
+                )
+            )
+            continue
+        ok_files += 1
+        if pytest_version is None:
+            pytest_version = file_version
+        units.append(
+            _build_unit(
+                engine_root,
+                repo_root,
+                file,
+                file_items,
+                texts,
+                junit_results,
+                junit_rel,
+            )
+        )
+    return units, pytest_version, ok_files
 
 
 def _source_head(lines: list[str], start_line: int) -> tuple[int, list[str], list[str]]:
@@ -505,9 +569,37 @@ def compute(
     meta: dict[str, Any] = {"env": os.environ.get("AUTOTEST_ENV", "beta")}
 
     if mode == "all":
-        items, pytest_version = collect_items(engine_root, paths)
-        if not items and _has_test_files(engine_root, paths):
+        candidates = _iter_test_files(engine_root, paths)
+        try:
+            items, pytest_version = collect_items(engine_root, paths)
+        except CollectionError as exc:
+            # 一个语法错误的文件不应该让整个 cases 索引不可用（桌面端面板会空白）。
+            # 退化为逐文件收集，把错误挂到具体文件上。
+            if not candidates:
+                raise
+            units, per_version, ok_files = _collect_per_file(
+                engine_root, repo_root, candidates, texts, junit_results, junit_rel
+            )
+            if ok_files == 0:
+                # 每个文件都收不了：这才是真的整体失败
+                raise
+            warnings.append(warning("collection-error", "error", f"批量收集失败，已逐文件收集：{exc}"))
+            if per_version is not None:
+                meta["pytest"] = per_version
+            return units, meta, warnings
+
+        if not items and candidates:
+            # 批量收集"成功"但一条用例都没有：常见于 conftest 静默吞异常。
+            # 同样退化为逐文件，全部为空才报错。
+            units, per_version, ok_files = _collect_per_file(
+                engine_root, repo_root, candidates, texts, junit_results, junit_rel
+            )
+            if ok_files:
+                if per_version is not None:
+                    meta["pytest"] = per_version
+                return units, meta, warnings
             raise CollectionError("E_PARSE", "collect", "未收集到任何用例", "pytest 收集结果为空")
+
         meta["pytest"] = pytest_version
         grouped = _split_by_file(items, engine_root)
         units = [
@@ -539,35 +631,11 @@ def compute(
     except CollectionError:
         # One broken file must not wipe the whole batch: collect one by one and
         # attach the failure to the offending file only.
-        for file in wanted:
-            try:
-                file_items, file_version = collect_items(engine_root, (file,))
-            except CollectionError as exc:
-                file_units.append(
-                    _build_unit(
-                        engine_root,
-                        repo_root,
-                        file,
-                        [],
-                        texts,
-                        junit_results,
-                        junit_rel,
-                        extra_warnings=[warning("collection-error", "error", str(exc))],
-                    )
-                )
-                continue
-            meta.setdefault("pytest", file_version)
-            file_units.append(
-                _build_unit(
-                    engine_root,
-                    repo_root,
-                    file,
-                    file_items,
-                    texts,
-                    junit_results,
-                    junit_rel,
-                )
-            )
+        file_units, per_version, _ok = _collect_per_file(
+            engine_root, repo_root, wanted, texts, junit_results, junit_rel
+        )
+        if per_version is not None:
+            meta.setdefault("pytest", per_version)
         return file_units, meta, warnings
 
     meta["pytest"] = pytest_version

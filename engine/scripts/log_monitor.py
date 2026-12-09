@@ -43,11 +43,27 @@ class RealtimeLogMonitor:
     # 敏感模式及其对应的异常类型描述（更严格的上下文）
     SENSITIVE_PATTERNS = [
         # (pattern, type_name)
+        # JSON 字段：{"password": "..."}。旧规则要求 password 后紧跟 '=' 或 ':'
+        # 且值至少 8 字符，JSON 形态（引号隔开）完全漏检。
+        (
+            re.compile(r'(?i)"(?:password|passwd|pwd|secret|token|api[_-]?key)"\s*:\s*"([^"]{8,})"'),
+            "JSON CREDENTIAL LEAK",
+        ),
+        # 连接串：mysql://user:pass@host —— 没有敏感 key，也没有 '='
+        (
+            re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^:/\s@]*:([^@\s/'\"]{4,})@"),
+            "DSN CREDENTIAL LEAK",
+        ),
+        # Cookie / Set-Cookie 头
+        (re.compile(r"(?i)\b(?:cookie|set-cookie)\s*:\s*(.{8,})$"), "COOKIE LEAK"),
         (re.compile(r'\b(password|pwd|pass)[=:]\s*["\']?([^\s"\'\n]{8,})', re.IGNORECASE), "PASSWORD LEAK"),
         (re.compile(r'\b(token|secret)[=:]\s*["\']?([a-zA-Z0-9\-_\.+/]{30,})', re.IGNORECASE), "TOKEN/SECRET LEAK"),
         (re.compile(r"\bbearer\s+([a-zA-Z0-9\-_\.+/]{30,})", re.IGNORECASE), "BEARER TOKEN LEAK"),
         (re.compile(r'\b(api[_\-]?key)[=:]\s*["\']?([a-zA-Z0-9\-_+/]{20,})', re.IGNORECASE), "API KEY LEAK"),
     ]
+
+    # 已脱敏占位值：不能因为出现 password=****** 就报"泄露"
+    PLACEHOLDER_VALUES = frozenset({"***", "******", "********", "<redacted>", "<secret>", "***hidden***"})
 
     # 安全模式改为正则表达式，精确匹配脱敏后的字段（至少6个星号）
     SAFE_PATTERNS = [
@@ -262,6 +278,16 @@ class RealtimeLogMonitor:
         """检查敏感值是否匹配白名单模式（如 UUID）"""
         return any(pattern.fullmatch(value) for pattern in self.whitelist_patterns)
 
+    def _is_placeholder(self, value: str) -> bool:
+        """已脱敏的占位值（``******`` / ``<redacted>``）不算泄露"""
+        cleaned = (value or "").strip().strip("'\"")
+        if not cleaned:
+            return True
+        if cleaned in self.PLACEHOLDER_VALUES:
+            return True
+        # 纯星号 / 纯点号
+        return bool(cleaned) and set(cleaned) <= {"*", "•"}
+
     def _scan_content(self, line: str, source_file: Path, lineno: int, leak_type: str | None = None):
         """
         扫描单行内容，检测敏感信息。
@@ -281,8 +307,8 @@ class RealtimeLogMonitor:
                 # 提取匹配的敏感值（第二个捕获组）
                 # lastindex 在理论上可能为 None（无捕获组），显式判空避免 mypy 报错
                 sensitive_value = match.group(2) if match.lastindex and match.lastindex >= 2 else match.group(1)
-                # 白名单过滤：如果敏感值匹配已知安全模式，则忽略
-                if self._is_whitelisted(sensitive_value):
+                # 白名单 / 已脱敏占位值都要放过，否则"全星号"会被当成泄露
+                if self._is_whitelisted(sensitive_value) or self._is_placeholder(sensitive_value):
                     return
                 self._handle_password_leak(line, source_file, lineno, leak_category)
                 break  # 一行只报告第一次匹配
@@ -332,6 +358,11 @@ def main():
     parser = argparse.ArgumentParser(description="Realtime Log Monitor for Password Leaks")
     parser.add_argument("--log-dir", default="./logs", help="Log directory to monitor (default: ./logs)")
     parser.add_argument("--interval", type=float, default=1.0, help="Check interval in seconds (default: 1.0)")
+    parser.add_argument(
+        "--fail-on-leak",
+        action="store_true",
+        help="Exit with code 2 when leaks were found (usable as a CI gate)",
+    )
     args = parser.parse_args()
 
     log_dir = Path(args.log_dir)
@@ -383,6 +414,10 @@ def main():
         sys.exit(1)
 
     print("\n👋 Monitor stopped. Exiting.")
+
+    if args.fail_on_leak and monitor.stats.get("leaks_found", 0) > 0:
+        print(f"❌ 检测到 {monitor.stats['leaks_found']} 处凭据泄露（--fail-on-leak）", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":

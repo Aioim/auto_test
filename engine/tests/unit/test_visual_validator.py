@@ -29,11 +29,14 @@ def _write_image(path: Path, value: int, size: tuple[int, int] = (12, 12)) -> No
 
 @pytest.fixture
 def validator(tmp_path) -> VisualValidator:
+    # 显式指定 MSE：本文件的用例只验证读写/尺寸/目录统计，
+    # 不应该隐式依赖可选依赖 scikit-image（默认配置是 ssim，缺依赖会 fail-closed）。
     return VisualValidator(
         baseline_dir=str(tmp_path / "baseline"),
         test_dir=str(tmp_path / "test"),
         diff_dir=str(tmp_path / "diff"),
         threshold=0.95,
+        algorithm=ComparisonAlgorithm.MSE,
     )
 
 
@@ -118,3 +121,54 @@ def test_validate_directory_counts_skipped_separately(validator):
     assert summary["failed"] == 0
     assert summary["pass_rate"] == pytest.approx(100.0)
     assert summary["coverage_rate"] == pytest.approx(50.0)
+
+
+# ==================== P0 回归：缺依赖必须 fail-closed ====================
+def test_missing_scikit_image_marks_error_not_passed(tmp_path, monkeypatch):
+    """未装 scikit-image 时，ssim 必须判 error；旧实现静默降级 MSE -> 假绿"""
+    monkeypatch.setattr(vv, "_SSIM_AVAILABLE", False)
+    validator = VisualValidator(
+        baseline_dir=str(tmp_path / "baseline"),
+        test_dir=str(tmp_path / "test"),
+        diff_dir=str(tmp_path / "diff"),
+        threshold=0.92,
+        algorithm=ComparisonAlgorithm.SSIM,
+    )
+    _write_image(validator.test_dir / "page.png", 100)
+    _write_image(validator.baseline_dir / "page.png", 100)
+
+    result = validator.validate("page.png")
+
+    assert result["status"] == "error"
+    assert result["success"] is False
+    assert "scikit-image" in result["message"] or "不可用" in result["message"]
+
+
+def test_local_change_does_not_pass_without_ssim(tmp_path, monkeypatch):
+    """MSE 在 0-255 量纲下对局部改动几乎无感，正是假绿的来源"""
+
+    def _images() -> tuple[Path, Path]:
+        base = np.full((100, 300, 3), 200, dtype=np.uint8)
+        changed = base.copy()
+        changed[30:50, 40:240] = 30  # 200x20 区域整体改变
+        return base, changed
+
+    monkeypatch.setattr(vv, "_SSIM_AVAILABLE", False)
+    validator = VisualValidator(
+        baseline_dir=str(tmp_path / "baseline"),
+        test_dir=str(tmp_path / "test"),
+        diff_dir=str(tmp_path / "diff"),
+        threshold=0.92,
+        algorithm=ComparisonAlgorithm.SSIM,
+    )
+    base, changed = _images()
+    assert vv._imwrite(validator.test_dir / "crop.png", changed)
+    assert vv._imwrite(validator.baseline_dir / "crop.png", base)
+
+    # 同一对图用 MSE 会以 >0.99 的相似度"通过"，这正是要防的假绿
+    mse_score = VisualValidator._calculate_mse_similarity(base, changed)
+    assert mse_score > 0.92
+
+    result = validator.validate("crop.png")
+    assert result["status"] == "error"
+    assert result["success"] is False

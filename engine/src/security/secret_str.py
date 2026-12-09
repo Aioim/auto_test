@@ -34,12 +34,21 @@ class SecretStr:
         return self._value
 
     def mask(self, visible_start: int = 0, visible_end: int = 0) -> str:
+        """返回掩码后的字符串（默认全部遮蔽）。
+
+        ``visible_end`` 为 0 时**不能**写成 ``val[-0:]``：切片 ``[-0:]`` 等于
+        ``[0:]``，会把整串明文追加在星号后面（历史 bug：``str(SecretStr("hunter2"))``
+        输出 ``*******hunter2``）。这里显式判 0 并夹紧负数参数。
+        """
         val = self._value or ""
+        visible_start = max(0, visible_start)
+        visible_end = max(0, visible_end)
         total_len = len(val)
         if total_len <= visible_start + visible_end:
             return "*" * max(6, total_len)
         masked_len = total_len - visible_start - visible_end
-        return f"{val[:visible_start]}{'*' * masked_len}{val[-visible_end:]}"
+        tail = val[-visible_end:] if visible_end else ""
+        return f"{val[:visible_start]}{'*' * masked_len}{tail}"
 
     def __repr__(self) -> str:
         return f"<SecretStr name='{self._name}' masked='{self.mask()}'>"
@@ -132,13 +141,20 @@ class SecretStr:
 
 
 def mask_value(value: str, visible_start: int = 0, visible_end: int = 0) -> str:
+    """对普通字符串做掩码（语义与 :meth:`SecretStr.mask` 一致）。
+
+    与 ``SecretStr.mask`` 相同的坑：``value[-0:]`` 会回显整串明文。
+    """
     if not isinstance(value, str):
         return "******"
+    visible_start = max(0, visible_start)
+    visible_end = max(0, visible_end)
     total_len = len(value)
     if total_len <= visible_start + visible_end:
         return "*" * max(6, total_len)
     masked_len = total_len - visible_start - visible_end
-    return f"{value[:visible_start]}{'*' * masked_len}{value[-visible_end:]}"
+    tail = value[-visible_end:] if visible_end else ""
+    return f"{value[:visible_start]}{'*' * masked_len}{tail}"
 
 
 def format_safely(template: str, **kwargs) -> str:

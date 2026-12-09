@@ -464,7 +464,9 @@ def monitor_errors(
         screenshot_on_error: 检测到错误时是否截图
         screenshot_dir: 截图保存目录（仅在未提供 screenshot_helper 时生效）
         interactive_mode: 交互模式，出现错误时等待用户确认
-        auto_continue_after_screenshot: 自动继续模式，截图后自动继续执行（不抛出异常，优先级高于 raise_on_error）
+        auto_continue_after_screenshot: 自动继续模式，检测到页面错误时截图后不抛异常
+            （优先级高于 raise_on_error）。**只作用于检测到的页面错误**：
+            被测函数自身抛出的任何异常（含 AssertionError）一律原样上抛。
         max_errors: 每种类型最多记录的错误数量
         ignore_errors: 忽略的错误消息模式列表（正则表达式字符串）
         screenshot_helper: 可选的 ScreenshotHelper 实例（推荐传入）
@@ -499,13 +501,26 @@ def monitor_errors(
                 monitor_dialogs=monitor_dialogs,
             )
 
-            errors: dict[str, Any] = {}
             try:
-                # 执行被装饰的函数
-                result = func(*args, **kwargs)
+                # 被测函数的异常必须原样上抛：吞掉断言失败等于把"失败"变成
+                # "通过"。这里只补一张现场截图，不改变异常语义。
+                try:
+                    result = func(*args, **kwargs)
+                except Exception as exc:
+                    logger.error(f"函数 {func.__name__} 抛出异常：{exc}")
+                    if screenshot_on_error and not monitor.screenshot_taken:
+                        monitor._take_error_screenshot(error_type=type(exc).__name__, error_message=str(exc))
+                    raise
 
-                # 函数执行成功后检查错误
-                errors = monitor.check_errors(error_selectors)
+                # 只有"监控自身"出错时才看 auto_continue_after_screenshot
+                try:
+                    errors: dict[str, Any] = monitor.check_errors(error_selectors)
+                except Exception as exc:
+                    logger.error(f"函数 {func.__name__} 的错误检测阶段失败：{exc}")
+                    if auto_continue_after_screenshot:
+                        logger.warning(f"自动继续模式：忽略错误检测阶段异常 {exc}")
+                        return result
+                    raise
 
                 if errors["has_error"]:
                     error_summary = monitor.format_error_message(errors)
@@ -513,7 +528,7 @@ def monitor_errors(
                     screenshot_info = f" | 截图：{errors['screenshot']}" if errors.get("screenshot") else ""
                     full_msg = f"{msg}{screenshot_info}"
 
-                    # 优先级：auto_continue_after_screenshot > raise_on_error
+                    # auto_continue_after_screenshot 只决定"检测到的页面错误"是否上抛
                     if auto_continue_after_screenshot:
                         logger.warning(f"{full_msg} (自动继续模式，不抛出异常)")
                     elif raise_on_error:
@@ -525,22 +540,6 @@ def monitor_errors(
                     logger.info(f"✅ {func.__name__} 执行成功，无错误")
 
                 return result
-
-            except Exception as e:
-                logger.error(f"函数 {func.__name__} 抛出异常：{e}")
-
-                # 如果函数本身抛出异常，也尝试截图记录现场
-                if screenshot_on_error and not monitor.screenshot_taken:
-                    error_type = type(e).__name__
-                    error_msg = str(e)
-                    monitor._take_error_screenshot(error_type=error_type, error_message=error_msg)
-
-                # 自动继续模式：忽略异常，返回 None
-                if auto_continue_after_screenshot:
-                    logger.warning(f"自动继续模式：忽略异常 {e}")
-                    return None
-                else:
-                    raise
 
             finally:
                 monitor.clear()

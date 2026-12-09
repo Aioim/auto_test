@@ -48,7 +48,7 @@ from config.settings import settings
 | `clear_overrides()` | 清空全部命令行覆盖并热重载（回到"无覆盖"状态） |
 | `load_from_file(config_path)` | 直接以指定 YAML **整份替换**当前配置（不合并 `base.yaml`） |
 | `validate()` | 显式验证（初始化时已完成） |
-| `to_yaml()` | 导出为可被 `yaml.safe_load` 回读的 YAML，凭据已排除 |
+| `to_yaml()` | 导出为可被 `yaml.safe_load` 回读的 YAML，凭据已排除（extra 段再做一次脱敏） |
 | `reload()` | 清缓存并重新加载 |
 
 行为约定：
@@ -58,6 +58,8 @@ from config.settings import settings
 - **`apply_overrides()` 会自动重载**：配置已初始化时立即生效，调用方不要再手动 `reload()`。多次调用是**累加**语义：第二次 `apply_overrides("base_url=...")` 不会清掉第一次的 `env=prod`；需要重置请用 `clear_overrides()`。
 - **旧的 `logging:` 段仍兼容**：与 `log:` 合并（`level` 自动映射为 `log_level`）并输出 Deprecation 告警；`base.yaml` 永远带 `log`，所以不能再按"`log` 不存在时才处理"的旧条件，否则环境文件里的 `logging` 会被静默吞掉。
 - **`to_yaml()` 用 `model_dump(mode="json")` + `yaml.safe_dump`**：避免 `Path` 被序列化成 `!!python/object/apply:pathlib...` 标签导致无法回读。
+- **`to_yaml()` 会对 extra 段再做一次脱敏**：`exclude=True` 只保护声明字段，`security` / `monitoring` 这类扩展段里的 `api_token` 等仍会明文导出，因此导出前统一过 `mask_dict_values`。
+- **`load_from_file()` 也会提示疑似拼错的键**：模型是 `extra="allow"`，不检查的话 `browser.headles: true` 会被当扩展字段静默吞掉、用例按默认配置跑。
 - **配置加载失败**会包装成 `RuntimeError: 配置加载失败: ...`，异常链保留原始 Pydantic 错误。
 
 ### 2. AppConfig
@@ -362,18 +364,25 @@ PYTHONPATH=src python -m config.settings
 
 所有建议均通过 `setdefault` 写入，**用户显式设置的值优先**。
 
+> 优先级：**真实环境变量 > `.env` > 本节的自适应默认值**。
+> `EnvLoader` 会先把默认 `.env` 以 `override=False` 装进 `os.environ`，再写
+> 这些默认值；否则 CI 里永远无法用 `.env` 关掉 headless（历史 bug）。
+
 | 检测项 | 设置的变量 |
 |---|---|
-| CI（GitHub Actions / GitLab / Jenkins / Travis / CircleCI / Bitbucket / TeamCity / Azure / 通用 `CI`） | `CI_ENVIRONMENT`、`AUTOTEST_BROWSER__HEADLESS=true`、`AUTOTEST_VIDEO_RECORDING=failed`、`AUTOTEST_ENABLE_NETWORK_TRACING=false`、`AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE=false`；GitHub 额外 `AUTOTEST_ALLURE__RESULTS_DIR`，GitLab 额外 `AUTOTEST_ALLURE__RESULTS_DIR` 与 `PLAYWRIGHT_BROWSERS_PATH` |
+| CI（GitHub Actions / GitLab / Jenkins / Travis / CircleCI / Bitbucket / TeamCity / Azure / 通用 `CI`） | `CI_ENVIRONMENT`、`AUTOTEST_BROWSER__HEADLESS=true`、`AUTOTEST_VIDEO_RECORDING=failed`、`AUTOTEST_ENABLE_NETWORK_TRACING=false`；GitHub 额外 `AUTOTEST_ALLURE__RESULTS_DIR`，GitLab 额外 `AUTOTEST_ALLURE__RESULTS_DIR` 与 `PLAYWRIGHT_BROWSERS_PATH` |
 | 容器（`DOCKER_CONTAINER` / `KUBERNETES_SERVICE_HOST` / `CONTAINERIZED` / `/.dockerenv`） | `CONTAINER_ENVIRONMENT=true`、`AUTOTEST_BROWSER__HEADLESS=true`、`AUTOTEST_BROWSER__ENABLE_JS=true`；内存 < 2GB 时 `AUTOTEST_RESOURCE_CLEANUP__TIMEOUT` / `AUTOTEST_RESOURCE_CLEANUP__MAX_MEMORY_MB` |
-| 调试（`DEBUG` / `PYTEST_DEBUG` / `TEST_DEBUG`） | `AUTOTEST_LOG__LOG_LEVEL=debug`、`AUTOTEST_BROWSER__HEADLESS=false`、`AUTOTEST_VIDEO_RECORDING=always`、`AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE=true` |
+| 调试（`DEBUG` / `PYTEST_DEBUG` / `TEST_DEBUG`） | `AUTOTEST_LOG__LOG_LEVEL=debug`、`AUTOTEST_BROWSER__HEADLESS=false`、`AUTOTEST_VIDEO_RECORDING=always` |
 | Windows | `PLAYWRIGHT_BROWSERS_PATH`（默认 playwright 缓存目录）、`BASE_URL` / `API_BASE_URL` 反斜杠转正斜杠 |
 | 代理 | `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 缺协议时补 `http://` |
-| 企业 CA | `CUSTOM_CA_BUNDLE`（来自 `REQUESTS_CA_BUNDLE` / `SSL_CERT_FILE` / 系统证书路径） |
-| CPU | `AUTOTEST_WORKER_COUNT = min(物理核心数, 4)`（无对应模型字段，作 extra 读取） |
+| 企业 CA | `CUSTOM_CA_BUNDLE`（来自 `REQUESTS_CA_BUNDLE` / `SSL_CERT_FILE` / 系统证书路径）；`APIClient` 会把它作为 `requests` 的 `verify` |
 | 离线（`NO_INTERNET` / `AIRGAPPED` / `OFFLINE_MODE`） | `AUTOTEST_ENABLE_NETWORK_TRACING=false`、`AUTOTEST_VIDEO_RECORDING=off` |
 
 `psutil` 缺失时，CPU 与内存相关的优化自动跳过。**不会**按操作系统覆盖 `browser.type`。
+
+> 已移除的"看起来能配、实际无人读取"的项：`AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE`
+> 与 `AUTOTEST_WORKER_COUNT`。并发度请显式用 `pytest -n`；CPU 检测结果只写
+> debug 日志作为建议值。
 
 ## 国际化
 

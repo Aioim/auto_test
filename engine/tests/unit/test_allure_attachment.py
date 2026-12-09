@@ -18,9 +18,13 @@ def test_attach_error_fallback_failure_only_logs(monkeypatch):
     attach_text("hello")
 
 
-def test_attach_file_rejects_path_outside_project_root(tmp_path):
-    outside = tmp_path / "secret.env"
-    outside.write_text("TOKEN=abc", encoding="utf-8")
+def test_attach_file_rejects_path_outside_project_root(monkeypatch, tmp_path):
+    # 显式钉住"项目根"，不依赖 tmp_path 恰好落在工程目录之外（沙箱/CI 下会变）
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(allure_attachment, "PROJECT_ROOT", project)
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"data")
 
     with pytest.raises(ValueError, match="项目根目录"):
         attach_file(str(outside))

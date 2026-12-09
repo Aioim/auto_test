@@ -59,6 +59,12 @@ pip install -c requirements.lock -e ".[dev]"
 > 说明：`opencv-python` / `scikit-image` / `psycopg2-binary` 已从必装依赖移到
 > `extras`。未安装视觉栈时，`VisualValidator` 会在实例化时给出明确提示，
 > 其余模块不受影响。
+>
+> ⚠️ **视觉回归必须安装 `[visual]`**：默认配置是 `algorithm: ssim`，缺少
+> `scikit-image` 时视觉校验会返回 `status="error"`（用例失败），**不会**
+> 降级成 MSE 后"通过"——MSE 在 0-255 量纲下对局部改动几乎无感，降级等于
+> 让视觉回归静默失效。若确实要用 MSE，请在环境 YAML 里显式写
+> `visual.algorithm: mse`。
 
 3. **配置环境变量**
 
@@ -84,8 +90,15 @@ playwright install ffmpeg
 cd ..
 pre-commit install
 pre-commit run --all-files
+
+# 手动跑类型检查钩子（manual stage；自动使用 engine/.venv 的解释器）
+pre-commit run mypy --all-files --hook-stage manual
 cd engine
 ```
+
+> 本地钩子已改成纯 Python 实现（`engine/scripts/check_no_env_commit.py` /
+> `engine/scripts/run_mypy.py`），**不再依赖 bash**：Windows 上没装 Git Bash
+> 时钩子也能正常工作；mypy 钩子也不再依赖 PATH 里恰好是项目 venv。
 
 ### 运行测试
 
@@ -640,8 +653,8 @@ pytest --html=output/html/report.html
 | 仓库根 `.pre-commit-config.yaml` | ✅ | 在仓库根安装；ruff（lint+format）使用 `--config=engine/pyproject.toml`；mypy 在 `engine/` 下执行 |
 | `requirements.lock` | ✅ | 由已验证 venv 生成，CI 用 `pip install -c requirements.lock` 约束版本 |
 | `ruff check` | ✅ 0 error | `ruff format` 已全量刷平，CI 中为阻塞门禁 |
-| `mypy src pages tests scripts` | ✅ 阻塞 | 0 error；pre-commit 里保留为手动钩子，避免本机 mypy 版本漂移 |
-| 测试 | ✅ | `pytest`：450 passed / 18 skipped（427 unit + 23 api/e2e） |
+| `mypy src pages tests scripts` | ✅ 阻塞 | 0 error（133 files）；pre-commit 里保留为手动钩子，避免本机 mypy 版本漂移 |
+| 测试 | ✅ | 收集 680 条；`pytest -m "not e2e and not network and not db"` → 638 passed / 39 skipped / 3 deselected，覆盖率 68.8%（门禁 60%） |
 | 页面对象层覆盖 | ✅ | pages 63%：`base_page.py` 73%、`components/login_page.py` 98%、`support.py` 89% |
 
 ## 故障排查

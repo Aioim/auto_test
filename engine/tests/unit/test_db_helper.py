@@ -494,12 +494,35 @@ class TestConditionGuard:
             ("status = 1", {}),
             ("deleted_at IS NULL", {}),
             ("name LIKE :prefix", {"prefix": "A%"}),
+            # 列名里含 or/sleep 之类子串不能被误杀
+            ("org_id = :org AND order_no = :order", {"org": 1, "order": "A1"}),
+            ("instrument = :serial", {"serial": "X-1"}),
         ],
     )
     def test_real_conditions_pass(self, condition, params):
         from data.db_helper import DatabaseHelper
 
         DatabaseHelper._validate_condition(condition, params)
+
+    @pytest.mark.parametrize(
+        "condition",
+        [
+            # ``_`` 是单词字符，\bSLEEP\b 抓不到 pg_sleep：必须整体列入关键字
+            "id = 1 AND pg_sleep(5)",
+            "id = 1 AND PG_SLEEP_FOR('5 seconds')",
+            "id = 1 AND pg_read_file('/etc/passwd')",
+            "id = 1 AND dblink('host=evil', 'select 1')",
+            "id = 1 AND get_lock('x', 10)",
+            "id = 1 AND xp_cmdshell('dir')",
+            "id = 1 AND load_file('/etc/passwd')",
+            "id = 1 AND benchmark(1000000, md5('a'))",
+        ],
+    )
+    def test_time_based_and_file_access_functions_rejected(self, condition):
+        from data.db_helper import DatabaseHelper
+
+        with pytest.raises(ValueError, match="禁止关键字"):
+            DatabaseHelper._validate_condition(condition)
 
     def test_update_data_does_not_let_condition_params_override_set_values(self, db_helper_instance):
         """data 与 condition_params 同名时，SET 值不能被条件参数覆盖。"""

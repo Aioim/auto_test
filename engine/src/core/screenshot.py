@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import time
 import warnings
@@ -189,6 +190,10 @@ class ScreenshotMetadata:
 # ==================== 核心辅助类 ====================
 
 
+class ScreenshotWriteError(RuntimeError):
+    """截图字节写盘失败（带路径，调用方不能再当成"截图成功"）"""
+
+
 class ScreenshotHelper:
     MAX_LOCATOR_CACHE_SIZE = 128
 
@@ -336,6 +341,24 @@ class ScreenshotHelper:
             raise ValueError(f"Invalid filename '{name}' - path traversal attempt detected") from None
         return filepath
 
+    @staticmethod
+    def _atomic_write_bytes(filepath: Path, data: bytes) -> None:
+        """原子写截图：临时文件 + fsync + ``os.replace``。
+
+        ``Path.write_bytes`` 在写一半时失败会留下截断的 PNG —— 报告里出现
+        无法打开的"成功截图"，比没有截图更难排查。
+        """
+        temp_path = filepath.with_name(f".{filepath.name}.{os.getpid()}.{time.time_ns()}.tmp")
+        try:
+            with open(temp_path, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temp_path, filepath)
+        finally:
+            with suppress(OSError):
+                temp_path.unlink()
+
     # ==================== 核心截图逻辑 ====================
 
     def _capture_screenshot_bytes(
@@ -400,37 +423,54 @@ class ScreenshotHelper:
     ) -> bytes:
         if selector is None:
             raise ValueError("selector required")
-        if isinstance(selector, ElementHandle):
-            element = selector
-        else:
-            locator = self._resolve_locator(selector)
-            locator.wait_for(state="visible", timeout=timeout or self.DEFAULT_TIMEOUT)
-            element = locator.element_handle(timeout=timeout or self.DEFAULT_TIMEOUT)
-        return element.screenshot(**options)
+        owns_handle = not isinstance(selector, ElementHandle)
+        element: ElementHandle | None = selector if isinstance(selector, ElementHandle) else None
+        try:
+            if element is None:
+                locator = self._resolve_locator(cast("Locator | str", selector))
+                locator.wait_for(state="visible", timeout=timeout or self.DEFAULT_TIMEOUT)
+                element = locator.element_handle(timeout=timeout or self.DEFAULT_TIMEOUT)
+            handle = cast("ElementHandle | None", element)
+            if handle is None:  # 元素在截图前被移除：element_handle 可能返回 None
+                raise ValueError(f"元素已失效，无法截图: {selector!r}")
+            return handle.screenshot(**options)
+        finally:
+            # 自己创建的 handle 必须释放，否则长跑用例会持续泄漏 JS 侧对象
+            if owns_handle and element is not None:
+                with suppress(Exception):
+                    element.dispose()
 
     def _capture_highlighted_element_screenshot(
         self, selector: Locator | str | ElementHandle | None, timeout: int | None, options: dict[str, Any]
     ) -> bytes:
         if selector is None:
             raise ValueError("selector required")
-        if isinstance(selector, ElementHandle):
-            element = selector
-        else:
-            locator = self._resolve_locator(selector)
-            locator.wait_for(state="visible", timeout=timeout or self.DEFAULT_TIMEOUT)
-            element = locator.element_handle(timeout=timeout or self.DEFAULT_TIMEOUT)
+        owns_handle = not isinstance(selector, ElementHandle)
+        element: ElementHandle | None = selector if isinstance(selector, ElementHandle) else None
+        try:
+            if element is None:
+                locator = self._resolve_locator(cast("Locator | str", selector))
+                locator.wait_for(state="visible", timeout=timeout or self.DEFAULT_TIMEOUT)
+                element = locator.element_handle(timeout=timeout or self.DEFAULT_TIMEOUT)
+            handle = cast("ElementHandle | None", element)
+            if handle is None:
+                raise ValueError(f"元素已失效，无法截图: {selector!r}")
 
-        @contextmanager
-        def highlight_ctx():
-            try:
-                self._highlight_element_handle(element, timeout=timeout)
-                self.page.wait_for_timeout(self.HIGHLIGHT_WAIT_MS)
-                yield
-            finally:
-                self.remove_highlight(timeout=timeout)
+            @contextmanager
+            def highlight_ctx():
+                try:
+                    self._highlight_element_handle(handle, timeout=timeout)
+                    self.page.wait_for_timeout(self.HIGHLIGHT_WAIT_MS)
+                    yield
+                finally:
+                    self.remove_highlight(timeout=timeout)
 
-        with highlight_ctx():
-            return element.screenshot(**options)
+            with highlight_ctx():
+                return handle.screenshot(**options)
+        finally:
+            if owns_handle and element is not None:
+                with suppress(Exception):
+                    element.dispose()
 
     def _capture_annotated_screenshot(self, options: dict[str, Any], annotations: list[dict[str, Any]]) -> bytes:
         annotation_elements = []
@@ -447,6 +487,8 @@ class ScreenshotHelper:
                 # 清理标注元素属于 best-effort：元素可能已随页面卸载而失效
                 with suppress(Exception):
                     el.evaluate("el => el.remove()")
+                with suppress(Exception):
+                    el.dispose()
 
     # 标注辅助方法（实现略，保持与之前相同）
     def _add_annotation_element(self, annotation: dict[str, Any]) -> ElementHandle | None:
@@ -613,6 +655,7 @@ class ScreenshotHelper:
         ext = format.value
         filepath = self._get_safe_filepath(name, ext)
 
+        written = False
         try:
             data = self._capture_screenshot_bytes(
                 screenshot_type=screenshot_type,
@@ -638,15 +681,19 @@ class ScreenshotHelper:
                 annotations=annotations if screenshot_type == ScreenshotType.ANNOTATED else [],
                 error_context=error_context,
             )
-            filepath.write_bytes(data)
+            try:
+                self._atomic_write_bytes(filepath, data)
+                written = True
+            except OSError as exc:
+                raise ScreenshotWriteError(f"截图写入失败: {filepath}: {exc}") from exc
 
-            self._process_screenshot_post_capture(metadata)
+            self._process_screenshot_post_capture(metadata, data)
             logger.info(f"Screenshot saved: {filepath} ({len(data)} bytes)")
             return metadata
 
         except Exception:
-            if filepath.exists():
-                # 回滚残留文件是 best-effort：删除失败不应掩盖正在上抛的原始异常
+            # 只回滚"本次写出去的文件"：原子写之前失败时同名旧截图不能被删
+            if written and filepath.exists():
                 with suppress(Exception):
                     filepath.unlink()
             raise
@@ -939,14 +986,17 @@ class ScreenshotHelper:
         self._locator_cache.clear()
         logger.debug("Locator cache cleared")
 
-    def _attach_to_allure(self, filepath: Path, name: str, metadata: ScreenshotMetadata) -> None:
+    def _attach_to_allure(
+        self, filepath: Path, name: str, metadata: ScreenshotMetadata, data: bytes | None = None
+    ) -> None:
         if not self.enable_allure:
             return
         try:
-            if not filepath.exists():
-                return
-            with open(filepath, "rb") as f:
-                data = f.read()
+            if data is None:
+                if not filepath.exists():
+                    return
+                with open(filepath, "rb") as f:
+                    data = f.read()
             ext = filepath.suffix.lower()
             try:
                 if ext in (".jpg", ".jpeg"):
@@ -997,16 +1047,18 @@ class ScreenshotHelper:
             viewport=viewport,
             size=len(data),
         )
+        written = False
         try:
-            filepath.write_bytes(data)
+            self._atomic_write_bytes(filepath, data)
+            written = True
             self._history.append(metadata)
             if self.enable_allure:
-                self._attach_to_allure(filepath, name, metadata)
+                self._attach_to_allure(filepath, name, metadata, data)
             logger.info(f"Screenshot data saved: {filepath}")
             return metadata
         except Exception:
-            if filepath.exists():
-                # 回滚残留文件是 best-effort：删除失败不应掩盖正在上抛的原始异常
+            # 只回滚本次写出的文件（原子写之前失败时同名旧文件不能被删）
+            if written and filepath.exists():
                 with suppress(Exception):
                     filepath.unlink()
             raise
@@ -1066,7 +1118,7 @@ class ScreenshotHelper:
                 pass
         return count
 
-    def _process_screenshot_post_capture(self, metadata: ScreenshotMetadata) -> None:
+    def _process_screenshot_post_capture(self, metadata: ScreenshotMetadata, data: bytes | None = None) -> None:
         """截图后的历史/清理/附件；任何失败都不得让已保存的截图变成异常。"""
         self._history.append(metadata)
         if self.auto_cleanup and len(self._history) > self.max_screenshots:
@@ -1075,7 +1127,7 @@ class ScreenshotHelper:
             except Exception as e:
                 logger.warning(f"Screenshot auto cleanup failed: {e}")
         if self.enable_allure:
-            self._attach_to_allure(Path(metadata.filepath), metadata.name, metadata)
+            self._attach_to_allure(Path(metadata.filepath), metadata.name, metadata, data)
 
     def _check_compatibility(self) -> None:
         try:

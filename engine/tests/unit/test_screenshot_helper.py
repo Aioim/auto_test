@@ -84,6 +84,48 @@ def test_jpeg_keeps_quality_and_png_ignores_it(configured_dir: Path) -> None:
     assert "quality" not in page.calls[-1]
 
 
+# ==================== 原子写：不留截断文件 / 不误删同名旧图 ====================
+def test_atomic_write_leaves_no_temp_file(tmp_path: Path):
+    target = tmp_path / "shot.png"
+
+    ScreenshotHelper._atomic_write_bytes(target, b"\x89PNGdata")
+
+    assert target.read_bytes() == b"\x89PNGdata"
+    assert [p.name for p in tmp_path.iterdir()] == ["shot.png"]
+
+
+def test_failed_capture_does_not_delete_preexisting_screenshot(configured_dir: Path, monkeypatch):
+    """抓图失败时，同名旧截图（上一次成功）不能被当成残留删掉"""
+
+    class _BrokenPage(_FakePage):
+        def screenshot(self, **kwargs) -> bytes:
+            raise RuntimeError("Target page has been closed")
+
+    helper = ScreenshotHelper(_BrokenPage())
+    target = helper._get_safe_filepath("kept", "png")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"old")
+
+    with pytest.raises(RuntimeError, match="closed"):
+        helper.take_screenshot(name="kept", add_timestamp=False)
+
+    assert target.read_bytes() == b"old"
+
+
+def test_write_failure_raises_screenshot_write_error(configured_dir: Path, monkeypatch):
+    helper = ScreenshotHelper(_FakePage())
+
+    def broken_replace(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(screenshot_mod.os, "replace", broken_replace)
+
+    with pytest.raises(screenshot_mod.ScreenshotWriteError, match="截图写入失败"):
+        helper.take_screenshot(name="full", add_timestamp=False)
+    # 失败不能留下临时文件
+    assert list(configured_dir.glob(".*.tmp")) == []
+
+
 def test_metadata_failure_keeps_saved_screenshot(configured_dir: Path) -> None:
     """页面已关闭时 title() 抛错；文件已经写入，不能被回滚删除。"""
     page = _FakePage(title_error=True, viewport=None)

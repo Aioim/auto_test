@@ -61,15 +61,21 @@ MAX_STEPS_PER_CASE = 200
 ATTACH_TEXT_LIMIT = 64_000
 ATTACH_TOTAL_LIMIT = 2_000_000
 
+
 def _iso(ms: int | float | None) -> str | None:
     """Allure 的 epoch 毫秒 → 带本地时区偏移的 ISO 时间。
 
-    Windows 对个别历史时间戳的本地时区转换会直接报 errno 22；此时退回 UTC，
-    宁可标错时区也不能让整包导出失败。
+    ``datetime.fromtimestamp`` 本身就会在越界时间戳上抛
+    ``OSError``/``OverflowError``（Windows 对个别历史时间戳更会报 errno 22），
+    它必须在 try 里——旧实现只包住了 ``astimezone()``，一条坏时间戳就能让
+    整包导出失败。完全无法表示时返回 None。
     """
     if not ms:
         return None
-    moment = datetime.fromtimestamp(float(ms) / 1000)
+    try:
+        moment = datetime.fromtimestamp(float(ms) / 1000)
+    except (OSError, OverflowError, ValueError, TypeError):
+        return None
     try:
         return moment.astimezone().isoformat(timespec="seconds")
     except (OSError, OverflowError, ValueError):
@@ -799,8 +805,7 @@ def main(argv: list[str] | None = None) -> int:
     runs = index["runs"]
     cases = sum(run["totals"]["total"] for run in runs)
     print(
-        f"runs={len(runs)} cases={cases} results={index['source']['results']} "
-        f"gap={index['source']['gapSeconds']}s",
+        f"runs={len(runs)} cases={cases} results={index['source']['results']} gap={index['source']['gapSeconds']}s",
         file=sys.stderr,
     )
     return 0

@@ -46,23 +46,25 @@ repos:
   # mypy：只做类型检查，不做修复。
   # CI（安装锁定版 mypy）已把 `mypy src pages tests scripts` 作为阻塞门禁；
   # 本地保持 manual，避免 pre-commit 使用的全局 mypy 与项目 venv 版本不一致导致误报。
-  # 手动全量：pre-commit run mypy --all-files
+  # 手动全量：pre-commit run mypy --all-files --hook-stage manual
+  # 注意：entry 走 python 脚本（不用 bash），并优先使用 engine/.venv 的解释器，
+  # 不再依赖 PATH 里恰好是项目 venv。
   - repo: local
     hooks:
       - id: mypy
         name: mypy (manual; CI blocks on it)
-        entry: bash -c 'cd engine && mypy src pages tests scripts'
+        entry: python engine/scripts/run_mypy.py
         language: system
         files: ^engine/
         pass_filenames: false
         stages: [manual]
 
-  # 本地钩子：禁止把真实凭据提交进仓库
+  # 本地钩子：禁止把真实凭据提交进仓库（纯 Python，不依赖 bash）
   - repo: local
     hooks:
       - id: forbid-env-files
         name: 禁止提交 .env 与密钥文件
-        entry: "bash -c 'for f in \"$@\"; do case \"$f\" in *.env.example|.env.example) ;; *.env|.env|*.env.*|*secret_key*) echo \"禁止提交凭据文件: $f\"; exit 1;; esac; done' --"
+        entry: python engine/scripts/check_no_env_commit.py
         language: system
         files: (^|/)\.env|secret_key
         pass_filenames: true

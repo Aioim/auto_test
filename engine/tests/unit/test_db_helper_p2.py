@@ -31,6 +31,29 @@ def test_sqlite_missing_database_url_and_engine_key_agree():
     helper.close_all()
 
 
+def test_sqlite_relative_path_is_resolved_against_project_root(tmp_path, monkeypatch):
+    """相对路径按 PROJECT_ROOT 解析：从仓库根 / engine 跑都落到同一个库文件"""
+    from config import PROJECT_ROOT
+
+    helper = DatabaseHelper()
+
+    url = helper.get_connection_string("sqlite", database="test_data/app.db")
+
+    assert url == f"sqlite:///{(PROJECT_ROOT / 'test_data/app.db').resolve().as_posix()}"
+    # 两种写法（相对 / 绝对）指向同一个文件，必须命中同一个 engine 缓存键
+    engine = helper.get_engine("sqlite", database="test_data/app.db")
+    assert helper.get_engine("sqlite", database=str(PROJECT_ROOT / "test_data/app.db")) is engine
+    helper.close_all()
+
+
+def test_sqlite_memory_and_file_prefix_are_preserved():
+    helper = DatabaseHelper()
+
+    assert helper.resolve_sqlite_path(":memory:") == ":memory:"
+    assert helper.resolve_sqlite_path(None) == ":memory:"
+    assert helper.resolve_sqlite_path("file:memdb1?mode=memory") == "file:memdb1?mode=memory"
+
+
 def test_sqlite_missing_database_reuses_one_memory_db():
     helper = DatabaseHelper()
 

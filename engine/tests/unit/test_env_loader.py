@@ -56,6 +56,42 @@ def test_load_is_idempotent():
     assert loader._loaded is True
 
 
+def test_dotenv_wins_over_ci_defaults(tmp_path, monkeypatch):
+    """``.env`` 里显式写的值不能被 CI 检测的 setdefault 抢掉。
+
+    历史问题：``load_default()`` 在 ``settings`` 之前执行，而 setdefault 写在
+    任何 .env 加载之前，导致 CI 里永远无法用 .env 关掉 headless。
+    """
+    import config.env_loader as env_loader_mod
+
+    (tmp_path / ".env").write_text("AUTOTEST_BROWSER__HEADLESS=false\n", encoding="utf-8")
+    monkeypatch.setattr(env_loader_mod, "PROJECT_ROOT", tmp_path)
+    clean = {
+        key: value for key, value in os.environ.items() if key not in {"GITHUB_ACTIONS", "AUTOTEST_BROWSER__HEADLESS"}
+    }
+    clean["GITHUB_ACTIONS"] = "1"
+    monkeypatch.setattr(os, "environ", clean)
+
+    EnvLoader().load()
+
+    assert clean["AUTOTEST_BROWSER__HEADLESS"] == "false"
+
+
+def test_ci_defaults_apply_when_dotenv_is_absent(tmp_path, monkeypatch):
+    import config.env_loader as env_loader_mod
+
+    monkeypatch.setattr(env_loader_mod, "PROJECT_ROOT", tmp_path)  # 没有 .env
+    clean = {
+        key: value for key, value in os.environ.items() if key not in {"GITHUB_ACTIONS", "AUTOTEST_BROWSER__HEADLESS"}
+    }
+    clean["GITHUB_ACTIONS"] = "1"
+    monkeypatch.setattr(os, "environ", clean)
+
+    EnvLoader().load()
+
+    assert clean["AUTOTEST_BROWSER__HEADLESS"] == "true"
+
+
 def test_import_config_applies_ci_environment_end_to_end():
     """真实子进程验证：import config 时 EnvLoader 已经跑过。"""
     code = (

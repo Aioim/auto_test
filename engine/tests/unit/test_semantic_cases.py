@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from scripts.semantic import cases as semantic_cases
 from scripts.semantic import junit as semantic_junit
 
@@ -143,3 +145,76 @@ def test_parse_junit_broken_file_is_a_warning(tmp_path: Path) -> None:
     results, warnings = semantic_junit.parse(path)
     assert results == {}
     assert warnings[0]["code"] == "junit-parse"
+
+
+# ============================================================================
+# all 模式的逐文件隔离：一个坏文件不能把整个 cases 索引打空
+# ============================================================================
+class _FakeItem:
+    """够用的 pytest Item 替身（_row_of 需要 location/name/parent/markers）"""
+
+    def __init__(self, nodeid: str, path: Path, line: int = 0) -> None:
+        self.nodeid = nodeid
+        self.path = str(path)
+        self.location = (str(path), line)
+        self.name = nodeid.rsplit("::", 1)[-1]
+        self.originalname = self.name
+        self.parent = None
+        self.obj = None
+        self.fixturenames: list[str] = []
+        self.callspec = None
+
+    def get_closest_marker(self, name: str):
+        return None
+
+    def iter_markers(self, name: str | None = None):
+        return iter(())
+
+
+def _setup_engine(tmp_path: Path) -> Path:
+    engine = tmp_path / "engine"
+    (engine / "tests").mkdir(parents=True)
+    (engine / "tests/test_good.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    (engine / "tests/test_bad.py").write_text("def broken(\n", encoding="utf-8")
+    return engine
+
+
+def test_all_mode_falls_back_to_per_file_when_one_file_is_broken(tmp_path: Path, monkeypatch) -> None:
+    engine = _setup_engine(tmp_path)
+
+    def fake_collect(engine_root: Path, paths):
+        paths = tuple(paths)
+        # 批量收集传的是根目录（"tests"），逐文件收集传的是具体 .py
+        if len(paths) == 1 and not paths[0].endswith(".py"):
+            raise semantic_cases.CollectionError("E_PARSE", "collect", "批量收集失败", "trace")
+        rel = paths[0]
+        if rel.endswith("test_bad.py"):
+            raise semantic_cases.CollectionError("E_PARSE", "collect", "语法错误", "trace")
+        return [_FakeItem(f"{rel}::test_ok", engine_root / rel)], "9.0.2"
+
+    monkeypatch.setattr(semantic_cases, "collect_items", fake_collect)
+
+    units, meta, warnings = semantic_cases.compute(engine, tmp_path, mode="all", options={"paths": ["tests"]})
+
+    by_uri = {unit.uri: unit for unit in units}
+    assert set(by_uri) == {"tests/test_good.py", "tests/test_bad.py"}
+    assert meta["pytest"] == "9.0.2"
+    # 好文件仍然有行，坏文件只挂自己的 collection-error
+    assert by_uri["tests/test_good.py"].payload["rows"]
+    assert by_uri["tests/test_bad.py"].payload["rows"] == []
+    assert any(w["code"] == "collection-error" for w in by_uri["tests/test_bad.py"].warnings)
+    assert any("批量收集失败" in w["message"] for w in warnings)
+
+
+def test_all_mode_raises_only_when_every_file_fails(tmp_path: Path, monkeypatch) -> None:
+    engine = _setup_engine(tmp_path)
+
+    def fake_collect(engine_root: Path, paths):
+        raise semantic_cases.CollectionError("E_PARSE", "collect", "全部失败", "trace")
+
+    monkeypatch.setattr(semantic_cases, "collect_items", fake_collect)
+
+    with pytest.raises(semantic_cases.CollectionError) as excinfo:
+        semantic_cases.compute(engine, tmp_path, mode="all", options={"paths": ["tests"]})
+
+    assert excinfo.value.code == "E_PARSE"

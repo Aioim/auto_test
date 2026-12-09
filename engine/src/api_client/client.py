@@ -3,6 +3,7 @@ API 测试客户端
 """
 
 import json
+import os
 import re
 import time
 from collections.abc import Sequence
@@ -80,7 +81,6 @@ class APIClient:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
 
-    @allure.step("API 请求: {method} {endpoint}")
     def request(
         self,
         method: str,
@@ -98,6 +98,13 @@ class APIClient:
 
         重试策略：只有幂等方法（GET/HEAD/OPTIONS/PUT/DELETE）才会自动重试，
         避免 POST/PATCH 因超时重试导致重复下单、重复创建等问题。
+
+        注意：这里**不能**用 ``@allure.step("...")`` 装饰。allure 的
+        ``StepContext`` 会调用 ``func_parameters()`` 把函数的全部实参
+        （``json_data`` / ``headers`` 里的口令与 Authorization）写进报告的
+        step parameters，彻底绕过 :meth:`_request_impl` 里的
+        ``safe_params`` / ``safe_headers`` 脱敏。改成在函数体内显式开 step，
+        标题只放脱敏后的方法 + 端点。
         """
         method = method.upper()
         # requests 的习惯写法是 json=...；本类形参叫 json_data，这里做一次
@@ -121,9 +128,11 @@ class APIClient:
         }
         call_kwargs.update(kwargs)
 
-        if method in IDEMPOTENT_METHODS:
-            return self._request_with_retry(method, endpoint, **call_kwargs)
-        return self._request_impl(method, endpoint, **call_kwargs)
+        step_title = f"API 请求: {method} {self._mask_sensitive_strings(endpoint)}"
+        with allure.step(step_title):
+            if method in IDEMPOTENT_METHODS:
+                return self._request_with_retry(method, endpoint, **call_kwargs)
+            return self._request_impl(method, endpoint, **call_kwargs)
 
     def _request_with_retry(self, method: str, endpoint: str, **kwargs) -> requests.Response:
         """带指数退避重试的请求（仅限幂等方法，且只重试瞬时错误）"""
@@ -187,6 +196,14 @@ class APIClient:
         safe_headers = self._filter_sensitive_info(dict(headers or {}))
 
         logger.info(f"{method} {display_url}")
+
+        # 企业自签 CA：EnvLoader 检测到证书后写 CUSTOM_CA_BUNDLE，但旧实现
+        # 只写环境变量、没有任何消费者，TLS 校验仍然走系统信任库。
+        # 这里把它真正交给 requests（显式传 verify= 的调用方优先）。
+        if "verify" not in kwargs:
+            ca_bundle = os.environ.get("CUSTOM_CA_BUNDLE", "").strip()
+            if ca_bundle and os.path.exists(ca_bundle):
+                kwargs["verify"] = ca_bundle
         if safe_json:
             logger.debug(f"Request body: {safe_json}")
         if safe_params:

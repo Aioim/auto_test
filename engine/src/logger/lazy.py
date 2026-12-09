@@ -91,9 +91,7 @@ class LazyLogger:
         logger.setLevel(level)
         logger.propagate = False
 
-        # 先挂脱敏/审计过滤器，再创建 handler：即使后面建 handler 失败，
-        # 也不会出现"有 handler 但完全没脱敏"的窗口
-        logger.addFilter(SensitiveDataFilter())
+        # 审计过滤器挂 logger：它统计的是"经本 logger 输出的记录"
         logger.addFilter(SecurityAuditFilter())
 
         # 添加控制台处理器
@@ -148,8 +146,12 @@ class LazyLogger:
                 filename = f"{name}.log" if separate_log_file is True else cast(str, separate_log_file)
                 logger.addHandler(HandlerFactory.create_handler("timed", filename, logging.DEBUG))
 
-        # 应用安全过滤器（脱敏 + 审计）
-        # 已在 handler 创建前挂好；此处不再重复 addFilter
+        # 脱敏过滤器必须挂在 **handler** 上：``logger.addFilter`` 只作用于
+        # 直接经该 logger 记录的 record，``automation.child`` 这类子 logger
+        # （propagate=True）以及第三方库的记录会绕过它，原样落盘。
+        sensitive_filter = SensitiveDataFilter()
+        for handler in logger.handlers:
+            handler.addFilter(sensitive_filter)
 
         # 初始化横幅
         if announce and name == "automation" and not LogConfig.quiet:

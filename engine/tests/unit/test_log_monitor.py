@@ -42,3 +42,43 @@ def test_rotated_log_files_are_scanned(tmp_path):
 
     assert monitor.stats["files_scanned"] == 2
     assert monitor.stats["leaks_found"] == 2
+
+
+# ============================================================================
+# 旧规则漏检的三种凭据形态
+# ============================================================================
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"password": "hunter2hunter2"}',
+        "mysql://root:hunter2@10.0.0.1:3306/db",
+        "Cookie: sessionid=abc123def456",
+        "Set-Cookie: token=abcdef1234567890",
+    ],
+)
+def test_json_dsn_and_cookie_leaks_are_detected(tmp_path, line):
+    monitor = _monitor(tmp_path)
+
+    monitor._scan_content(line, tmp_path / "app.log", 1)
+
+    assert monitor.stats["leaks_found"] == 1, line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"password": "******"}',
+        '{"password": "********"}',
+        "mysql://root:******@10.0.0.1/db",
+        "Cookie: ***",
+    ],
+)
+def test_already_masked_values_are_not_reported(tmp_path, line):
+    monitor = _monitor(tmp_path)
+
+    monitor._scan_content(line, tmp_path / "app.log", 1)
+
+    assert monitor.stats["leaks_found"] == 0, line

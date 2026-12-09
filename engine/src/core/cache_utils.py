@@ -14,9 +14,11 @@
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import time
+from enum import Enum
 from functools import partial
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -153,6 +155,17 @@ def _safe_key(key: object, label: str = "key") -> str:
     return safe
 
 
+def _key_digest(value: object) -> str:
+    """键名的稳定短摘要（sha256 前 8 位十六进制）
+
+    只靠 :func:`_sanitize_key` 会把不同账号映射成同一个文件名：
+    ``qa+admin@corp.com`` 与 ``qaadmin@corp.com`` 清洗后都是
+    ``qaadmincorp.com``，两者会共用同一份登录态/Token（跨账号复用 cookie）。
+    摘要取自**完整原值**，不同账号必然得到不同文件名。
+    """
+    return hashlib.sha256(str(value).strip().encode("utf-8")).hexdigest()[:8]
+
+
 def _fsync_path(path: Path) -> None:
     """把已写好的文件刷到磁盘（Windows 下用可读写句柄更稳妥）"""
     with open(path, "rb+") as fh:
@@ -238,7 +251,9 @@ def get_storage_state_path(username: str, env: str | None = None) -> Path | None
     env = _resolve_env(env)
     # env 也参与文件名清洗：旧实现直接拼接，env 含 ..\\ 时可越出缓存目录
     safe_env = _safe_key(env, "env")
-    return cache_dir / f"{safe_username}_{safe_env}.json"
+    # {可读前缀}_{账号摘要}_{env}.json：前缀方便人工排查，摘要保证不碰撞
+    # （``qa+admin@corp.com`` 与 ``qaadmin@corp.com`` 清洗后同名）。
+    return cache_dir / f"{safe_username[:32]}_{_key_digest(username)}_{safe_env}.json"
 
 
 def _storage_meta_path(storage_path: Path) -> Path:
@@ -246,8 +261,29 @@ def _storage_meta_path(storage_path: Path) -> Path:
     return storage_path.with_suffix(".meta.json")
 
 
-def _username_from_filename(storage_path: Path, env: str | None = None) -> str | None:
-    """从 ``{username}_{env}.json`` 推断账号；不符合命名规则时返回 None"""
+def _storage_digest(storage_path: Path, env: str | None = None) -> str | None:
+    """解析新命名 ``{prefix}_{digest}_{env}.json`` 里的账号摘要
+
+    不符合新命名（历史缓存）返回 None，由调用方回落到旧逻辑，避免升级后
+    把整批缓存判为无效、触发全量重新登录。
+    """
+    env_name = _safe_key(_resolve_env(env), "env")
+    suffix = f"_{env_name}.json"
+    name = storage_path.name
+    if not name.endswith(suffix):
+        return None
+    body = name[: -len(suffix)]
+    head, sep, digest = body.rpartition("_")
+    if not sep or not head or len(digest) != 8 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    return digest
+
+
+def _legacy_username_from_filename(storage_path: Path, env: str | None = None) -> str | None:
+    """从**历史命名** ``{username}_{env}.json`` 推断账号；不符合时返回 None
+
+    新命名（带摘要）一律返回 None：前缀被截断到 32 字符，不能唯一代表账号。
+    """
     env_name = _safe_key(_resolve_env(env), "env")
     suffix = f"_{env_name}.json"
     name = storage_path.name
@@ -373,7 +409,9 @@ def _metadata_consistent(
 ) -> bool:
     """校验 sidecar 里的账号/环境/domain/path 与当前调用上下文一致"""
     meta_user = str(meta.get("username") or "").strip()
-    inferred_user = _username_from_filename(storage_path, env)
+    digest = _storage_digest(storage_path, env)
+    # 历史缓存靠可读文件名 + meta 双重印证；新命名靠账号摘要（更强，不依赖 meta）
+    legacy_user = None if digest is not None else _legacy_username_from_filename(storage_path, env)
 
     if username is not None:
         requested = str(username).strip()
@@ -381,13 +419,22 @@ def _metadata_consistent(
             return False
         if meta_user and meta_user != requested:
             return False
-        if inferred_user and inferred_user != _sanitize_key(requested):
-            return False
-        # 显式给了账号但文件里没有任何账号证据：无法确认归属，按无效处理
-        if not meta_user and not inferred_user:
+        if digest is not None:
+            # 摘要 = 完整账号的 sha256 前 8 位，比"清洗后的可读前缀"更严格
+            if digest != _key_digest(requested):
+                return False
+        elif legacy_user is not None:
+            if legacy_user != _sanitize_key(requested):
+                return False
+        elif not meta_user:
+            # 显式给了账号但文件里没有任何账号证据：无法确认归属，按无效处理
             return False
 
-    if meta_user and inferred_user and _sanitize_key(meta_user) != inferred_user:
+    # 文件名与 meta 必须互相印证（防止把 A 的缓存换成 B 的名字）
+    if digest is not None:
+        if meta_user and digest != _key_digest(meta_user):
+            return False
+    elif meta_user and legacy_user and _sanitize_key(meta_user) != legacy_user:
         return False
 
     env_now = _resolve_env(env)
@@ -470,6 +517,70 @@ def _validate_storage_state_locked(
     return False
 
 
+class StorageStateStatus(Enum):
+    """缓存校验结果的三态。
+
+    旧实现把「锁超时/IO 异常」也当成无效（False），调用方随即把缓存重命名
+    归档并重新登录——并发首测时各 worker 会互相废掉对方刚写好的有效缓存。
+    无法校验 ≠ 无效，必须区分开。
+    """
+
+    VALID = "valid"
+    INVALID = "invalid"
+    UNKNOWN = "unknown"
+
+
+def check_storage_state(
+    storage_path: Path,
+    username: str | None = None,
+    *,
+    expected_domain: str | None = None,
+    expected_path: str | None = None,
+    max_session_age: float | None = None,
+    env: str | None = None,
+) -> StorageStateStatus:
+    """验证缓存文件，返回三态（VALID / INVALID / UNKNOWN）。
+
+    判定条件（全部满足才算 VALID）：
+    - 至少一个认证 cookie（``settings.auth_cookie_names``）
+    - cookie 的 ``domain`` 存在且匹配期望 host（显式参数 / sidecar / base_url）
+    - cookie 的 ``path`` 适用于期望 path
+    - cookie 未绝对过期；``expires=-1`` 的 session cookie 年龄不超过上限
+    - 缓存文件总年龄不超过 ``browser_cache_ttl()``（默认 24h）
+    - sidecar 元数据里的账号/环境与当前调用上下文一致
+
+    读取全程持有与写入相同的文件锁，避免读到写了一半的文件。
+    锁超时/IO 异常返回 UNKNOWN（不要当成"缓存坏了"去删）。
+
+    Args:
+        storage_path: 缓存文件路径
+        username: 期望账号；不传则用 sidecar/文件名推断，仅在能确认时校验
+        expected_domain: 期望 cookie domain；默认取 sidecar → settings.base_url
+        expected_path: 期望 cookie path；默认取 sidecar → settings.base_url
+        max_session_age: session cookie 上限（秒），默认取配置/12h
+        env: 环境名，默认取配置
+    """
+    storage_path = Path(storage_path)
+    if not storage_path.exists():
+        return StorageStateStatus.INVALID
+    try:
+        with FileLock(_lock_path(storage_path)):
+            if not storage_path.exists():
+                return StorageStateStatus.INVALID
+            valid = _validate_storage_state_locked(
+                storage_path,
+                username,
+                expected_domain,
+                expected_path,
+                max_session_age,
+                env,
+            )
+            return StorageStateStatus.VALID if valid else StorageStateStatus.INVALID
+    except Exception as exc:  # 锁/IO 异常：无法校验，不能据此认为缓存坏了
+        logger.warning(f"校验缓存时出错，状态未知（保留缓存）: {storage_path}, 错误: {exc}")
+        return StorageStateStatus.UNKNOWN
+
+
 def is_storage_state_valid(
     storage_path: Path,
     username: str | None = None,
@@ -479,47 +590,21 @@ def is_storage_state_valid(
     max_session_age: float | None = None,
     env: str | None = None,
 ) -> bool:
+    """验证缓存是否有效（兼容旧 API：仅 VALID 返回 True）
+
+    需要区分"无法校验"时请用 :func:`check_storage_state`。
     """
-    验证缓存文件是否有效。
-
-    判定条件（全部满足才算有效）：
-    - 至少一个认证 cookie（``settings.auth_cookie_names``）
-    - cookie 的 ``domain`` 存在且匹配期望 host（显式参数 / sidecar / base_url）
-    - cookie 的 ``path`` 适用于期望 path
-    - cookie 未绝对过期；``expires=-1`` 的 session cookie 年龄不超过上限
-    - 缓存文件总年龄不超过 ``browser_cache_ttl()``（默认 24h）
-    - sidecar 元数据里的账号/环境与当前调用上下文一致
-
-    读取全程持有与写入相同的文件锁，避免读到写了一半的文件。
-
-    Args:
-        storage_path: 缓存文件路径
-        username: 期望账号；不传则用 sidecar/文件名推断，仅在能确认时校验
-        expected_domain: 期望 cookie domain；默认取 sidecar → settings.base_url
-        expected_path: 期望 cookie path；默认取 sidecar → settings.base_url
-        max_session_age: session cookie 上限（秒），默认取配置/12h
-
-    Returns:
-        缓存有效返回 True，否则 False
-    """
-    storage_path = Path(storage_path)
-    if not storage_path.exists():
-        return False
-    try:
-        with FileLock(_lock_path(storage_path)):
-            if not storage_path.exists():
-                return False
-            return _validate_storage_state_locked(
-                storage_path,
-                username,
-                expected_domain,
-                expected_path,
-                max_session_age,
-                env,
-            )
-    except Exception as exc:  # 锁/IO 异常一律按无效处理，但留下可诊断日志
-        logger.warning(f"校验缓存时出错，按无效处理: {storage_path}, 错误: {exc}")
-        return False
+    return (
+        check_storage_state(
+            storage_path,
+            username,
+            expected_domain=expected_domain,
+            expected_path=expected_path,
+            max_session_age=max_session_age,
+            env=env,
+        )
+        is StorageStateStatus.VALID
+    )
 
 
 # ==================== 等待登录成功（供登录流程使用） ====================
@@ -628,6 +713,10 @@ def save_storage_state(page: Page, username: str, env: str | None = None) -> Non
     ``os.replace``（Windows 下遇 PermissionError 自动重试）。同时写入
     sidecar 元数据（账号/环境/domain/path/写入时间），供读取时做归属校验。
 
+    序列化（``page.context.storage_state``）在**锁外**完成：大 SPA 的
+    cookie/localStorage 可达数秒，持锁序列化会让其他 worker 的读取全部
+    撞 30s 锁超时、被误判成缓存无效。锁只保护"替换 + meta 一致性"。
+
     Args:
         page: 已登录的 Playwright Page 对象
         username: 用户名
@@ -645,43 +734,55 @@ def save_storage_state(page: Page, username: str, env: str | None = None) -> Non
     lock_path = _lock_path(storage_path)
     temp_path = storage_path.with_name(f".{storage_path.name}.{os.getpid()}.{time.time_ns()}.tmp")
 
-    with FileLock(lock_path):
-        try:
-            page.context.storage_state(path=str(temp_path))
-            _fsync_path(temp_path)
-            if os.name != "nt":
-                os.chmod(temp_path, 0o600)
-            _replace_with_retry(temp_path, storage_path)
-        except CacheWriteError:
-            raise
-        except OSError as exc:
-            raise CacheWriteError(f"保存登录状态失败: {storage_path}: {exc}") from exc
-        finally:
-            _unlink_quietly(temp_path)
+    try:
+        # 1) 锁外序列化（慢操作不占用锁）
+        page.context.storage_state(path=str(temp_path))
+        _fsync_path(temp_path)
+        if os.name != "nt":
+            os.chmod(temp_path, 0o600)
 
-        domain, path = _expected_host_path(cache_env)
-        meta = {
-            "version": 1,
-            "username": username,
-            "env": cache_env,
-            "created_at": time.time(),
-            "domain": domain,
-            "path": path,
-        }
-        try:
-            _atomic_write_json(_storage_meta_path(storage_path), meta)
-        except Exception:
-            # 没有元数据的缓存无法校验账号归属：删掉半成品，宁可重新登录
-            _unlink_quietly(storage_path)
-            raise
+        # 2) 锁内只做原子替换 + meta 写入
+        with FileLock(lock_path):
+            try:
+                _replace_with_retry(temp_path, storage_path)
+            except CacheWriteError:
+                raise
+            except OSError as exc:
+                raise CacheWriteError(f"保存登录状态失败: {storage_path}: {exc}") from exc
+
+            domain, path = _expected_host_path(cache_env)
+            meta = {
+                "version": 1,
+                "username": username,
+                "env": cache_env,
+                "created_at": time.time(),
+                "domain": domain,
+                "path": path,
+            }
+            try:
+                _atomic_write_json(_storage_meta_path(storage_path), meta)
+            except Exception:
+                # 没有元数据的缓存无法校验账号归属：删掉半成品，宁可重新登录
+                _unlink_quietly(storage_path)
+                raise
+    except OSError as exc:
+        raise CacheWriteError(f"保存登录状态失败: {storage_path}: {exc}") from exc
+    finally:
+        _unlink_quietly(temp_path)
     logger.info(f"已保存登录状态到 {storage_path}")
 
 
 # ==================== Token 缓存（原 core.login_cache 的实现） ====================
+def _token_stem(key: object) -> str:
+    """Token 缓存文件名主干 ``{可读 key}_{摘要}``（避免不同账号碰撞）"""
+    return f"{_safe_key(key)[:32]}_{_key_digest(key)}"
+
+
 def _token_paths(key: object, settings_obj: object | None = None) -> tuple[Path, Path]:
-    safe_key = _safe_key(key)
+    # 与登录态缓存同理：只清洗可读部分会碰撞，这里补上账号摘要
+    stem = _token_stem(key)
     directory = token_cache_dir(settings_obj)
-    return directory / f"{safe_key}.json", directory / f"{safe_key}.lock"
+    return directory / f"{stem}.json", directory / f"{stem}.lock"
 
 
 def _read_token_locked(
@@ -836,8 +937,8 @@ class TokenCache:
         return target
 
     def _paths(self, key: str) -> tuple[Path, Path]:
-        safe_key = _safe_key(key)
-        return self.cache_dir / f"{safe_key}.json", self.cache_dir / f"{safe_key}.lock"
+        stem = _token_stem(key)
+        return self.cache_dir / f"{stem}.json", self.cache_dir / f"{stem}.lock"
 
     def get(self, key: str) -> str | None:
         cache_file, lock_path = self._paths(key)

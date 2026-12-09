@@ -8,7 +8,9 @@ from typing import Any, Literal
 Granularity = Literal["file", "workspace"]
 
 #: Provider versions are informational on the sidecar side; the engine worker
-#: already folds its own provider version into every unit hash.
+#: already folds its own provider version into every unit hash. Keep them in
+#: sync with ``engine/scripts/semantic/model.py::PROVIDER_VERSIONS`` so logs and
+#: diagnostics do not report two different versions for the same provider.
 SCHEMA_VERSION = 1
 
 RUNTIME_COMMAND = "autotest-core workspace"
@@ -70,6 +72,9 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         granularity="workspace",
         include=("output/allure-results/**",),
         provides=("runs",),
+        # 2：payload 增加步骤 / 前后置 / 附件内容 / 描述等字段（与 engine 侧
+        # PROVIDER_VERSIONS["runs"] 保持一致）
+        version=2,
     ),
 )
 

@@ -16,9 +16,12 @@
 ``settings``，因为 ConfigManager 首次属性访问时就会完成配置加载）。也可以手动
 调用 ``EnvLoader().load()``；重复调用是幂等的。
 
-``.env`` 由 ``config.settings`` 在导入时统一以 ``override=False`` 加载，
-本类不再重复加载，也不覆盖真实环境变量；仅当用户显式指定 ``ENV_FILE``
-时补加载该文件（同样 ``override=False``）。
+``.env`` 的加载时机（重要）：``config`` 包导入时会先调用本模块的
+:func:`load_default`，再导入 ``config.settings``；而 CI/容器检测用
+``os.environ.setdefault`` 写默认值。如果 ``.env`` 此时还没进 ``os.environ``，
+setdefault 就会把用户显式写的 ``AUTOTEST_BROWSER__HEADLESS=false`` 抢掉
+（CI 里永远无法关掉 headless）。因此这里先用 ``override=False`` 把默认
+``.env`` 加载进来，再写默认值：**真实环境变量 > .env > 本类的自适应默认值**。
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ import os
 import platform
 
 from dotenv import load_dotenv
+
+from config.path import PROJECT_ROOT
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +52,14 @@ class EnvLoader:
         if self._loaded:
             return
 
-        # 1. 只有用户显式指定 ENV_FILE 才额外加载；默认 .env 由 settings 统一处理。
-        #    override=False 与 settings 保持一致，避免 .env 反过来盖掉 CI 注入的变量。
+        # 1. 先把默认 .env 装进 os.environ（override=False：不盖住真实环境变量）。
+        #    必须早于下面的 setdefault：否则 CI 默认值会抢在 .env 前面生效。
+        default_env_file = PROJECT_ROOT / ".env"
+        if default_env_file.exists():
+            load_dotenv(default_env_file, override=False)
+            logger.debug("Loaded default .env from %s", default_env_file)
+
+        # 1b. 只有用户显式指定 ENV_FILE 才额外加载（同样 override=False）
         env_file = os.getenv("ENV_FILE")
         if env_file and os.path.exists(env_file):
             load_dotenv(env_file, override=False)
@@ -91,12 +102,12 @@ class EnvLoader:
         if self._detected_ci:
             # 诊断标记：不进配置系统
             os.environ.setdefault("CI_ENVIRONMENT", self._detected_ci)
-            # 以下全部是 AUTOTEST_ 前缀，AppConfig.from_env() 才会采纳
+            # 以下全是 AUTOTEST_ 前缀，AppConfig.from_env() 才会采纳
+            # （只写模型里真实存在的字段：无消费者的键会让 .env.example 与
+            #  README 说的"配了就生效"变成空话）
             os.environ.setdefault("AUTOTEST_BROWSER__HEADLESS", "true")
             os.environ.setdefault("AUTOTEST_VIDEO_RECORDING", "failed")
             os.environ.setdefault("AUTOTEST_ENABLE_NETWORK_TRACING", "false")
-            # 无对应模型字段，作为 extra 扩展字段承载
-            os.environ.setdefault("AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE", "false")
 
             # CI 特定路径优化
             if self._detected_ci == "github_actions":
@@ -185,7 +196,6 @@ class EnvLoader:
             os.environ.setdefault("AUTOTEST_LOG__LOG_LEVEL", "debug")
             os.environ.setdefault("AUTOTEST_BROWSER__HEADLESS", "false")
             os.environ.setdefault("AUTOTEST_VIDEO_RECORDING", "always")
-            os.environ.setdefault("AUTOTEST_PRESERVE_CONTEXT_ON_FAILURE", "true")
 
     @staticmethod
     def _normalize_proxy_settings() -> None:
@@ -219,14 +229,17 @@ class EnvLoader:
 
     @staticmethod
     def _optimize_by_cpu_cores() -> None:
-        """根据 CPU 核心数优化并行度（extra 扩展字段，可用 settings.get('worker_count') 读取）"""
+        """按 CPU 核心数给出并行度建议（只记日志，不写无人消费的环境变量）
+
+        旧实现会 ``setdefault("AUTOTEST_WORKER_COUNT", ...)``，但没有任何代码
+        读取它——更不会据此给 xdist 加 ``-n``。并发度请显式用 ``pytest -n``。
+        """
         try:
             import psutil
 
             cpu_count = psutil.cpu_count(logical=False) or psutil.cpu_count()
             if cpu_count:
-                worker_count = min(cpu_count, 4)
-                os.environ.setdefault("AUTOTEST_WORKER_COUNT", str(worker_count))
+                logger.debug("CPU 核心数=%s，建议 pytest 并行度 -n %s", cpu_count, min(cpu_count, 4))
         except ImportError:
             pass
 

@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import stat
+from contextlib import suppress
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -32,11 +33,45 @@ from filelock import FileLock
 from config import PROJECT_ROOT
 from logger import security_logger
 
-from .secrets_manager import SecurityConfig
+from .secrets_manager import SecurityConfig, restrict_permissions
 
 # 只在本模块内做“是否 ENC[...]”判定：不受 SecureEnvLoader 的 1024 字节上限
 # 影响（长证书/长 token 也必须能轮换），避免静默跳过导致密文永久不可解。
 _ENC_VALUE_RE = re.compile(r"^ENC\[(?P<token>[A-Za-z0-9_\-+=/]+)\]$")
+
+# 旧密钥备份默认保留份数（超出按 mtime 删最旧）。备份是**明文密钥**，
+# 无限堆积等于把历史主密钥永久留在磁盘上。
+DEFAULT_KEY_BACKUP_KEEP = 10
+
+
+def _backup_keep_count() -> int:
+    raw = os.environ.get("AUTOTEST_KEY_BACKUP_KEEP", "").strip()
+    if not raw:
+        return DEFAULT_KEY_BACKUP_KEEP
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_KEY_BACKUP_KEEP
+
+
+def _prune_old_backups(directory: Path) -> None:
+    """按保留策略删除最旧的密钥备份（保留 ``AUTOTEST_KEY_BACKUP_KEEP`` 份）"""
+    keep = _backup_keep_count()
+    if keep <= 0:
+        return
+    try:
+        backups = sorted(
+            directory.glob(".secret_key.backup.*"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError as exc:
+        security_logger.warning("扫描密钥备份失败: %s", exc)
+        return
+    for old in backups[keep:]:
+        with suppress(OSError):
+            old.unlink()
+            security_logger.info("已按保留策略删除旧密钥备份: %s", old)
 
 
 def _rotation_locked(func):
@@ -64,7 +99,7 @@ class KeyRotator:
 
     def __init__(self):
         """初始化密钥轮换器"""
-        self.current_key_path = SecurityConfig.KEY_FILE
+        self.current_key_path = SecurityConfig.resolve_key_path()
 
     @_rotation_locked
     def rotate(
@@ -288,9 +323,9 @@ class KeyRotator:
             # dry_run 不落盘：连备份目录都不创建
             backup_dir_path.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.current_key_path, backup_path)
-            # 设置安全权限
-            if os.name != "nt":
-                backup_path.chmod(0o600)
+            # 备份是明文密钥：权限必须与主密钥一致（Windows 上走 icacls）
+            restrict_permissions(backup_path)
+            _prune_old_backups(backup_dir_path)
 
             security_logger.info("Backed up current key to: %s", backup_path)
 
@@ -318,17 +353,18 @@ class KeyRotator:
             else ["Dry run completed successfully", "Run without --dry-run to perform actual rotation"],
         }
 
-    def get_rotation_history(self, backup_dir: str = "./key_backups") -> list[dict[str, Any]]:
+    def get_rotation_history(self, backup_dir: str | None = None) -> list[dict[str, Any]]:
         """
         获取密钥轮换历史
 
         Args:
-            backup_dir: 备份目录路径
+            backup_dir: 备份目录路径；默认与 ``_backup_current_key`` 一致
+                （``backups/key_backups``），不再是相对 CWD 的 ``./key_backups``。
 
         Returns:
             List[Dict[str, any]]: 轮换历史记录
         """
-        backup_path = Path(backup_dir)
+        backup_path = Path(backup_dir) if backup_dir else PROJECT_ROOT / "backups" / "key_backups"
         if not backup_path.exists():
             return []
 

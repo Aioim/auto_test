@@ -121,3 +121,52 @@ def test_generate_key_file_force_backs_up_old_key(tmp_path):
     assert len(backups) == 1
     assert backups[0].read_bytes() == original
     assert target.read_bytes() != original
+
+
+# ============================================================================
+# 密钥加固：路径可覆盖、备份保留策略、历史目录一致
+# ============================================================================
+def test_secret_key_path_can_be_overridden(monkeypatch, tmp_path):
+    """按环境分钥：AUTOTEST_SECRET_KEY_PATH 覆盖默认路径"""
+    from security.secrets_manager import SecurityConfig
+
+    custom = tmp_path / "prod.key"
+    monkeypatch.setenv("AUTOTEST_SECRET_KEY_PATH", str(custom))
+
+    assert SecurityConfig.resolve_key_path() == custom
+
+    monkeypatch.delenv("AUTOTEST_SECRET_KEY_PATH")
+    assert SecurityConfig.resolve_key_path() == SecurityConfig.KEY_FILE
+
+
+def test_key_backups_are_pruned_by_retention(monkeypatch, tmp_path):
+    """备份是明文密钥，不能无限堆积"""
+    key_path = tmp_path / ".secret_key"
+    _write_key(key_path)
+    env_path = tmp_path / ".env"
+    env_path.write_text("B=plain\n", encoding="utf-8")
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    for index in range(3):
+        old = backup_dir / f".secret_key.backup.20200101_00000{index}_deadbeef"
+        old.write_bytes(b"k")
+    monkeypatch.setenv("AUTOTEST_KEY_BACKUP_KEEP", "2")
+
+    _rotator(key_path).rotate(backup_dir=str(backup_dir), env_files=[str(env_path)])
+
+    remaining = sorted(p.name for p in backup_dir.glob(".secret_key.backup.*"))
+    assert len(remaining) == 2, remaining
+
+
+def test_rotation_history_defaults_to_the_real_backup_dir(tmp_path, monkeypatch):
+    """默认目录必须与 _backup_current_key 的落盘目录一致（原来指向 ./key_backups）"""
+    from security import key_rotator as rotator_module
+
+    monkeypatch.setattr(rotator_module, "PROJECT_ROOT", tmp_path)
+    backup_dir = tmp_path / "backups" / "key_backups"
+    backup_dir.mkdir(parents=True)
+    (backup_dir / ".secret_key.backup.20200101_000000_abc").write_bytes(b"k")
+
+    history = KeyRotator().get_rotation_history()
+
+    assert len(history) == 1

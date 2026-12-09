@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from config import PROJECT_ROOT
 from tests.conftest import _restriction_violations
 
@@ -49,10 +51,13 @@ def test_no_restrictions_means_no_violation():
     assert _restriction_violations(items, {}) == []
 
 
-def test_prod_collection_fails_loudly():
-    """真实 pytest 子进程：``--env prod`` 收集 e2e 必须退出码 4。"""
+def test_prod_collection_only_is_not_blocked():
+    """``--collect-only`` 不执行用例，不能被 restrictions 拦下。
+
+    sidecar 的语义 worker 用 ``--collect-only`` 扫描 tests；如果这里退出码 4，
+    桌面端的 cases 索引在 prod 配置下会整体不可用。
+    """
     env = {key: value for key, value in os.environ.items() if key not in {"PYTEST_ADDOPTS", "AUTOTEST_ENV"}}
-    # 内层 pytest 不应清理外层用例已经写入的 Allure 结果
     env["AUTOTEST_ALLURE__AUTO_CLEAN"] = "false"
     result = subprocess.run(
         [
@@ -74,5 +79,50 @@ def test_prod_collection_fails_loudly():
         env=env,
     )
 
-    assert result.returncode == 4, result.stdout + result.stderr
-    assert "allow_ui_tests" in result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "allow_ui_tests" not in result.stdout + result.stderr
+
+
+def test_prod_real_run_still_fails_loudly(monkeypatch):
+    """真正执行时 restrictions 仍然是硬门禁（收集期 UsageError，用例一条都不会跑）"""
+    from tests import conftest as engine_conftest
+
+    class _Settings:
+        env = "beta"
+
+        def get(self, key, default=None):
+            if key == "restrictions":
+                return {"allow_ui_tests": False, "allow_api_tests": True}
+            return default
+
+    class _Config:
+        def getoption(self, name, default=None):
+            return False if name == "collectonly" else default
+
+    monkeypatch.setattr(engine_conftest, "settings", _Settings())
+    items = [_FakeItem("tests/e2e/test_x.py::test_a", {"e2e"})]
+
+    with pytest.raises(pytest.UsageError, match="allow_ui_tests"):
+        engine_conftest.pytest_collection_modifyitems(_Config(), items)
+
+
+def test_collect_only_skips_restrictions(monkeypatch):
+    """``--collect-only`` 直接放行：不执行用例，就不该被运行门禁拦住"""
+    from tests import conftest as engine_conftest
+
+    class _Settings:
+        env = "beta"
+
+        def get(self, key, default=None):
+            if key == "restrictions":
+                return {"allow_ui_tests": False, "allow_api_tests": True}
+            return default
+
+    class _Config:
+        def getoption(self, name, default=None):
+            return True if name == "collectonly" else default
+
+    monkeypatch.setattr(engine_conftest, "settings", _Settings())
+    items = [_FakeItem("tests/e2e/test_x.py::test_a", {"e2e"})]
+
+    engine_conftest.pytest_collection_modifyitems(_Config(), items)  # 不应抛异常

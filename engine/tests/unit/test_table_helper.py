@@ -35,6 +35,13 @@ class FakeLocator:
         self.page.actions.append(action)
         return action
 
+    def locator(self, selector: str):
+        return FakeLocator(self.page, selector)
+
+    def evaluate_all(self, script, arg=None):
+        # 只支持表头结构采集；其余脚本返回空
+        return list(self.page.header_rows) if "colSpan" in script else []
+
     def wait_for(self, state: str = "visible", timeout=None):
         self.page.waits.append((self.name, state, timeout))
         if self.page.wait_error is not None:
@@ -55,15 +62,31 @@ class FakeLocator:
         return self
 
 
+def _header_rows(headers: list[str], spans: dict[str, tuple[int, int]] | None = None) -> list[list[dict]]:
+    spans = spans or {}
+    return [
+        [
+            {
+                "text": text,
+                "colspan": spans.get(text, (1, 1))[0],
+                "rowspan": spans.get(text, (1, 1))[1],
+            }
+            for text in headers
+        ]
+    ]
+
+
 class FakePage:
     def __init__(
         self,
         *,
         headers: list[str] | None = None,
+        header_rows: list[list[dict]] | None = None,
         wait_error: Exception | None = None,
         click_error: Exception | None = None,
     ):
         self.headers = headers or []
+        self.header_rows = header_rows if header_rows is not None else _header_rows(self.headers)
         self.wait_error = wait_error
         self.click_error = click_error
         self.waits: list[tuple] = []
@@ -173,3 +196,76 @@ class TestColumnFiltering:
     def test_count_timeout_returns_zero(self):
         page = FakePage(wait_error=PlaywrightTimeoutError("timeout"))
         assert TableHelper(page).count_matching_rows({"name": "x"}) == 0
+
+
+class TestMergedHeaders:
+    """合并表头：th 的序号不等于列号，按列名过滤会查错列"""
+
+    def test_colspan_shifts_following_columns(self):
+        from core.table_helper import _build_column_map
+
+        rows = [
+            [
+                {"text": "姓名", "colspan": 2, "rowspan": 1},
+                {"text": "部门", "colspan": 1, "rowspan": 1},
+            ]
+        ]
+
+        mapping = _build_column_map(rows)
+
+        assert mapping["姓名"] == 1
+        assert mapping["部门"] == 3, "第 2 列被 colspan=2 的单元格占用"
+
+    def test_rowspan_occupies_column_in_next_row(self):
+        from core.table_helper import _build_column_map
+
+        rows = [
+            [
+                {"text": "姓名", "colspan": 1, "rowspan": 2},
+                {"text": "联系方式", "colspan": 2, "rowspan": 1},
+            ],
+            [
+                {"text": "邮箱", "colspan": 1, "rowspan": 1},
+                {"text": "电话", "colspan": 1, "rowspan": 1},
+            ],
+        ]
+
+        mapping = _build_column_map(rows)
+
+        assert mapping["姓名"] == 1
+        assert mapping["联系方式"] == 2
+        assert mapping["邮箱"] == 2
+        assert mapping["电话"] == 3
+
+    def test_duplicate_and_blank_headers(self):
+        from core.table_helper import _build_column_map
+
+        rows = [
+            [
+                {"text": "备注", "colspan": 1, "rowspan": 1},
+                {"text": "", "colspan": 1, "rowspan": 1},
+                {"text": "备注", "colspan": 1, "rowspan": 1},
+            ]
+        ]
+
+        assert _build_column_map(rows) == {"备注": 1}
+
+    def test_helper_uses_merged_header_map(self):
+        page = FakePage(header_rows=_header_rows(["姓名", "部门"], {"姓名": (2, 1)}))
+        row = TableHelper(page).get_row_locator({"部门": "测试部"})
+
+        assert row.filters[0]["has"].name == "td:nth-child(3)"
+
+
+def test_click_row_action_rejects_ambiguous_rows(monkeypatch):
+    """命中多行时明确报错，而不是等 Playwright 抛晦涩的 strict violation"""
+    page = FakePage()
+    helper = TableHelper(page)
+    ambiguous = FakeLocator(page, "rows")
+    ambiguous.count = lambda: 3  # type: ignore[method-assign]
+    monkeypatch.setattr(helper, "get_row_locator", lambda *a, **kw: ambiguous)
+
+    with pytest.raises(RuntimeError, match="命中 3 行"):
+        helper.click_row_action({"name": "张三"}, "删除")
+
+    assert page.clicks == []

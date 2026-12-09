@@ -330,6 +330,23 @@ def test_load_state_backs_up_corrupt_json_and_returns_false(state_file):
     assert smart.page is None
 
 
+def test_load_state_keeps_cache_when_validation_is_unknown(state_file, monkeypatch):
+    """锁超时/IO 异常时无法校验，不等于缓存坏了：不能归档，也不能启动浏览器"""
+    _seed_cache()
+    monkeypatch.setattr(
+        smart_login_module,
+        "check_storage_state",
+        lambda *a, **kw: cache_utils.StorageStateStatus.UNKNOWN,
+    )
+    smart = _make_login()
+
+    assert smart.load_state() is False
+
+    assert state_file.exists(), "无法校验时保留缓存，其他 worker 可能正在用"
+    assert list(state_file.parent.glob("alice_beta.json.bak.*")) == []
+    assert smart.page is None
+
+
 def test_load_state_deletes_cache_when_browser_rejects_storage_state(state_file):
     _seed_cache()
     smart = _make_login()

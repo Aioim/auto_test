@@ -413,6 +413,10 @@ def __init__()
 
 - `get_connection_string(db_type: str, host: Optional[str] = None, port: Optional[int] = None, database: Optional[str] = None, user: Optional[str] = None, password: Optional[str] = None, **kwargs) -> str`
   - 生成数据库连接字符串；SQLite 缺省 `database` 时统一为 `sqlite:///:memory:`
+  - SQLite 的**相对路径按 `PROJECT_ROOT` 解析**：从仓库根与从 `engine/` 跑测试会落到同一个库文件（旧实现按 CWD 展开，同一配置两个库）
+
+- `resolve_sqlite_path(database: Optional[str]) -> str`（静态）
+  - 把 sqlite 的 `database` 解析成稳定绝对路径；`:memory:` 与 `file:` URI 原样保留
 
 - `get_engine(db_type: str, host: Optional[str] = None, port: Optional[int] = None, database: Optional[str] = None, user: Optional[str] = None, password: Optional[str] = None, **kwargs) -> Any`
   - 获取数据库引擎；缓存键包含 user/password 的 SHA-256 摘要，换凭据会新建 engine
@@ -502,6 +506,10 @@ login_failures:
 
 - **使用上下文管理器**：使用 `get_session` 的上下文管理器，确保会话正确关闭
 - **参数化查询**：使用参数化查询，防止 SQL 注入
+- **UPDATE / DELETE 必须带条件**：`condition` 由 `_validate_condition` 校验——禁止空条件、
+  语句分隔符/注释符、引号字面量与 OR/UNION 等关键字，并拒绝 `1 = 1` / `id = id` 等恒真式；
+  时间盲注与文件读写函数（`pg_sleep` / `pg_read_file` / `dblink` / `get_lock` / `xp_cmdshell` …）
+  也在黑名单里。它是**纵深防御**，不能替代"只用绑定参数"的编码习惯
 - **批量操作**：对于大量数据，使用批量操作提高性能
 - **错误处理**：适当处理数据库操作中的异常
 - **连接管理**：合理管理数据库连接，避免连接泄漏

@@ -180,3 +180,14 @@ def test_attachment_with_unsafe_source_is_metadata_only(tmp_path: Path) -> None:
     attachment = index["runs"][0]["cases"][0]["attachments"][0]
     assert attachment["text"] is None
     assert attachment["size"] == 0
+
+
+def test_iso_survives_out_of_range_timestamps() -> None:
+    """越界时间戳不能让整包导出失败（旧实现只包住了 astimezone）"""
+    assert export_run_index._iso(None) is None
+    assert export_run_index._iso(0) is None
+    assert export_run_index._iso("not-a-number") is None  # type: ignore[arg-type]
+    # Windows 上 10**18 毫秒会直接抛 OSError/OverflowError
+    assert export_run_index._iso(10**18) is None
+    # 正常时间戳仍然带时区偏移
+    assert export_run_index._iso(1_700_000_000_000) is not None

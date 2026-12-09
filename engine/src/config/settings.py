@@ -984,6 +984,12 @@ class ConfigManager:
             raise FileNotFoundError(f"配置文件不存在: {config_path}")
         with open(config_path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
+        # 与主链路一致地提示疑似拼错的键：模型是 extra="allow"，
+        # 不检查的话 `browser.headles: true` 会被当成扩展字段静默吞掉。
+        suspicious = self.find_suspicious_keys(data)
+        if suspicious:
+            hints = ", ".join(f"'{k}' 是否应为 '{v}'？" for k, v in suspicious.items())
+            warnings.warn(f"[配置] 检测到疑似拼错的配置项: {hints}", UserWarning, stacklevel=2)
         with self._state_lock:
             self._config = AppConfig(**data)
             self._config.log.initialize()
@@ -996,7 +1002,7 @@ class ConfigManager:
             self.initialize()
 
     def to_yaml(self) -> str:
-        """导出当前配置为 YAML（敏感字段已在模型中 exclude）"""
+        """导出当前配置为 YAML（敏感字段值同样经过脱敏）"""
         import yaml
 
         if self._config is None:
@@ -1007,7 +1013,11 @@ class ConfigManager:
         # !!python/object/apply:pathlib... 标签，yaml.safe_load 无法回读，
         # 换成 safe_dump 更是直接抛 RepresenterError。
         data = self._config.model_dump(mode="json")
-        return yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        # 模型的 exclude=True 只覆盖显式字段；security / monitoring 这类
+        # extra 扩展段里的 api_token 等仍会明文导出，这里统一再脱敏一遍。
+        from logger.masking import mask_dict_values
+
+        return yaml.safe_dump(mask_dict_values(data), default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def reload(self) -> None:
         """热重载配置（清空缓存并重新加载），随后通知订阅方重建运行期对象

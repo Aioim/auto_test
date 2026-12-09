@@ -142,6 +142,30 @@ def test_suspicious_keys_checks_nested_models_too():
 
     assert result["browsre"] == "browser"
     assert result["browser.headles"] == "browser.headless"
+
+
+def test_to_yaml_masks_extra_section_secrets(fresh_manager):
+    """``exclude=True`` 只覆盖显式字段；security 这类 extra 段也要脱敏"""
+    fresh_manager._config = AppConfig(**{"security": {"api_token": "s3cr3t-token"}})
+    fresh_manager._initialized = True
+
+    text = fresh_manager.to_yaml()
+
+    assert "s3cr3t-token" not in text
+    data = yaml.safe_load(text)
+    assert data["security"]["api_token"] == "******"
+
+
+def test_load_from_file_warns_on_suspicious_keys(fresh_manager, tmp_path):
+    """独立加载路径也要提示拼写错误（extra="allow" 会静默吞掉）"""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        yaml.safe_dump({"base_url": "https://example.com", "browser": {"headles": True}}),
+        encoding="utf-8",
+    )
+
+    with pytest.warns(UserWarning, match="疑似拼错"):
+        fresh_manager.load_from_file(config_file)
     assert AppConfig.find_suspicious_keys({"browser": {"viewport": {"width": 1920}}}) == {}
 
 
@@ -373,6 +397,40 @@ def test_resolve_db_config_returns_none_when_unconfigured(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
     assert resolve_db_config() is None
+
+
+def test_resolve_db_config_merges_partial_settings_with_legacy(monkeypatch):
+    """配置系统少一个键时，缺的字段由 DB_* 补位，而不是整段回退"""
+
+    class _FakeDatabase:
+        def connect_kwargs(self):
+            return {
+                "db_type": "mysql",
+                "host": "db.internal",
+                "port": 3306,
+                "database": None,  # 故意缺 name
+                "user": "app",
+                "password": None,  # 故意缺 password
+            }
+
+    class _FakeSettings:
+        database = _FakeDatabase()
+
+    from data.db_helper import resolve_db_config
+
+    monkeypatch.setattr("config.settings", _FakeSettings())
+    for key in ("DB_HOST", "DB_PORT", "DB_USER", "DB_TYPE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DB_NAME", "appdb")
+    monkeypatch.setenv("DB_PASSWORD", "pwd")
+
+    resolved = resolve_db_config()
+
+    assert resolved is not None
+    assert resolved["host"] == "db.internal"  # 来自配置系统
+    assert resolved["database"] == "appdb"  # 由 DB_* 补位
+    assert resolved["password"] == "pwd"  # 由 DB_* 补位
+    assert resolved["port"] == 3306
 
 
 # ============================================================================

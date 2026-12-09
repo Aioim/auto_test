@@ -23,6 +23,14 @@ class MaskingEngine:
     # 脱敏模式库
     _PATTERNS = {
         "auth": [
+            # ---- 连接串（DSN）里的口令 ----
+            # 形如 ``mysql://root:hunter2@10.0.0.1/db``。旧规则按 key=value
+            # 匹配，DSN 里既没有敏感 key 也没有 ``=``，口令原样落盘；
+            # 而 DSN 正是网络附件/数据库错误日志里最常见的凭据形态。
+            (
+                re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^:/\s@]*:)([^@\s/'\"]+)(@)"),
+                r"\1******\3",
+            ),
             # ---- 整行 header ----
             # 形如 ``Authorization: Bearer xxx`` / ``Cookie: a=b; c=d`` /
             # ``X-Api-Key: k``。值整体替换，避免 header 里的凭据原样落盘。
@@ -39,6 +47,18 @@ class MaskingEngine:
             (
                 re.compile(r"(?i)\b(authorization|proxy-authorization|cookie|set-cookie)\b\s*:\s*.+"),
                 r"\1: ***",
+            ),
+            # ---- 引号包裹的值（值里可能有空格）----
+            # ``password="my secret pass"`` 走下面的无引号规则只会遮到第一个
+            # 空格（``password=****** secret pass"``），尾部明文照旧泄露。
+            # 必须整体替换引号内的内容。
+            (
+                re.compile(
+                    r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|access_token|"
+                    r"refresh_token|x-api-key|x-auth-token|private-token|client_secret)\b"
+                    r"(\s*[:=]\s*)(['\"])([^'\"]*)\3"
+                ),
+                r"\1\2\3******\3",
             ),
             # ---- 通用 key:value / key=value（单双引号、冒号、裸数字） ----
             # 覆盖 ``password: 12345678``、``'token': 'abc'``、``X-Api-Key: k``

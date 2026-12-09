@@ -20,8 +20,9 @@ from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_
 from config import settings
 from core.browser_launcher import launch_browser, to_plain
 from core.cache_utils import (
+    StorageStateStatus,
+    check_storage_state,
     get_storage_state_path,
-    is_storage_state_valid,
     save_storage_state,
     wait_for_login_success,
 )
@@ -195,7 +196,13 @@ class SmartLogin:
             logger.info(f"📁 未找到缓存文件：{cache_path}")
             return False
 
-        if not is_storage_state_valid(cache_path, self.username, env=self.env):
+        status = check_storage_state(cache_path, self.username, env=self.env)
+        if status is StorageStateStatus.UNKNOWN:
+            # 锁超时/IO 异常：无法校验不等于缓存坏了。保留文件（其他 worker
+            # 可能正在用），本进程直接走重新登录。
+            logger.warning(f"⚠️ 无法校验缓存（锁/IO 异常），已保留缓存并重新登录：{cache_path}")
+            return False
+        if status is StorageStateStatus.INVALID:
             # 缓存无效，备份后删除（此时不碰浏览器）。
             # 备份名带随机后缀：同秒并发不会再 FileExistsError / 互相覆盖。
             time_now = datetime.now().strftime("%Y%m%d%H%M%S")

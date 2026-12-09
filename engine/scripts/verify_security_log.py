@@ -40,12 +40,46 @@ def _extract_json(line: str) -> dict | None:
     return event if isinstance(event, dict) else None
 
 
+def verify_text_masking() -> bool:
+    """检查**真实脱敏链路**（SensitiveDataFilter）是否生效。
+
+    旧版脚本只断言自己合成的 ``log_security_event`` 输出，而那个函数除本脚本
+    外没有调用方——真实运行的 ``security.log`` 里其实没有审计事件，
+    "自检通过"完全说明不了任何问题。这里直接跑日志系统真正挂在 logger 上的
+    过滤器，覆盖最容易泄露的四种形态。
+    """
+    from logger.filters import SensitiveDataFilter
+
+    cases = [
+        ('password="my secret pass"', "my secret pass"),
+        ("mysql://root:hunter2@10.0.0.1/db", "hunter2"),
+        ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc", "eyJhbGciOiJIUzI1NiJ9"),
+        ('{"password": "hunter2-secret"}', "hunter2-secret"),
+    ]
+    print("\n" + "-" * 70)
+    print("SensitiveDataFilter check")
+    print("-" * 70)
+    valid = True
+    for raw, secret in cases:
+        record = logging.LogRecord("automation", logging.ERROR, __file__, 0, raw, None, None)
+        SensitiveDataFilter().filter(record)
+        rendered = record.getMessage()
+        if secret in rendered:
+            print(f"FAILED: {raw!r} -> {rendered!r} 仍含明文")
+            valid = False
+        else:
+            print(f"OK: {raw[:40]!r} -> {rendered[:40]!r}")
+    return valid
+
+
 def verify_security_log() -> bool:
     sec_file = PROJECT_ROOT / "logs" / "security.log"
     print("=" * 70)
     print("Security Log Verification")
     print("=" * 70)
     print(f"Target File: {sec_file.resolve()}")
+
+    masking_ok = verify_text_masking()
 
     sec_file.parent.mkdir(parents=True, exist_ok=True)
     start_offset = sec_file.stat().st_size if sec_file.exists() else 0
@@ -90,7 +124,7 @@ def verify_security_log() -> bool:
             continue
         print(f"Line {index}: valid JSON (action={event.get('action')})")
 
-    if valid and len(lines) == len(events):
+    if valid and len(lines) == len(events) and masking_ok:
         print("\nSUCCESS: security.log events are JSON and masked")
         return True
 

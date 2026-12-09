@@ -45,6 +45,17 @@ _VISUAL_DEPS_HINT = '视觉验证需要可选依赖 opencv-python / numpy / scik
 _DATA_RANGE = 255.0
 
 
+class AlgorithmUnavailable(RuntimeError):
+    """所选比较算法缺少依赖，无法计算。
+
+    历史行为是"静默换成 MSE 继续算"：配置写着 ``algorithm: ssim``、
+    ``threshold: 0.92``，实际跑的是 MSE —— 而 MSE 在 0-255 量纲下对局部
+    变化极不敏感（1080p 上 200×20 的区域整体改变，相似度仍 > 0.998），
+    于是视觉回归**全部通过却什么都没验**。缺依赖必须让用例变红/变错，
+    不能悄悄降级。
+    """
+
+
 def _imread(path: Path) -> np.ndarray | None:
     """读取图像，兼容 Windows 中文路径。
 
@@ -140,6 +151,12 @@ class VisualValidator:
                 logger.warning("未知的 visual.algorithm=%r，回退 ssim", raw_algorithm)
                 algorithm = ComparisonAlgorithm.SSIM
         self.algorithm = algorithm
+        if self.algorithm is ComparisonAlgorithm.SSIM and not _SSIM_AVAILABLE:
+            # 只提示一次，真正的失败在 _calculate_ssim 里抛（fail-closed）
+            logger.warning(
+                "visual.algorithm=ssim 但未安装 scikit-image，视觉校验会判为 error；"
+                "请 pip install -e '.[visual]'，或在环境配置里显式改成 algorithm: mse"
+            )
 
         # 确保目录存在
         self.baseline_dir.mkdir(parents=True, exist_ok=True)
@@ -297,6 +314,17 @@ class VisualValidator:
             logger.info(f"{test_image_name} 视觉验证结果: {status} - {result['message']}")
             return result
 
+        except AlgorithmUnavailable as e:
+            logger.error(f"视觉验证不可用: {e}")
+            return self._build_result(
+                "error",
+                f"比较算法不可用: {e}",
+                0.0,
+                threshold,
+                test_path,
+                baseline_path,
+            )
+
         except Exception as e:
             logger.error(f"视觉验证失败: {e}", exc_info=True)
             return self._build_result(
@@ -345,11 +373,13 @@ class VisualValidator:
 
     @staticmethod
     def _calculate_ssim(img1: np.ndarray, img2: np.ndarray) -> float:
-        """计算结构相似性 (SSIM) - 使用 scikit-image"""
+        """计算结构相似性 (SSIM) - 使用 scikit-image
+
+        缺依赖时直接抛 :class:`AlgorithmUnavailable`，不再降级到 MSE：
+        否则配置写的是 ssim，实际算的是 MSE，用例会在错误的算法上"通过"。
+        """
         if not _SSIM_AVAILABLE:
-            logger.error("scikit-image 未安装，无法计算 SSIM。请执行: pip install scikit-image")
-            # 降级到 MSE 相似度
-            return VisualValidator._calculate_mse_similarity(img1, img2)
+            raise AlgorithmUnavailable("scikit-image 未安装，SSIM 无法计算；请执行: pip install -e '.[visual]'")
 
         if img1.shape != img2.shape:
             raise ValueError(f"图像形状不匹配：{img1.shape} vs {img2.shape}")

@@ -162,7 +162,8 @@ encrypt_env_file(".env", ".env.encrypted")
 - ✅ 重新加密所有已加密的敏感数据
 - ✅ 支持原子性操作（失败回滚）
 - ✅ 生成轮换审计报告
-- ✅ 备份旧密钥（用于回滚）
+- ✅ 备份旧密钥（用于回滚；明文备份同样收紧权限并按保留策略清理）
+- ✅ `get_rotation_history()` 默认读取 `backups/key_backups`（与备份落盘目录一致）
 
 **使用示例**：
 
@@ -442,11 +443,34 @@ test_security_audit()
 
 ## 分布式环境密钥管理
 
+### 多环境隔离（`AUTOTEST_SECRET_KEY_PATH`）
+
+默认所有环境共用 `environments/.secret_key` 一把主密钥：alpha/beta/prod 的
+`ENC[...]` 密文都用它解密，一处泄露则全环境失守。需要隔离时**显式**指定
+密钥路径（不要改默认值 —— 那会让所有既有 `ENC[...]` 永久不可解）：
+
+```bash
+export AUTOTEST_SECRET_KEY_PATH=/secure/keys/prod.key   # 生产环境
+python -c "import sys; sys.path.insert(0,'src'); from security import generate_key_file; generate_key_file()"
+```
+
+`SecretsManager` / `KeyRotator` / `generate_key_file()` 都读取该变量；
+未设置时回退 `environments/.secret_key`。
+
+### 文件权限
+
+- POSIX：密钥与备份一律 `chmod 600`。
+- Windows：`chmod` 只改只读位、**不限制读取**，所以走
+  `icacls <file> /inheritance:r /grant:r %USERNAME%:F` 去掉继承 ACL
+  并只授权当前用户（`security.secrets_manager.restrict_permissions`）。
+- 轮换备份同样是**明文密钥**：写盘后立即应用相同权限，并按保留策略清理
+  （默认保留最近 10 份，`AUTOTEST_KEY_BACKUP_KEEP` 可调；设为 0 表示不清理）。
+
 ### 最佳实践
 - **密钥分发**：使用安全的密钥分发系统
 - **密钥同步**：定期同步密钥状态
 - **高可用性**：实现密钥管理的高可用方案
-- **灾难恢复**：建立密钥备份和恢复机制
+- **灾难恢复**：建立密钥备份和恢复机制（`backups/key_backups`，见保留策略）
 
 ## 许可证
 

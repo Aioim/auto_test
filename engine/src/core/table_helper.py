@@ -1,3 +1,4 @@
+import contextlib
 import re
 from enum import Enum
 
@@ -5,6 +6,55 @@ from playwright.sync_api import Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from logger import logger
+
+# 取"按行分组的表头单元格"，含 colspan/rowspan。必须在页面上下文里执行，
+# 只有 DOM 顺序 + 合并信息才能还原真实的列号。
+_HEADER_ROWS_JS = """rows => rows.map(row => Array.from(row.cells).map(cell => ({
+    text: (cell.textContent || '').trim(),
+    colspan: cell.colSpan || 1,
+    rowspan: cell.rowSpan || 1,
+})))"""
+
+
+def _build_column_map(headers: list[list[dict]]) -> dict[str, int]:
+    """把按行分组的表头单元格还原成 ``列名 -> 1-based 列号``。
+
+    旧实现直接把 ``th`` 的出现序号当列号，遇到 ``colspan``/``rowspan``
+    后面所有列都会错位：``<th colspan=2>姓名</th><th>部门</th>`` 会把
+    "部门"算成第 2 列（真实是第 3 列），按列名过滤就会查错列。
+
+    同名表头取第一个；空表头不参与映射。
+    """
+    mapping: dict[str, int] = {}
+    # occupied[col] = 该列还有几行被上方 rowspan 占用（0 表示空闲）
+    occupied: list[int] = []
+    for row in headers:
+        column = 0
+        for cell in row:
+            while column < len(occupied) and occupied[column] > 0:
+                column += 1
+            try:
+                span = max(1, int(cell.get("colspan") or 1))
+            except (TypeError, ValueError):
+                span = 1
+            try:
+                row_span = max(1, int(cell.get("rowspan") or 1))
+            except (TypeError, ValueError):
+                row_span = 1
+            key = str(cell.get("text") or "").strip().lower()
+            for offset in range(span):
+                index = column + offset
+                if key and key not in mapping:
+                    mapping[key] = index + 1
+                if row_span > 1:
+                    while len(occupied) <= index:
+                        occupied.append(0)
+                    occupied[index] = max(occupied[index], row_span)
+            column += span
+        for index in range(len(occupied)):
+            if occupied[index] > 0:
+                occupied[index] -= 1
+    return mapping
 
 
 class MatchMode(Enum):
@@ -43,40 +93,63 @@ class TableHelper:
         """根据匹配模式获取行内的操作按钮定位器"""
         if mode == MatchMode.REGEX:
             # 简化处理：将字符串编译为正则，假设 action_text 是合法正则表达式
-            return row_locator.get_by_text(re.compile(action_text))
+            action = row_locator.get_by_text(re.compile(action_text))
         elif mode == MatchMode.EXACT:
-            return row_locator.get_by_text(action_text, exact=True)
+            action = row_locator.get_by_text(action_text, exact=True)
         else:
-            return row_locator.get_by_text(action_text)
+            action = row_locator.get_by_text(action_text)
+        # 行已唯一，同一行内文本重复（如单元格与按钮同字）时取第一个，
+        # 避免 strict violation 让点击直接失败
+        with contextlib.suppress(Exception):
+            if action.count() > 1:
+                logger.warning("行内匹配到多个 %r 操作元素，取第一个", action_text)
+                return action.first
+        return action
+
+    def _header_rows(self, row_selector: str) -> list[list[dict]]:
+        """按行读取表头单元格（含 colspan/rowspan）；定位不到返回空列表"""
+
+        def _collect(locator: Locator) -> list[list[dict]]:
+            try:
+                data = locator.evaluate_all(_HEADER_ROWS_JS)
+            except Exception as exc:  # page 关闭 / 选择器非法
+                logger.debug("读取表头结构失败: %s", exc)
+                return []
+            return [row for row in (data or []) if row]
+
+        rows = _collect(self.page.locator(f"{row_selector} thead tr"))
+        if rows:
+            return rows
+
+        # row_selector 常写成 "#table tbody tr"：沿第一行向上找最近的 table
+        table = None
+        with contextlib.suppress(Exception):
+            table = self.page.locator(row_selector).first.locator("xpath=ancestor::table[1]")
+        if table is not None:
+            rows = _collect(table.locator("thead tr"))
+            if not rows:
+                # 没有 <thead> 的表格：表头就是第一行
+                rows = _collect(table.locator("tr").first)
+            if rows:
+                return rows
+
+        tables = self.page.locator("table")
+        if tables.count() == 1:
+            rows = _collect(tables.locator("thead tr")) or _collect(tables.locator("tr").first)
+            if rows:
+                return rows
+        elif tables.count() > 1:
+            logger.warning("页面有多个表格且无法从 %r 定位表头，已放弃列名解析", row_selector)
+        return []
 
     def _column_index_map(self, row_selector: str) -> dict[str, int]:
-        """从表头文本解析 ``列名 -> 1-based 列号``。
+        """从表头解析 ``列名 -> 1-based 列号``。
 
         ``label`` 是列名的场景下（如 ``{"name": "张三", "dept": "测试部"}``）
         必须只过滤对应列，否则整行 AND 会被"备注列恰好含相同文字"的行误命中。
         表头不存在时返回空字典，调用方回落到整行过滤。
         """
-        texts = self.page.locator(f"{row_selector} th").all_inner_texts()
-        if not texts:
-            # row_selector 常写成 "#table tbody tr"，tr 下面没有 th；
-            # 先沿第一行找最近的 table，避免回落到全页 th 拿错列号。
-            try:
-                first_row = self.page.locator(row_selector).first
-                texts = first_row.locator("xpath=ancestor::table[1]").locator("th").all_inner_texts()
-            except Exception as exc:
-                logger.debug("从行选择器向上解析表头失败: %s", exc)
-        if not texts:
-            tables = self.page.locator("table")
-            if tables.count() == 1:
-                texts = tables.locator("th").all_inner_texts()
-            elif tables.count() > 1:
-                logger.warning("页面有多个表格且无法从 %r 定位表头，已放弃列名解析", row_selector)
-        mapping: dict[str, int] = {}
-        for index, text in enumerate(texts, start=1):
-            key = (text or "").strip().lower()
-            if key and key not in mapping:
-                mapping[key] = index
-        return mapping
+        return _build_column_map(self._header_rows(row_selector))
 
     def get_row_locator(
         self,
@@ -153,6 +226,14 @@ class TableHelper:
                     mode=mode,
                     column_map=column_map,
                 )
+                # 条件命中多行时明确报错：Playwright 的 strict violation 只说
+                # "resolved to N elements"，排查时看不出是条件范围太宽。
+                matched_rows = row_locator.count()
+                if matched_rows > 1:
+                    raise RuntimeError(
+                        f"条件命中 {matched_rows} 行，拒绝点击：{search_conditions}；"
+                        "请补充更精确的条件或使用 column_map"
+                    )
                 action_btn = self._get_action_locator(row_locator, action_text, mode)
                 action_btn.wait_for(state="visible", timeout=timeout)
             except PlaywrightTimeoutError as e:

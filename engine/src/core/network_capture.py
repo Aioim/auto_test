@@ -126,6 +126,9 @@ class NetworkCapture:
 
         self._requests: dict[Request, dict] = {}
         self._responses: dict[Request, dict] = {}
+        # 传输层失败（abort / DNS 失败 / 连接重置）没有 response 事件，
+        # 只挂 request/response 时这类请求永远「既无失败也无 5xx」。
+        self._failures: dict[Request, dict] = {}
         # 内部响应体缓存，避免重复读取
         self._response_body_cache: dict[Response, str | Any | None] = {}
         # 最近一次 _merge_results 的 request -> entry 映射，用于显式响应精确配对
@@ -142,6 +145,7 @@ class NetworkCapture:
             return
         self.page.on("request", self._on_request)
         self.page.on("response", self._on_response)
+        self.page.on("requestfailed", self._on_request_failed)
         self._listeners_attached = True
 
     def detach(self):
@@ -156,6 +160,10 @@ class NetworkCapture:
             self.page.remove_listener("response", self._on_response)
         except KeyError:
             logger.debug("Listener 'response' not found or already removed")
+        try:
+            self.page.remove_listener("requestfailed", self._on_request_failed)
+        except KeyError:
+            logger.debug("Listener 'requestfailed' not found or already removed")
         self._listeners_attached = False
 
     def set_filters(self, filters: str | Pattern | Callable[[str], bool] | list[str | Pattern | Callable[[str], bool]]):
@@ -308,11 +316,34 @@ class NetworkCapture:
             resp_info["redirected_from_url"] = request.redirected_from.url
         self._responses[request] = resp_info
 
+    def _on_request_failed(self, request: Request):
+        """记录传输层失败（abort / DNS / 连接重置 / TLS 失败）。
+
+        Playwright 对失败请求**不会**触发 ``response`` 事件，只挂
+        ``request``/``response`` 时这些请求在结果里永远没有结局，
+        "没有 5xx / 没有错误" 之类断言会在漏掉它们的情况下通过。
+        """
+        if not self._should_capture(request.url):
+            return
+        try:
+            failure = request.failure
+        except Exception as exc:  # page 已关闭等
+            logger.debug(f"Failed to read request.failure: {exc}")
+            failure = None
+        self._failures[request] = {
+            "failed": True,
+            "ok": False,
+            "status": None,
+            "failure_text": failure,
+            "failure_timestamp": time.time(),
+        }
+
     def _clear_data(self):
         self._requests.clear()
         self._responses.clear()
         self._response_body_cache.clear()
         self._entry_by_request.clear()
+        self._failures.clear()
 
     @staticmethod
     def _in_window(req_info: dict, resp_info: dict, since: float) -> bool:
@@ -324,9 +355,12 @@ class NetworkCapture:
         self._entry_by_request = {}
         for req, req_info in self._requests.items():
             resp_info = self._responses.get(req, {})
-            if since is not None and not self._in_window(req_info, resp_info, since):
+            fail_info = self._failures.get(req, {})
+            if since is not None and not self._in_window(req_info, {**resp_info, **fail_info}, since):
                 continue
-            merged = {**req_info, **resp_info}
+            # 失败条目会带上 failed / failure_text，并把 status 显式置 None，
+            # 让"筛选 status >= 500"的调用方不会把它当成成功请求
+            merged = {**req_info, **resp_info, **fail_info}
             # 若响应信息中有 body_truncated 字段，则合并后的条目包含该字段；若没有则设置为 False
             if "body_truncated" not in merged:
                 merged["body_truncated"] = False
@@ -348,14 +382,20 @@ class NetworkCapture:
         wait = getattr(self.page, "wait_for_timeout", None)
         if wait is None:
             return
+
+        def _pending() -> list[Request]:
+            # 已标记录失败（requestfailed）的请求不会有 response，不能算"在途"，
+            # 否则每个失败请求都要空等满 settle_timeout
+            return [req for req in self._requests if req not in self._responses and req not in self._failures]
+
         deadline = time.monotonic() + settle_timeout / 1000
-        while any(req not in self._responses for req in self._requests):
+        while _pending():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 logger.debug(
                     "Response drain timed out after %sms; %d request(s) still pending",
                     settle_timeout,
-                    sum(1 for req in self._requests if req not in self._responses),
+                    len(_pending()),
                 )
                 break
             try:
@@ -370,10 +410,11 @@ class NetworkCapture:
         keep = {
             req
             for req, req_info in self._requests.items()
-            if self._in_window(req_info, self._responses.get(req, {}), since)
+            if self._in_window(req_info, {**self._responses.get(req, {}), **self._failures.get(req, {})}, since)
         }
         self._requests = {req: info for req, info in self._requests.items() if req in keep}
         self._responses = {req: info for req, info in self._responses.items() if req in keep}
+        self._failures = {req: info for req, info in self._failures.items() if req in keep}
         self._response_body_cache.clear()
 
     def _build_entry_from_response(self, response: Response) -> dict:
@@ -509,7 +550,7 @@ class NetworkCapture:
         self,
         action: Callable[[], Any],
         timeout: int | None = None,
-        wait_for_responses: str | Pattern | list[str | Pattern] | None = "*",
+        wait_for_responses: str | Pattern | list[str | Pattern] | None = None,
         additional_wait: Callable[[], None] | None = None,
         ensure_response_body: bool = True,
         settle_timeout: int = 1000,
@@ -522,6 +563,8 @@ class NetworkCapture:
         :param timeout: 等待的超时时间（毫秒），覆盖实例默认值；None 使用实例设置
         :param wait_for_responses: 需要额外显式等待并强制读取完整响应体的 URL 模式列表
                                    （字符串通配符或正则表达式）。使用 Playwright 原生 expect_response，零延迟。
+                                   默认 None（不显式等待）：传 ``"*"`` 时每个匹配器都在等
+                                   "任意响应"，动作若不发请求就要空等满 ``timeout``。
         :param additional_wait: 额外的自定义等待条件（如 page.wait_for_selector）
         :param ensure_response_body: 如果为 True，对于通过 wait_for_responses 捕获的响应，会使用
                                       response.text() 强制读取并替换原有响应体（可能因二进制而失败）。
@@ -656,6 +699,15 @@ class NetworkCapture:
         if self.track_duplicates:
             data = self._enrich_with_duplicate_info(data)
         return data
+
+    @staticmethod
+    def failed_requests(entries: list[dict]) -> list[dict]:
+        """筛出传输层失败的条目（abort / DNS / 连接重置）
+
+        这些请求没有 HTTP 状态码，``status >= 500`` 之类的断言看不到它们，
+        需要单独检查：``assert not NetworkCapture.failed_requests(entries)``。
+        """
+        return [entry for entry in entries if entry.get("failed") is True]
 
 
 # ========== 装饰器 ==========

@@ -270,3 +270,70 @@ def test_settle_timeout_zero_disables_draining():
 
     assert page.waits == 0
     assert "status" not in entries[0]
+
+
+# ==================== P1 回归：传输层失败不能"无声通过" ====================
+class FailedRequest(FakeRequest):
+    def __init__(self, url: str, failure: str | None = "net::ERR_CONNECTION_RESET"):
+        super().__init__(url)
+        self.failure = failure
+
+
+def test_request_failed_is_recorded_as_failure():
+    page = FakePage()
+    cap = NetworkCapture(page)
+    cap.attach()
+    request = FailedRequest("https://api.example.com/broken")
+
+    def action():
+        cap._on_request(request)
+        cap._on_request_failed(request)
+
+    entries = cap.capture(action, wait_for_responses=None, settle_timeout=0)
+
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["failed"] is True
+    assert entry["ok"] is False
+    assert entry["status"] is None
+    assert "ERR_CONNECTION_RESET" in entry["failure_text"]
+    assert NetworkCapture.failed_requests(entries) == [entries[0]]
+
+
+def test_failed_request_does_not_block_drain():
+    """失败请求永远等不到 response，不能让它把 settle 超时空等满"""
+    page = DrainingPage()
+    cap = NetworkCapture(page)
+    page.cap = cap
+    cap.attach()
+    request = FailedRequest("https://api.example.com/broken")
+
+    def action():
+        cap._on_request(request)
+        cap._on_request_failed(request)
+
+    entries = cap.capture(action, wait_for_responses=None, settle_timeout=5000)
+
+    assert page.waits == 0
+    assert entries[0]["failed"] is True
+
+
+def test_detach_removes_requestfailed_listener():
+    page = FakePage()
+    cap = NetworkCapture(page)
+    cap.attach()
+
+    assert "requestfailed" in page.listeners
+
+    cap.detach()
+
+    assert page.listener_count() == 0
+
+
+def test_capture_default_does_not_wait_for_any_response():
+    """默认不再等价于传 "*"：动作不发请求时不应该空等满 timeout"""
+    page = FakePage()
+    cap = NetworkCapture(page)
+
+    assert cap.capture(lambda: None) == []
+    assert page.cms == []

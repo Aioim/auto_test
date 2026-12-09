@@ -398,7 +398,8 @@ class TestLazyConfigSnapshot:
 
         cache = login_cache.TokenCache()
         cache.set("alice", "token-1")
-        assert (tmp_path / "tokens" / "alice.json").exists()
+        # 文件名带账号摘要（{prefix}_{digest}.json），不再等于可读 key 本身
+        assert list((tmp_path / "tokens").glob("alice_*.json"))
         assert cache.get("alice") == "token-1"
 
         # 模块常量每次访问都重新解析，不是导入/首次访问时的快照
@@ -415,7 +416,7 @@ class TestLazyConfigSnapshot:
         monkeypatch.setattr("core.login_cache.settings", _FakeSettings())
 
         login_cache.save_token("token-1", "alice")
-        assert (tmp_path / "tokens" / "alice.json").exists()
+        assert list((tmp_path / "tokens").glob("alice_*.json"))
         assert login_cache.get_token("alice") == "token-1"
         assert login_cache.cache_dir() == tmp_path / "tokens"
         assert login_cache.default_max_age() == 300
@@ -451,7 +452,7 @@ class TestTokenCachePersistenceAndLocking:
         assert get_token("alice", max_age=0) == "token-1"  # 0 回退默认 TTL
 
         # 手工把 timestamp 改老，模拟过期
-        cache_file = Path(_token_settings.token_cache_dir) / "alice.json"
+        cache_file = next(Path(_token_settings.token_cache_dir).glob("alice_*.json"))
         data = json.loads(cache_file.read_text(encoding="utf-8"))
         data["timestamp"] = time.time() - 7200
         cache_file.write_text(json.dumps(data), encoding="utf-8")
@@ -544,7 +545,7 @@ class TestSaveStorageStateMetadata:
             save_storage_state(page, "alice", "beta")
         fsync.assert_called()
 
-        state = Path(_browser_settings.browser.cache_dir) / "alice_beta.json"
+        state = next(Path(_browser_settings.browser.cache_dir).glob("alice_*_beta.json"))
         meta_path = state.with_suffix(".meta.json")
         assert state.exists()
         assert meta_path.exists()
@@ -555,6 +556,91 @@ class TestSaveStorageStateMetadata:
         assert is_storage_state_valid(state) is True
         assert is_storage_state_valid(state, username="alice") is True
         assert is_storage_state_valid(state, username="bob") is False
+
+    def test_storage_state_is_serialized_outside_lock(self, _browser_settings, monkeypatch):
+        """大 SPA 序列化可达数秒：持锁序列化会让其他 worker 全部锁超时"""
+        from core import cache_utils
+
+        events: list[str] = []
+
+        class _RecordingLock:
+            def __init__(self, path):
+                events.append("lock_init")
+
+            def __enter__(self):
+                events.append("lock_enter")
+                return self
+
+            def __exit__(self, *exc_info):
+                events.append("lock_exit")
+                return False
+
+        cookies = [{"name": "sessionid", "value": "abc", "domain": "dev.example.com", "path": "/", "expires": -1}]
+
+        class _Context:
+            def storage_state(self, path):
+                events.append("storage_state")
+                Path(path).write_text(json.dumps({"cookies": cookies, "origins": []}), encoding="utf-8")
+
+        monkeypatch.setattr(cache_utils, "FileLock", _RecordingLock)
+        cache_utils.save_storage_state(SimpleNamespace(context=_Context()), "alice", "beta")
+
+        assert events.index("storage_state") < events.index("lock_enter")
+
+    def test_check_storage_state_returns_unknown_on_lock_error(self, _browser_settings, monkeypatch):
+        """锁超时/IO 异常 ≠ 缓存无效：不能据此删缓存"""
+        from core import cache_utils
+
+        page = self._fake_page(
+            [{"name": "sessionid", "value": "abc", "domain": "dev.example.com", "path": "/", "expires": -1}]
+        )
+        cache_utils.save_storage_state(page, "alice", "beta")
+        state = next(Path(_browser_settings.browser.cache_dir).glob("alice_*_beta.json"))
+
+        class _TimeoutLock:
+            def __init__(self, path):
+                pass
+
+            def __enter__(self):
+                raise TimeoutError("lock timeout")
+
+            def __exit__(self, *exc_info):
+                return False
+
+        monkeypatch.setattr(cache_utils, "FileLock", _TimeoutLock)
+
+        assert cache_utils.check_storage_state(state, "alice", env="beta") is cache_utils.StorageStateStatus.UNKNOWN
+        assert cache_utils.is_storage_state_valid(state, "alice", env="beta") is False
+        assert state.exists(), "无法校验时不能删除缓存"
+
+    def test_legacy_cache_name_is_still_accepted(self, _browser_settings):
+        """升级后历史缓存（无摘要）不能被判为无效，否则会触发全量重登"""
+        from core import cache_utils
+
+        state = Path(_browser_settings.browser.cache_dir) / "alice_beta.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(
+            json.dumps(
+                {
+                    "cookies": [
+                        {"name": "sessionid", "value": "abc", "domain": "dev.example.com", "path": "/", "expires": -1}
+                    ],
+                    "origins": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        meta = {
+            "version": 1,
+            "username": "alice",
+            "env": "beta",
+            "created_at": time.time(),
+            "domain": "dev.example.com",
+            "path": "/",
+        }
+        state.with_suffix(".meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+        assert cache_utils.check_storage_state(state, "alice", env="beta") is cache_utils.StorageStateStatus.VALID
 
 
 # ============================================================================
@@ -662,6 +748,25 @@ def test_token_cache_rejects_filename_collision_between_accounts(monkeypatch, tm
 
     save_token("token-a", "user@corp.com")
 
-    # 两者清洗后都落到 usercorp.com.json，但 payload 的 username 必须拒绝串用
+    # 文件名现在带账号摘要，两个账号不再落到同一个文件；payload 的 username
+    # 仍会二次校验，确保即便有人手工改名也无法串用 token
     assert get_token("usercorp.com") is None
-    assert get_token("user@corp.com") == "token-a"
+
+
+def test_storage_path_does_not_collide_for_sanitize_equivalent_accounts(monkeypatch, tmp_path):
+    """``qa+admin@corp.com`` 与 ``qaadmin@corp.com`` 清洗后同名，必须靠摘要区分"""
+    fake = SimpleNamespace(
+        env="beta",
+        base_url="https://dev.example.com",
+        browser_state_cache_enabled=True,
+        browser=SimpleNamespace(cache_dir=str(tmp_path / "browser"), cache_max_age=86400, session_cookie_max_age=43200),
+    )
+    monkeypatch.setattr("core.cache_utils.settings", fake)
+    from core.cache_utils import _sanitize_key, get_storage_state_path
+
+    plus = get_storage_state_path("qa+admin@corp.com")
+    plain = get_storage_state_path("qaadmin@corp.com")
+
+    assert _sanitize_key("qa+admin@corp.com") == _sanitize_key("qaadmin@corp.com")
+    assert plus is not None and plain is not None
+    assert plus.name != plain.name

@@ -10,6 +10,7 @@ import hashlib
 import re
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
+from pathlib import Path
 from typing import Any, cast
 
 from sqlalchemy import create_engine, text
@@ -22,7 +23,11 @@ from logger import logger
 
 def resolve_db_config() -> dict[str, Any] | None:
     """
-    解析数据库连接配置：优先 ``settings.database``，回退到旧的 ``DB_*`` 环境变量。
+    解析数据库连接配置：``settings.database`` 与旧的 ``DB_*`` 环境变量**逐字段合并**。
+
+    历史行为是"要么整段用配置系统，要么整段回退 DB_*"：只要
+    ``settings.database`` 少一个键（例如 YAML 里只写了 host/name，user 走
+    ``DB_USER``），整段配置就被丢弃、回退到裸环境变量，结果 fixture 莫名 skip。
 
     返回 ``None`` 表示"没有配置数据库"，调用方应据此 skip 而不是拿空配置去连。
     返回的字典可直接作为 ``DatabaseHelper(defaults=...)`` 的入参。
@@ -31,17 +36,8 @@ def resolve_db_config() -> dict[str, Any] | None:
 
     from config import settings
 
-    conf = getattr(settings, "database", None)
-    if conf is not None and hasattr(conf, "is_configured") and conf.is_configured():
-        resolved = conf.connect_kwargs()
-        if resolved.get("password") is None:
-            resolved["password"] = os.getenv("DB_PASSWORD") or None
-        return resolved
-
-    # 兼容历史写法：裸 DB_* 环境变量（CI 里常见）
-    # 先取出再判断，避免 mypy 无法把 os.getenv() 的两次调用收窄为同一个 str
     db_port = os.getenv("DB_PORT")
-    legacy = {
+    legacy: dict[str, Any] = {
         "db_type": (os.getenv("DB_TYPE") or "mysql").lower(),
         "host": os.getenv("DB_HOST") or None,
         "port": int(db_port) if db_port else None,
@@ -49,9 +45,23 @@ def resolve_db_config() -> dict[str, Any] | None:
         "user": os.getenv("DB_USER") or None,
         "password": os.getenv("DB_PASSWORD") or None,
     }
-    if legacy["db_type"] == "sqlite":
-        return legacy if legacy["database"] else None
-    return legacy if (legacy["host"] and legacy["database"] and legacy["user"]) else None
+
+    conf = getattr(settings, "database", None)
+    resolved: dict[str, Any] = {}
+    if conf is not None and hasattr(conf, "connect_kwargs"):
+        resolved = {key: value for key, value in conf.connect_kwargs().items() if value not in (None, "")}
+
+    # 配置系统优先，缺失字段由旧 DB_* 补位（而不是整段丢弃）
+    merged: dict[str, Any] = {key: value for key, value in legacy.items() if value not in (None, "")}
+    merged.update(resolved)
+    db_type = str(merged.get("db_type") or "mysql").lower()
+    merged["db_type"] = db_type
+
+    if db_type == "sqlite":
+        return merged if merged.get("database") else None
+    if merged.get("host") and merged.get("database") and merged.get("user"):
+        return merged
+    return None
 
 
 class DatabaseHelper:
@@ -81,7 +91,9 @@ class DatabaseHelper:
     )
 
     # condition 中禁止出现的关键字（防止用 OR / UNION 绕过条件）
-    # 使用 \b 词边界，避免误伤 org_id、order_no 之类的普通列名
+    # 使用 \b 词边界，避免误伤 org_id、order_no 之类的普通列名。
+    # 注意 ``_`` 是单词字符：``pg_sleep`` 不会被 ``\bSLEEP\b`` 命中，
+    # 所以数据库特有的时间盲注函数必须整体列出来。
     _CONDITION_KEYWORDS = tuple(
         re.compile(rf"\b{kw}\b", re.IGNORECASE)
         for kw in (
@@ -101,6 +113,20 @@ class DatabaseHelper:
             "BENCHMARK",
             "LOAD_FILE",
             "OUTFILE",
+            # 时间盲注 / 文件读写 / 命令执行（PostgreSQL / MySQL / SQL Server）
+            "PG_SLEEP",
+            "PG_SLEEP_FOR",
+            "PG_READ_FILE",
+            "PG_LS_DIR",
+            "PG_TERMINATE_BACKEND",
+            "DBLINK",
+            "GET_LOCK",
+            "MASTER_POS_WAIT",
+            "WAITFOR",
+            "XP_CMDSHELL",
+            "LO_IMPORT",
+            "LO_EXPORT",
+            "COPY",
         )
     )
 
@@ -332,6 +358,25 @@ class DatabaseHelper:
         with self.get_session(db_type, host, port, database, user, password, **kwargs) as session:
             yield session
 
+    @staticmethod
+    def resolve_sqlite_path(database: str | None) -> str:
+        """把 sqlite 的 ``database`` 解析成稳定的绝对路径（``:memory:`` 原样保留）。
+
+        相对路径按 ``PROJECT_ROOT`` 解析：从仓库根与从 ``engine/`` 跑测试会
+        落到两个不同的库文件，数据看起来"时有时无"。
+        """
+        if not database or database == ":memory:":
+            return ":memory:"
+        if database.startswith("file:"):
+            return database
+        from config import PROJECT_ROOT
+
+        path = Path(database).expanduser()
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        # SQLite URL 用正斜杠，Windows 盘符路径同样适用
+        return path.resolve().as_posix()
+
     def get_connection_string(
         self,
         db_type: str | None = None,
@@ -390,8 +435,10 @@ class DatabaseHelper:
                 raise ValueError("Database name is required for non-SQLite databases")
 
         if db_type == "sqlite":
-            # SQLite 连接字符串
-            db_path = database or ":memory:"
+            # SQLite 连接字符串。相对路径按 PROJECT_ROOT 解析：否则从仓库根
+            # 和从 engine/ 各跑一次会落到两个不同的库文件（SQLAlchemy 按 CWD
+            # 展开相对路径），测试数据看起来"时有时无"。
+            db_path = self.resolve_sqlite_path(database)
             return f"{self.DB_TYPES[db_type]}:///{db_path}"
 
         # 使用 URL.create 构造连接串：自动对用户名/密码做转义，
@@ -461,7 +508,7 @@ class DatabaseHelper:
         # - 缓存键只放 user/password 的 SHA-256 摘要，换凭据会新建 engine，且明文
         #   口令不会进入 debug 日志。
         if db_type == "sqlite":
-            host_key, port_key, database_key = "localhost", "default", database or ":memory:"
+            host_key, port_key, database_key = "localhost", "default", self.resolve_sqlite_path(database)
         else:
             host_key, port_key, database_key = host or "localhost", port or "default", database or "default"
         credential_digest = hashlib.sha256(f"{user or ''}\0{password or ''}".encode()).hexdigest()[:16]

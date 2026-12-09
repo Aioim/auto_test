@@ -31,6 +31,11 @@ pip install tqdm
 - **性能分析**：记录请求时间和响应时间
 - **窗口语义**：以 `capture()` 调用时刻为起点，窗口内返回的慢接口响应也会保留；窗口外数据自动修剪
 - **监听器生命周期**：`auto_attach` 默认 `False`，`capture()` 临时注册、结束注销，不会每用一次多两个监听器
+- **传输层失败可见**：同时监听 `requestfailed`（abort / DNS 失败 / 连接重置 / TLS 失败）。
+  这些请求没有 `response` 事件，旧实现下"没有 5xx"断言会在漏掉它们的情况下通过；
+  失败条目带 `failed=True` / `failure_text` / `status=None`，用
+  `NetworkCapture.failed_requests(entries)` 取出
+- **默认不显式等待**：`capture(wait_for_responses=None)`（旧默认 `"*"` 会在动作不发请求时空等满 `timeout`）
 
 **使用场景**：
 - 调试 API 调用
@@ -44,7 +49,10 @@ pip install tqdm
 - **多种截图类型**：完整页面、可视区域、单个元素等
 - **元素高亮**：支持高亮显示元素
 - **截图管理**：自动清理旧截图
-- **Allure 集成**：自动将截图附加到 Allure 报告
+- **原子写**：临时文件 + `fsync` + `os.replace` 落盘；写一半失败不会留下截断的 PNG
+  （失败抛 `ScreenshotWriteError`，且**不会**删除同名旧截图）
+- **句柄释放**：由定位器临时创建的 `ElementHandle` 用完即 `dispose()`，长跑用例不泄漏 JS 对象
+- **Allure 集成**：直接复用已抓到的字节，不再二次读盘
 
 **主要方法**：
 - `take_screenshot()`：截取屏幕截图
@@ -70,6 +78,10 @@ pip install tqdm
 - **阈值配置**：可配置相似度阈值
 - **中文路径**：统一走 `imdecode` / `imencode`，Windows 中文文件名可用
 - **状态区分**：缺基线返回 `skipped`；尺寸不一致直接 `failed`，不做 resize 抹平
+- **缺依赖必须失败**：`algorithm: ssim` 但未装 `scikit-image` 时会抛
+  `AlgorithmUnavailable`，`validate()` 返回 `status="error"`。**不再静默降级成 MSE** ——
+  MSE 在 0-255 量纲下对局部改动几乎无感（1080p 上 200×20 区域整体改变，相似度仍 >0.99），
+  降级等于让视觉回归永久"绿"。确实要用 MSE 请在环境 YAML 里显式改成 `algorithm: mse`
 
 **主要方法**：
 - `validate()`：验证测试图像与基准图像的相似度
@@ -103,10 +115,18 @@ pip install tqdm
   Windows 下 `PermissionError` 有限重试（3 次、20ms 递增），最终失败抛 `CacheWriteError`
 - **严格校验**：认证 cookie 需匹配 domain/path、账号与 sidecar 元数据；`.browser_cache` 有总 TTL
   兜底（默认 24h），`expires=-1` 的 session cookie 超过上限（默认 12h）判过期
+- **文件名带账号摘要**：`{可读前缀}_{sha256(账号)[:8]}_{env}.json`。只清洗可读字符会把
+  `qa+admin@corp.com` 与 `qaadmin@corp.com` 映射到同一个文件，导致跨账号复用登录态；
+  历史命名（无摘要）仍可读，靠 meta 与摘要双重印证
+- **三态校验**：`check_storage_state()` 返回 `VALID` / `INVALID` / `UNKNOWN`。锁超时、IO 异常是
+  `UNKNOWN` —— 不能当成"缓存坏了"去归档删除（并发首测时各 worker 会互相废掉有效缓存）
+- **序列化在锁外**：`save_storage_state()` 先在锁外跑 `page.context.storage_state()`
+  （大 SPA 可达数秒），锁内只做原子替换与 meta 写入
 - **配置实时生效**：缓存目录/TTL/cookie 名单通过模块级 `__getattr__` 或函数在访问时读取 `settings`
 
 **主要方法**：
-- `get_storage_state_path()` / `save_storage_state()` / `is_storage_state_valid()`：浏览器登录态缓存
+- `get_storage_state_path()` / `save_storage_state()` / `check_storage_state()`：浏览器登录态缓存
+  （`is_storage_state_valid()` 是"仅 VALID 为 True"的兼容包装）
 - `get_token()` / `save_token()` / `clear_token()` / `TokenCache`：Token 缓存
 - `clear_all_browser_caches()`：持锁清理浏览器缓存（含 sidecar 元数据）
 

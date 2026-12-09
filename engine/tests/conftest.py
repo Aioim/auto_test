@@ -188,6 +188,12 @@ def pytest_collection_modifyitems(config, items):
     with contextlib.suppress(Exception):
         _apply_default_severity(items)
 
+    # ``--collect-only`` 只是列举用例（sidecar 的语义 worker 就是这么扫描 tests 的），
+    # 不执行任何东西，不该被"生产环境禁止跑 UI/API 测试"的门禁拦下——
+    # 否则桌面端的 cases 索引在 prod 配置下直接整页空白。
+    if config.getoption("collectonly", default=False):
+        return
+
     # 环境限制优先：生产环境禁用 UI/API 测试时直接让收集失败
     restrictions = settings.get("restrictions") or {}
     violations = _restriction_violations(items, restrictions)
