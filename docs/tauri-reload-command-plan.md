@@ -1,8 +1,16 @@
 # Tauri command 实现方案：`reload_snapshot`
 
+> **历史方案，已被 [workspace-data-layer.md](workspace-data-layer.md) 取代。**
+> 当前实现删除了 Rust `reload_snapshot`、`snapshot.rs` / `snapshot.toml` 与一次性导出脚本，
+> 数据由 sidecar 的文件服务、监听与语义 provider 提供。保留本文用于追溯设计取舍。
+>
 > 配套文档：[case-data-reload-design.md](case-data-reload-design.md)
 > 目标：为用例管理页 / 测试数据页提供「重新加载」的数据通道
 > 版本：v1.0 / 2026-12-07
+>
+> 2026-12-08 更新：`desktop/sidecar` 已实现 JSON-RPC `snapshot.reload`，返回与
+> `reload_snapshot` 相同的 `Snapshot` 形状（见 [sidecar-protocol.md](sidecar-protocol.md)）。
+> 当前页面仍走 Rust 命令；后续可切到 sidecar 而不改前端类型。
 
 ---
 
@@ -12,7 +20,7 @@
 
 页面当前的数据是**编译期常量**：`case-index.ts`（367K）、`case-sources.ts`（361K）、`test-data-index.ts`、`file-sources.ts`、`git-index.ts` 由 Python 脚本生成后被打进 bundle，`createCaseIndex()` 在组件初始化时执行一次。用户改完 `engine/tests/**` 或 `engine/test_data/**` 后，只能重新生成 TS 再整页刷新（丢失筛选、选中、分栏）。
 
-目标场景：**不重启、不重载页面、不丢失 UI 状态**地重新读取 `engine/` 现状，原子替换两个页面的数据。
+目标场景：**不重启、不重载页面、不丢失 UI 状态**地重新读取 `engine/` 现状，原子替换各页面的数据。
 
 ### 1.2 输入输出
 
@@ -28,6 +36,7 @@ invoke("reload_snapshot", { since: string | null, scope: "all" | "cases" | "data
   cases: { meta, rows, sources },
   data:  { groups, files },
   git:   { repo, files },
+  runs:  { generatedAt, source, repo, runs, notes },  // Allure 聚合的运行记录
   warnings: DataIssue[]
 }
 
@@ -83,7 +92,8 @@ invoke("reload_snapshot", { since: string | null, scope: "all" | "cases" | "data
 │  ├ build_sources() 复用 _write_sources 的文本读取             │
 │  ├ build_data()    新增：YAML 解析 + yaml_data 绑定扫描       │
 │  ├ build_git()     复用 export_git_status 的索引构建          │
-│  └ version = sha256(canonical(cases.rows + data.files + git)) │
+│  ├ build_runs()    复用 export_run_index 的 Allure 聚合       │
+│  └ version = sha256(canonical(cases.rows + data.files + git + runs)) │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -302,6 +312,7 @@ fn validate(payload: &Value) -> Result<(), ReloadError> {
     check(payload.pointer("/cases/meta").map(Value::is_object).unwrap_or(false), "cases.meta")?;
     check(payload.pointer("/data/groups").map(Value::is_array).unwrap_or(false), "data.groups")?;
     check(payload.pointer("/git/files").map(Value::is_object).unwrap_or(false), "git.files")?;
+    check(payload.pointer("/runs/runs").map(Value::is_array).unwrap_or(false), "runs.runs")?;
     Ok(())
 }
 
@@ -677,7 +688,7 @@ cd engine
 2. 新增 `export_test_data.py`，先用它复现当前 `test-data-index.ts` 的 9 组 / 19 行，确认无差异。
 3. 新增 `export_snapshot.py`，脚本层跑通（6.2）。
 4. 实现 `snapshot.rs` + 权限 + `lib.rs` 注册，`cargo check` 通过。
-5. 前端 `provider.ts` / `use-snapshot.ts` 接入，两个页面切换数据源。
+5. 前端 `provider.ts` / `use-snapshot.ts` 接入，各页面切换数据源。
 6. 按 6.3 逐条验证。
 
 ---

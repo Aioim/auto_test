@@ -4,6 +4,7 @@ import {
   ActivityIcon,
   DatabaseIcon,
   FlaskConicalIcon,
+  FolderCogIcon,
   GitBranchIcon,
   LayoutDashboardIcon,
   PanelLeftCloseIcon,
@@ -16,7 +17,7 @@ import {
 import { Sidebar, useSidebar } from "@/components/ui/sidebar"
 
 /** 左侧导航可切换的页面。 */
-export type ShellView = "cases" | "catalog"
+export type ShellView = "cases" | "catalog" | "projects" | "runs"
 
 export type ShellRecentRun = {
   id: string
@@ -133,10 +134,14 @@ export type AppSidebarProps = {
   view: ShellView
   caseCount: number
   datasetCount: number
+  projectCount: number
+  runCount: number
   recentRuns: ShellRecentRun[]
   /** 当前页面的仓库状态（Git 快照 + 索引来源），由页面填充，停在侧栏底部。 */
   status?: React.ReactNode
   onNavigate: (view: ShellView) => void
+  onOpenRun: (runId: string) => void
+  onOpenRuns: () => void
   onOpenSettings: () => void
   onAction: (message: string) => void
 }
@@ -144,22 +149,25 @@ export type AppSidebarProps = {
 /**
  * 全局左侧导航。
  *
- * 两个页面共用同一份导航结构，切换页面只改 active 状态，不重建侧栏；
+ * 各页面共用同一份导航结构，切换页面只改 active 状态，不重建侧栏；
  * 结构、图标、计数位置、最近运行区都以用例管理页为基准。
  */
 export function AppSidebar({
   view,
   caseCount,
   datasetCount,
+  projectCount,
+  runCount,
   recentRuns,
   status,
   onNavigate,
+  onOpenRun,
+  onOpenRuns,
   onOpenSettings,
   onAction,
 }: AppSidebarProps) {
   const { state, toggleSidebar } = useSidebar()
   const collapsed = state === "collapsed"
-  const runCount = recentRuns.some((entry) => entry.tone === "run") ? 1 : 0
 
   const workspace: NavItem[] = [
     {
@@ -185,6 +193,14 @@ export function AppSidebar({
       onSelect: () => onNavigate("catalog"),
     },
     {
+      id: "projects",
+      label: "项目配置",
+      icon: FolderCogIcon,
+      active: view === "projects",
+      count: projectCount,
+      onSelect: () => onNavigate("projects"),
+    },
+    {
       id: "baseline",
       label: "基线 / 漂移",
       icon: GitBranchIcon,
@@ -197,8 +213,9 @@ export function AppSidebar({
       id: "runs",
       label: "运行中心",
       icon: PlayIcon,
+      active: view === "runs",
       count: runCount,
-      onSelect: () => onAction("运行中心：查看进行中的任务"),
+      onSelect: () => onNavigate("runs"),
     },
     {
       id: "cleanup",
@@ -284,7 +301,7 @@ export function AppSidebar({
                 最近运行
                 <button
                   type="button"
-                  onClick={() => onAction("运行中心：查看全部运行")}
+                  onClick={onOpenRuns}
                   className="ml-auto text-xs font-normal tracking-normal text-muted-foreground/80 hover:text-foreground"
                 >
                   全部
@@ -294,13 +311,7 @@ export function AppSidebar({
                 <button
                   key={entry.id}
                   type="button"
-                  onClick={() =>
-                    onAction(
-                      entry.tone === "run"
-                        ? "打开运行中心，查看本次执行日志"
-                        : `查看 ${entry.title} 的运行日志`
-                    )
-                  }
+                  onClick={() => onOpenRun(entry.id)}
                   className="flex w-full items-start gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/70"
                 >
                   <span
@@ -331,7 +342,7 @@ export function AppSidebar({
             <div className="flex h-5 items-center px-2.5 text-xs font-semibold tracking-widest text-muted-foreground/60">
               仓库
               <span className="ml-auto text-xs font-normal tracking-normal text-muted-foreground/50">
-                只读快照
+                实时
               </span>
             </div>
             <div className="flex flex-col gap-1.5 pb-0.5">{status}</div>

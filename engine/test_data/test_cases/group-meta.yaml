@@ -1,0 +1,46 @@
+# 数据组的人工元信息。
+#
+# 为什么单独一个文件：`desc` 与 `sources` 是**人对这组数据的判断**，YAML 结构里
+# 没有对应字段，靠扫描推不出来。放在数据目录旁边而不是硬编码进页面或导出脚本，
+# 这样新增一个 group 时补一行元信息即可，不用改代码。
+#
+# 约定：
+#   * 键为 `相对 test_cases 的文件路径#group`，与页面 group id 完全一致
+#   * 缺失条目不会报错：desc 退化为首行的 desc，sources 为空（只出现在「全部来源」）
+#   * sources 取值只能是 beta / alpha / prod，对应 engine/environments/*.yaml
+
+"api_user_cases.yaml#create_user":
+  desc: "创建用户：成功 / 缺 email / 密码过短；断言状态码、字段与 JSON Schema。"
+  sources: [beta, alpha]
+
+"api_user_cases.yaml#get_user":
+  desc: "查询用户：存在的 id=1 与不存在的 id=999999；生产来源只读取真实用户。"
+  sources: [beta, alpha, prod]
+
+"api_user_cases.yaml#update_user":
+  desc: "更新邮箱：成功 / 非法邮箱 / 用户不存在；需要认证 token。"
+  sources: [beta, alpha]
+
+"login/login_cases.yaml#valid_login":
+  desc: "登录 happy path；单条 mapping，加载器会归一成 1 条参数。"
+  sources: [beta, prod]
+
+"login/login_cases.yaml#invalid_cases":
+  desc: "空密码 / 错密码两种登录失败场景。"
+  sources: [beta]
+
+"login/login_page.yaml#login_page_case":
+  desc: "登录页表单校验：用户名为空应提示，正常输入不应报错。"
+  sources: [beta]
+
+"login/login_page.yaml#llm_model_case":
+  desc: "LLM 抽取期望：空输入无实体，中文句子抽人物与公司关系。"
+  sources: [beta, alpha]
+
+"login/login_page.yaml#llm_model":
+  desc: "LLM 抽取的单条 mapping 版本，字段与 llm_model_case 相同。"
+  sources: [beta]
+
+"test_cases.yaml#user_tests":
+  desc: "早期登录演示数据：成功 / 失败 / 管理员三种账号。"
+  sources: [beta]

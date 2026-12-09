@@ -1,11 +1,10 @@
 /**
  * 用例索引的派生层。
  *
- * 生成文件 `data/case-index.ts` 只存"事实"；可执行性、跳过归因、展示标题这些结论
+ * 投影只存"事实"；可执行性、跳过归因、展示标题这些结论
  * 都在这里算，保证 tab、徽标、详情用的是同一套判定。
  */
 
-import { CASE_INDEX_META, CASE_ROWS } from "../data/case-index"
 import { gitStateOf, repoPathOfCase } from "../../git/lib/git-assets"
 import type { GitFileState } from "../../git/types"
 import type {
@@ -108,23 +107,23 @@ export function isReady(row: CaseItem): boolean {
   return row.skipInfo === null
 }
 
-/** 构建页面索引的输入；缺省用编译进 bundle 的生成文件。 */
+/** 构建页面索引的输入；行与 meta 必须来自同一次 cases 投影。 */
 export interface CaseIndexInput {
-  rows?: CaseRow[]
-  meta?: CaseIndexMeta
-  /** 运行时快照的 Git 文件状态；缺省读模块内的生成快照。 */
+  rows: CaseRow[]
+  meta: CaseIndexMeta
+  /** 运行时 Git 文件状态；缺省读模块内的运行时注册表。 */
   gitFiles?: Record<string, GitFileState>
 }
 
 /**
- * 从生成文件或运行时快照构建页面索引。
+ * 从 cases 投影构建页面索引。
  *
  * 派生结论（可执行性、跳过归因、展示标题、Git 状态）全部在这里算一次，
  * 数据来源换了就整批重算，不缓存旧结论。
  */
-export function createCaseIndex(input: CaseIndexInput = {}): CaseIndex {
-  const rows = input.rows ?? CASE_ROWS
-  const meta = input.meta ?? CASE_INDEX_META
+export function createCaseIndex(input: CaseIndexInput): CaseIndex {
+  const rows = input.rows
+  const meta = input.meta
   const paramTotals = new Map<string, number>()
   for (const row of rows) {
     const key = definitionKey(row)

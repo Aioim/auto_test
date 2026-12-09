@@ -99,10 +99,10 @@ export function RunTab({ item, snapshotAt }: { item: CaseItem; snapshotAt: strin
   return (
     <div className="space-y-3">
       <SectionHead
-        title="索引快照中的结果"
+        title="当前数据中的结果"
         note={
           <span className="text-[11px] font-normal text-muted-foreground/60">
-            快照 {formatGeneratedAt(snapshotAt)}
+            更新 {formatGeneratedAt(snapshotAt)}
           </span>
         }
       />

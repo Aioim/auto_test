@@ -19,7 +19,11 @@ import {
 
 import { PaneTool } from "@/components/pane-tool"
 
-import { caseSourceOf } from "../lib/case-source"
+import { useWorkspaceState } from "@/features/workspace/store"
+import { useFileSource } from "@/features/workspace/use-file-source"
+
+import { definitionKey } from "../lib/case-health"
+import { caseSourceFromText } from "../lib/case-source"
 import type { CaseItem } from "../types"
 import { SourceCode } from "./source-code"
 
@@ -35,9 +39,23 @@ export function CaseCodePanel({
   onCopy,
   locateSignal = 0,
 }: CaseCodePanelProps) {
+  const workspace = useWorkspaceState()
+  const fileUnit = item ? workspace.cases?.files[item.file] ?? null : null
+  const fileSource = useFileSource(
+    "engine",
+    item?.file ?? null,
+    fileUnit?.sourceHash ?? null
+  )
   const source = React.useMemo(
-    () => (item ? caseSourceOf(item) : null),
-    [item]
+    () =>
+      item && fileSource.content
+        ? caseSourceFromText(
+            item,
+            fileSource.content.text,
+            fileUnit?.ranges[definitionKey(item)] ?? null
+          )
+        : null,
+    [item, fileSource.content, fileUnit]
   )
   const [scope, setScope] = React.useState<"case" | "file">("file")
   const [wrap, setWrap] = React.useState(true)
@@ -171,14 +189,23 @@ export function CaseCodePanel({
           fill
           locateSignal={locateTick + locateSignal}
         />
-      ) : (
+      ) : fileSource.status === "error" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-4 py-3">
           <div className="rounded-md border border-warning-border bg-warning-soft px-2.5 py-2 text-xs leading-relaxed text-warning">
-            索引快照没有收录 <code className="case-sheet-monospace">{item.file}</code>{" "}
-            的源码。重新生成索引（
-            <code className="case-sheet-monospace">export_case_index.py</code>
-            ）后即可在这里查看完整文件。
+            读取 <code className="case-sheet-monospace">{item.file}</code> 失败：
+            {fileSource.error ?? "未知错误"}
           </div>
+          <button
+            type="button"
+            onClick={fileSource.reload}
+            className="inline-flex h-7 w-fit items-center rounded border border-border bg-background px-2 text-xs text-foreground/80 hover:bg-muted"
+          >
+            重试
+          </button>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-4 py-3">
+          <div className="text-xs text-muted-foreground">正在读取完整源码…</div>
           <pre className="case-sheet-monospace m-0 rounded border border-border bg-muted/30 px-2 py-1.5 text-[11px] leading-[1.7] whitespace-pre-wrap text-foreground/85">
             {[...item.decorators, ...item.defLine]
               .map(

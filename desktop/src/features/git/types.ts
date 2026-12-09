@@ -1,8 +1,8 @@
 /**
  * Git 只读快照的类型。
  *
- * 数据由 `engine/scripts/export_git_status.py` 从本地 Git 读取后生成到
- * `data/git-index.ts`，页面只消费，不写回。粒度是**文件**：同一文件里的多条
+ * 数据由 sidecar 的 `semantic.git` 从本地 Git 读取，页面只消费，不写回。粒度是
+ * **文件**：同一文件里的多条
  * 用例、多个 YAML group 共享同一状态。
  */
 

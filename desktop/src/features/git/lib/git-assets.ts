@@ -1,46 +1,53 @@
 /**
  * Git 快照的派生层。
  *
- * 生成文件只存事实；标签、颜色、筛选归类、路径映射都在这里，
- * 保证用例页与测试数据页用的是同一套判定。
+ * 运行时数据由 workspace store 从 sidecar 的 `semantic.git` 投影写入；页面
+ * 不保留第二份状态。标签、颜色、筛选归类、路径映射都在这里，保证用例页与
+ * 测试数据页用的是同一套判定。
  */
 
-import { GIT_INDEX } from "../data/git-index"
 import type {
   GitFileState,
   GitFilter,
   GitFilterCounts,
   GitIndex,
   GitLifecycle,
+  GitRepoMeta,
 } from "../types"
 
-export const GIT_REPO = GIT_INDEX.repo
-export const GIT_FILES = GIT_INDEX.files
-export const GIT_REGEN_COMMAND =
-  "cd engine && .venv\\Scripts\\python scripts/export_git_status.py"
+const UNAVAILABLE_REPO: GitRepoMeta = {
+  available: false,
+  error: "Git 尚未读取",
+  name: "",
+  url: null,
+  branch: "unknown",
+  detached: false,
+  head: null,
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  remoteRef: null,
+  remoteBranch: null,
+  headMerged: false,
+  dirty: false,
+  generatedAt: "",
+  gitVersion: null,
+}
 
-/** 编译期快照的浅拷贝：`resetActiveGitIndex()` 靠它回滚就地覆盖。 */
-const BUNDLED_REPO = { ...GIT_REPO }
-const BUNDLED_FILES = { ...GIT_FILES }
+export const GIT_REPO: GitRepoMeta = { ...UNAVAILABLE_REPO }
+export const GIT_FILES: Record<string, GitFileState> = {}
 
-/**
- * 用运行时快照替换 Git 数据（`reload_snapshot` 成功后由快照 store 调用）。
- *
- * 就地覆盖 `GIT_REPO` / `GIT_FILES` 而不是重新导出一对新常量：这两个对象被导航
- * 徽标、仓库 chip、Git 详情面板等十余处直接引用，逐处改成函数调用只会增加噪声。
- * 快照是全局单例，页面重渲染由快照版本驱动，因此就地更新是安全的。
- */
+/** 用运行时投影替换 Git 数据（store 每次提交后调用）。 */
 export function setActiveGitIndex(index: GitIndex): void {
   for (const path of Object.keys(GIT_FILES)) delete GIT_FILES[path]
   Object.assign(GIT_FILES, index.files)
   Object.assign(GIT_REPO, index.repo)
 }
 
-/** 丢弃运行时 Git 快照，回到打包进 bundle 的那份。 */
+/** 丢弃运行时 Git 数据。 */
 export function resetActiveGitIndex(): void {
   for (const path of Object.keys(GIT_FILES)) delete GIT_FILES[path]
-  Object.assign(GIT_FILES, BUNDLED_FILES)
-  Object.assign(GIT_REPO, BUNDLED_REPO)
+  Object.assign(GIT_REPO, UNAVAILABLE_REPO)
 }
 
 /** 超过这个时长就提示快照可能过期；只影响提示，不篡改状态。 */
@@ -271,10 +278,10 @@ export function formatGitDay(iso: string | null | undefined): string {
 
 export function gitStateTooltip(state: GitFileState | null): string {
   if (!GIT_REPO.available) {
-    return GIT_REPO.error ?? "Git 不可用；请重新生成 Git 快照"
+    return GIT_REPO.error ?? "Git 不可用；确认项目在仓库内后刷新"
   }
   if (!state) {
-    return "Git 快照未收录该文件；请重新生成 Git 快照后再看"
+    return "Git 状态未收录该文件；刷新或提交后再看"
   }
 
   const lines: string[] = [GIT_LIFECYCLE_LABEL[state.lifecycle]]

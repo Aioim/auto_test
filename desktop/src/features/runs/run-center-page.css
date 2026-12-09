@@ -1,0 +1,691 @@
+/* 运行中心页面的自定义样式。
+ *
+ * 与 case-page.css 一样刻意不放进 @layer：这些规则要压过 Tailwind 工具类，
+ * 负责列表卡片、统计条、用例表与套件表的固定列宽、滚动吸附和密集排版。 */
+
+:root {
+  --run-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", "Cascadia Mono",
+    Consolas, "Liberation Mono", monospace;
+}
+
+.run-mono {
+  font-family: var(--run-mono);
+}
+
+.run-search {
+  width: 216px;
+  max-width: 216px;
+  min-width: 108px;
+  flex: 0 1 216px;
+}
+
+.run-case-search {
+  width: 196px;
+  max-width: 240px;
+  min-width: 110px;
+  flex: 0 1 196px;
+}
+
+/* ---------- 左侧运行列表 ---------- */
+
+.run-list-column {
+  max-width: 420px;
+  background: var(--background);
+}
+
+.run-card {
+  display: block;
+  width: 100%;
+  padding: 8px 10px 7px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.run-card:hover {
+  background: color-mix(in oklab, var(--muted) 52%, transparent);
+}
+
+.run-card:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.run-card--active {
+  background: color-mix(in oklab, var(--accent) 62%, transparent);
+  box-shadow: inset 2px 0 0 var(--foreground);
+}
+
+.run-card--active:hover {
+  background: color-mix(in oklab, var(--accent) 70%, transparent);
+}
+
+.run-card-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-card-bar {
+  display: flex;
+  gap: 1px;
+  height: 3px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+}
+
+.run-card-bar-pass {
+  background: var(--success);
+}
+
+.run-card-bar-fail {
+  background: var(--critical);
+}
+
+.run-card-bar-skip {
+  background: var(--warning);
+}
+
+/* ---------- 详情头部 ---------- */
+
+.run-detail-head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.run-detail-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--run-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-stat-strip {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  margin: 0 -14px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 22%, transparent);
+}
+
+.run-stat {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 12px 7px;
+  border-right: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+}
+
+.run-stat:last-of-type {
+  border-right: 0;
+}
+
+.run-stat-label {
+  color: var(--muted-foreground);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.run-stat-value {
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.run-stat-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  gap: 1px;
+  height: 2px;
+  overflow: hidden;
+}
+
+.run-stat-bar-pass {
+  background: var(--success);
+}
+
+.run-stat-bar-fail {
+  background: var(--critical);
+}
+
+.run-stat-bar-skip {
+  background: var(--warning);
+}
+
+/* ---------- 页签 ---------- */
+
+.run-detail-tabs {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: 34px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 30%, var(--background));
+}
+
+.run-detail-tab {
+  position: relative;
+  display: inline-flex;
+  height: 100%;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 110ms ease;
+}
+
+.run-detail-tab:hover {
+  color: var(--foreground);
+}
+
+.run-detail-tab--active {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.run-detail-tab--active::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  bottom: -1px;
+  left: 6px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--foreground);
+}
+
+.run-detail-tab:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
+}
+
+/* ---------- 概览 ---------- */
+
+.run-overview-scroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 9px 12px 14px;
+}
+
+.run-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.run-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+}
+
+.run-verdict--ok {
+  border-color: var(--success-border);
+  background: color-mix(in oklab, var(--success-soft) 72%, var(--background));
+}
+
+.run-verdict--bad {
+  border-color: var(--critical-border);
+  background: color-mix(in oklab, var(--critical-soft) 72%, var(--background));
+}
+
+.run-verdict--warn {
+  border-color: var(--warning-border);
+  background: color-mix(in oklab, var(--warning-soft) 72%, var(--background));
+}
+
+.run-verdict--info {
+  border-color: var(--info-border);
+  background: color-mix(in oklab, var(--info-soft) 72%, var(--background));
+}
+
+.run-rate-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted-foreground) 18%, transparent);
+}
+
+.run-rate-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--success);
+}
+
+.run-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.run-panel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+}
+
+.run-panel-wide {
+  grid-column: 1 / -1;
+}
+
+.run-suite-row,
+.run-slow-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 7px;
+  height: 25px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.run-suite-row:hover,
+.run-slow-row:hover {
+  background: color-mix(in oklab, var(--muted) 60%, transparent);
+}
+
+.run-suite-row:focus-visible,
+.run-slow-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.run-suite-bar-wrap {
+  display: flex;
+  min-width: 40px;
+  max-width: 120px;
+  flex: 1 1 auto;
+  align-items: center;
+}
+
+.run-suite-bar {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  gap: 1px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 85%, transparent);
+}
+
+.run-suite-bar-pass {
+  display: block;
+  height: 100%;
+  background: var(--success);
+}
+
+.run-suite-bar-fail {
+  display: block;
+  height: 100%;
+  background: var(--critical);
+}
+
+.run-suite-bar-skip {
+  display: block;
+  height: 100%;
+  background: var(--warning);
+}
+
+.run-pre {
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--muted) 38%, transparent);
+  color: var(--foreground);
+  font-family: var(--run-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 用例表 ---------- */
+
+.run-case-table,
+.run-suite-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.run-case-table thead th,
+.run-suite-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 32px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--pane-head-bg, color-mix(in oklab, var(--muted) 60%, var(--background)));
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.run-case-table col.run-col-status {
+  width: 30px;
+}
+
+.run-case-table col.run-col-suite {
+  width: 176px;
+}
+
+.run-case-table col.run-col-params {
+  width: 58px;
+}
+
+.run-case-table col.run-col-duration {
+  width: 68px;
+}
+
+.run-case-table col.run-col-expand {
+  width: 28px;
+}
+
+.run-case-table tbody td {
+  height: 34px;
+  padding: 0 8px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.run-case-table tbody td:first-child {
+  padding-left: 10px;
+}
+
+.run-case-row {
+  cursor: pointer;
+  transition: background-color 90ms ease;
+}
+
+.run-case-row:hover {
+  background: color-mix(in oklab, var(--muted) 46%, transparent);
+}
+
+.run-case-row--open {
+  background: color-mix(in oklab, var(--accent) 55%, transparent);
+}
+
+.run-case-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.run-case-name {
+  display: block;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-case-suite {
+  display: block;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-case-chip {
+  display: inline-flex;
+  height: 17px;
+  align-items: center;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--muted) 40%, transparent);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-case-detail-row td {
+  height: auto;
+  padding: 8px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 32%, transparent);
+  white-space: normal;
+}
+
+.run-case-detail {
+  font-size: 11px;
+}
+
+.run-param {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.run-param b {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.run-tag {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 35%, transparent);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.run-tag--mono {
+  font-family: var(--run-mono);
+}
+
+/* ---------- 套件表 ---------- */
+
+.run-suite-table col.run-col-suite-total,
+.run-suite-table col.run-col-suite-pass,
+.run-suite-table col.run-col-suite-skip {
+  width: 58px;
+}
+
+.run-suite-table col.run-col-suite-rate {
+  width: 136px;
+}
+
+.run-suite-table col.run-col-suite-duration {
+  width: 74px;
+}
+
+.run-suite-table col.run-col-expand {
+  width: 28px;
+}
+
+.run-suite-table tbody td {
+  height: 31px;
+  padding: 0 8px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.run-suite-table tbody td:first-child {
+  padding-left: 10px;
+}
+
+.run-suite-tr {
+  cursor: pointer;
+  transition: background-color 90ms ease;
+}
+
+.run-suite-tr:hover {
+  background: color-mix(in oklab, var(--muted) 46%, transparent);
+}
+
+.run-suite-tr:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.run-suite-tr--active {
+  background: color-mix(in oklab, var(--accent) 55%, transparent);
+  box-shadow: inset 2px 0 0 var(--foreground);
+}
+
+.run-suite-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-mini-track {
+  display: flex;
+  width: 74px;
+  height: 4px;
+  gap: 1px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 85%, transparent);
+}
+
+.run-mini-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--success);
+}
+
+.run-mini-skip {
+  display: block;
+  height: 100%;
+  background: var(--warning);
+}
+
+.run-list-hint {
+  margin: 10px;
+  padding: 8px 9px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--muted) 22%, transparent);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.run-list-hint p {
+  margin: 0;
+}
+
+.run-list-hint p + p {
+  margin-top: 3px;
+  color: var(--muted-foreground);
+  opacity: 0.75;
+}
+
+/* ---------- 窄窗口 ---------- */
+
+@media (max-width: 1180px) {
+  .run-list-column {
+    max-width: 300px;
+  }
+
+  .run-search {
+    flex-basis: 160px;
+    max-width: 160px;
+  }
+}
+
+@media (max-width: 1240px) {
+  .run-overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .run-panel-wide {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 1120px) {
+  .run-case-table col.run-col-suite {
+    width: 132px;
+  }
+
+  .run-case-search {
+    flex-basis: 160px;
+  }
+}

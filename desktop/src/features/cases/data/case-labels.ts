@@ -88,7 +88,7 @@ export const QUICK_META: {
   {
     key: "ready",
     label: "无跳过条件",
-    hint: "未发现静态 skip，上次快照也没跳过；不代表目标环境一定能跑",
+    hint: "未发现静态 skip，上次运行也没跳过；不代表目标环境一定能跑",
   },
   {
     key: "skipped",
@@ -99,12 +99,12 @@ export const QUICK_META: {
   {
     key: "unrun",
     label: "未运行",
-    hint: "索引快照没有这条用例的结果；e2e 默认不执行",
+    hint: "当前数据没有这条用例的结果；e2e 默认不执行",
   },
   {
     key: "failed",
     label: "失败",
-    hint: "上次快照失败或报错",
+    hint: "上次运行失败或报错",
     tone: "bad",
   },
   {

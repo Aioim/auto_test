@@ -1,4 +1,0 @@
-[[permission]]
-identifier = "allow-snapshot"
-description = "只允许重新加载本地只读快照；不开放任意文件读写与进程执行。"
-commands.allow = ["reload_snapshot"]

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-path-inspect"
+description = "只允许扫描项目路径并返回识别 / 推荐结果；不开放任意文件读写。"
+commands.allow = ["inspect_project_path", "discover_project_paths"]

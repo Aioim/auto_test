@@ -95,7 +95,7 @@ export function createSeedMessages(facts: CaseAiFacts): AiMessage[] {
           "。可以问我跳过原因、元数据缺口，或要一条能直接粘到终端的命令。",
         ],
       ],
-      source: `索引快照 · ${facts.env} · ${facts.generatedAt}`,
+      source: `实时数据 · ${facts.env} · ${facts.generatedAt}`,
     },
     {
       id: 2,
@@ -139,7 +139,7 @@ export function createAnswer({
   facts,
 }: AnswerInput): AiMessage {
   const query = prompt.toLowerCase()
-  const source = `索引快照 · ${facts.env} · ${facts.generatedAt} · 上下文：${contextLabel}`
+  const source = `实时数据 · ${facts.env} · ${facts.generatedAt} · 上下文：${contextLabel}`
 
   if (/跳过|skip/.test(query)) {
     return {
@@ -207,7 +207,7 @@ export function createAnswer({
           "最近一次运行有 ",
           { strong: String(facts.failed) },
           " 条失败/错误",
-          facts.failed ? "。" : "（快照里是干净的）。",
+          facts.failed ? "。" : "（当前数据里是干净的）。",
           "失败用例可以用 ",
           { code: "--lf" },
           " 只重跑上次失败的，比整目录重跑快很多。",
@@ -246,7 +246,7 @@ export function createAnswer({
     role: "ai",
     paragraphs: [
       [
-        "我基于索引快照回答（",
+        "我基于当前实时数据回答（",
         { strong: String(facts.total) },
         " 个执行实例 / ",
         { strong: String(facts.files) },

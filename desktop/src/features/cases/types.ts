@@ -1,12 +1,11 @@
 /**
  * 用例管理页的领域类型。
  *
- * 一行 = 一个 pytest nodeid。数据不是手写的演示值，而是
- * `engine/scripts/export_case_index.py` 从 `pytest --collect-only` 导出、并合并最近
- * 一次运行结果的只读快照（`data/case-index.ts`，生成文件）。
+ * 一行 = 一个 pytest nodeid。数据不是手写的演示值，而是 sidecar 的
+ * `semantic.cases` 投影：pytest 收集的事实按文件缓存，并合并最近一次运行结果。
  *
- * Git 状态不写进 case-index：532 条用例共享 42 个文件，运行时按文件查
- * `features/git` 的快照即可，避免生成文件里重复 532 份 Git 对象。
+ * Git 状态不写进 case 行：同一文件的多条用例共享文件级状态，运行时按文件查
+ * `features/git` 的注册表即可。
  */
 
 import type { GitFileState, GitFilter } from "../git/types"
@@ -64,7 +63,7 @@ export interface CaseRun {
   message: string | null
 }
 
-/** 生成文件的原始行；字段与 export_case_index.py 的输出一一对应。 */
+/** 用例行；字段与 sidecar `semantic.cases` 的行一致。 */
 export interface CaseRow {
   id: string
   /** 相对 `engine/` 的路径，例如 `tests/unit/test_cache_utils.py`。 */
@@ -111,7 +110,7 @@ export interface CaseItem extends CaseRow {
   skipInfo: CaseSkipInfo | null
   /** title 退化成函数名时去掉 test_ 前缀，避免整列都是 test_xxx。 */
   displayTitle: string
-  /** 所在文件的 Git 状态；null 表示 Git 快照未收录。 */
+  /** 所在文件的 Git 状态；null 表示 Git 状态未收录。 */
   git: GitFileState | null
   order: number
 }

@@ -5,7 +5,7 @@
  * 环境保留为「数据来源环境」：同一份 YAML 可能只在测试库、预发或生产库取数，
  * 因此 group 上记录 sources，页面按环境过滤/标注，而不是伪造每个环境的版本与基线。
  *
- * Git 状态按文件粒度从 `features/git` 的快照挂到 group 上；同一文件里的多个 group
+ * Git 状态按文件粒度从 `features/git` 的运行时注册表挂到 group 上；同一文件里的多个 group
  * 共享同一状态。不在前端手工记录"是否提交/是否合入"。
  */
 
@@ -27,6 +27,30 @@ export type IssueCode =
   | "plaintext-secret"
   | "missing-identity"
   | "unknown-group"
+
+/** 测试函数对某个 group 的引用（`@pytest.mark.yaml_data`）。 */
+export interface RawBinding {
+  testFile: string
+  className: string
+  testName: string
+  markerLine: number
+  params: string[]
+  fixtures: string[]
+}
+
+/** 一个 YAML group 的原始事实；`issues` 由 TS 侧 `analyzeGroup()` 计算。 */
+export interface RawDataGroup {
+  file: string
+  group: string
+  position: number
+  form: GroupForm
+  desc: string
+  rows: Record<string, unknown>[]
+  /** 组内首行的字段集；缺省时由派生层按首行推算。 */
+  fields?: string[]
+  bindings: RawBinding[]
+  sources: DataSourceKey[]
+}
 
 /** 一条可定位的校验结果；error 会阻断收集/运行，warn 只提示数据质量问题。 */
 export interface DataIssue {

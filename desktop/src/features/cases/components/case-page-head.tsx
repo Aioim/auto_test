@@ -129,22 +129,20 @@ export function CaseSnapshotChip({
           />
         </div>
         <div className="border-t border-border px-3 py-2">
-          <div className="mb-1 text-xs text-muted-foreground/70">
-            重新生成（只读快照，不写仓库）
-          </div>
+          <div className="mb-1 text-xs text-muted-foreground/70">数据来源</div>
           <pre className="case-sheet-monospace m-0 rounded border border-border bg-muted/40 px-2 py-1.5 text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/80">
             {meta.command}
           </pre>
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="text-[11px] text-muted-foreground/60">
-              页面不执行用例，运行请复制命令到终端
+              由 autotest-core 文件监听实时更新
             </span>
             <Button
               type="button"
               size="sm"
               variant="outline"
               className="h-[26px] gap-1 px-2 text-xs"
-              onClick={() => onCopy(meta.command, "已复制索引生成命令")}
+              onClick={() => onCopy(meta.command, "已复制数据来源")}
             >
               <ClipboardCopyIcon className="size-3" aria-hidden="true" />
               复制

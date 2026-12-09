@@ -14,4 +14,19 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // Keep the React/runtime vendor code in a long-lived chunk instead of
+        // re-downloading it whenever application code changes.
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('react') || id.includes('scheduler')) {
+            return 'vendor-react'
+          }
+          return 'vendor'
+        },
+      },
+    },
+  },
 })

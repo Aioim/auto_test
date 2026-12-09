@@ -13,23 +13,19 @@ import { DataToolbar, DataFacetBar } from "./components/data-toolbar"
 import { DataYamlPanel } from "./components/data-yaml-panel"
 import { NewGroupDialog } from "./components/new-group-dialog"
 import { SOURCE_LABEL } from "./data/data-sources"
-import { createTestDataIndex } from "./data/test-data-index"
+import { createTestDataIndex } from "./lib/data-index"
 import type { DataAiSummary } from "./data/test-data-ai"
 import { countGitFilters } from "../git/lib/git-assets"
+import { WorkspaceRefreshButton } from "../workspace/components/workspace-controls"
+import {
+  getWorkspaceState,
+  refreshWorkspace,
+  useWorkspaceState,
+} from "../workspace/store"
+import { selectDataGroups } from "../workspace/store-core"
 import { GitRepoChip } from "../git/components/git-repo-chip"
 import type { GitFilter } from "../git/types"
 import { copyText } from "../cases/lib/clipboard"
-import {
-  SnapshotErrorBar,
-  SnapshotRefreshButton,
-} from "../snapshot/components/snapshot-controls"
-import {
-  dismissError,
-  isSnapshotStale,
-  reload,
-  setDraftsPresent,
-  useSnapshotState,
-} from "../snapshot/store"
 import {
   countsOf,
   fileNodes,
@@ -155,20 +151,16 @@ export default function DataCatalogPage({
   focus,
   onOpenCase,
 }: DataCatalogPageProps) {
-  const snapshotState = useSnapshotState()
-  // 草稿是本地状态（未落盘），运行时快照是磁盘事实；分开存，刷新不会吞掉草稿。
+  const workspaceState = useWorkspaceState()
+  // 草稿是本地状态（未落盘），workspace 投影是磁盘事实；分开存，推送不会吞掉草稿。
   const [drafts, setDrafts] = React.useState<DataGroup[]>([])
   const baseGroups = React.useMemo(
     () =>
-      createTestDataIndex(
-        snapshotState.snapshot
-          ? {
-              groups: snapshotState.snapshot.data.groups,
-              gitFiles: snapshotState.snapshot.git.files,
-            }
-          : undefined
-      ),
-    [snapshotState.snapshot]
+      createTestDataIndex({
+        groups: selectDataGroups(workspaceState),
+        gitFiles: workspaceState.git?.files ?? {},
+      }),
+    [workspaceState]
   )
   const groups = React.useMemo(
     () => [...drafts, ...baseGroups],
@@ -239,11 +231,14 @@ export default function DataCatalogPage({
     activeIdRef.current = activeId
   }, [activeId])
 
-  // 刷新是全局操作：一次替换用例、源码、测试数据与 Git，页面只负责给反馈。
+  // 重新扫描是全局操作：cases/data/git 一起重建，页面只负责给反馈。
   const refreshAll = React.useCallback(async () => {
-    const result = await reload()
+    const beforeVersion = getWorkspaceState().versions.data
+    const result = await refreshWorkspace(["cases", "data", "git"])
     if (!result.ok) return
-    const { groups: scanned, files } = result.snapshot.data
+    const nextState = getWorkspaceState()
+    const scanned = selectDataGroups(nextState)
+    const files = nextState.data?.files ?? {}
     // 刷新后对账：选中的数据组若已从磁盘消失，退回当前列表首条并说明原因。
     // 放在事件里而不是 effect 里：只有刷新会改变 id 集合。
     const known = new Set(scanned.map((group) => `${group.file}#${group.group}`))
@@ -253,7 +248,7 @@ export default function DataCatalogPage({
       setRevealedId(null)
       notify("原选中数据组已不存在，已回到当前列表首条", "warn")
     }
-    if (result.snapshot.unchanged) {
+    if (beforeVersion && beforeVersion === nextState.versions.data) {
       notify("已是最新 · 无变更")
       return
     }
@@ -262,12 +257,6 @@ export default function DataCatalogPage({
       `已刷新 · ${Object.keys(files).length} 文件 / ${scanned.length} 组 / ${rows} 参数`
     )
   }, [notify])
-
-  // 有草稿时不自动刷新：磁盘内容一变，草稿的字段契约可能与文件不再对应。
-  React.useEffect(() => {
-    setDraftsPresent(drafts.length > 0)
-    return () => setDraftsPresent(false)
-  }, [drafts.length])
 
   const scoped = React.useMemo(
     () => groups.filter((group) => inSource(group, env)),
@@ -282,7 +271,7 @@ export default function DataCatalogPage({
   const files = React.useMemo(() => fileNodes(scoped), [scoped])
   const tree = React.useMemo(() => treeEntries(scoped), [scoped])
 
-  // 刷新快照 / 切换来源后目录集合会变：新目录并入展开集合，已消失的 key 清掉，
+  // 重新扫描 / 切换来源后目录集合会变：新目录并入展开集合，已消失的 key 清掉，
   // 否则 Set 只增不减，用户折叠过的目录也会在下次刷新时被误展开。
   React.useEffect(() => {
     const paths = new Set(allDirKeys(tree))
@@ -735,8 +724,8 @@ export default function DataCatalogPage({
           groupCount={counts.all}
           rowCount={rowsOf(scoped)}
           compact
-          refreshing={snapshotState.status === "refreshing"}
-          stale={isSnapshotStale(snapshotState)}
+          refreshing={workspaceState.refreshing}
+          stale={Boolean(workspaceState.error)}
         />
       </>
     ),
@@ -750,7 +739,8 @@ export default function DataCatalogPage({
       gitCounts,
       scoped,
       showUnsubmitted,
-      snapshotState,
+      workspaceState.error,
+      workspaceState.refreshing,
       toggleGit,
     ]
   )
@@ -833,7 +823,7 @@ export default function DataCatalogPage({
 
       if (!ctrlOrMeta || event.altKey) return
 
-      // Ctrl+Shift+R 刷新整包快照；不用 Ctrl+R，避免与窗口/页面刷新混淆。
+      // Ctrl+Shift+R 重新扫描全部数据；不用 Ctrl+R，避免与窗口/页面刷新混淆。
       if (event.shiftKey && event.key.toLowerCase() === "r") {
         event.preventDefault()
         if (!newOpen && !settingsOpen) void refreshAll()
@@ -907,10 +897,9 @@ export default function DataCatalogPage({
                 onClearFacets={clearFacets}
                 trailing={
                   <>
-                    <SnapshotRefreshButton
-                      status={snapshotState.status}
-                      attempt={snapshotState.attempt}
-                      onReload={() => void refreshAll()}
+                    <WorkspaceRefreshButton
+                      refreshing={workspaceState.refreshing}
+                      onRefresh={() => void refreshAll()}
                     />
                     <button
                       type="button"
@@ -924,14 +913,6 @@ export default function DataCatalogPage({
                 }
               />
             </DataPageHead>
-
-            {snapshotState.error ? (
-              <SnapshotErrorBar
-                failure={snapshotState.error}
-                onRetry={() => void refreshAll()}
-                onDismiss={dismissError}
-              />
-            ) : null}
 
             <DataFacetBar
               filters={filters}

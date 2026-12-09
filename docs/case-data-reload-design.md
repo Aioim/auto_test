@@ -1,8 +1,11 @@
 # 用例 / 测试数据「重新加载」设计
 
+> **历史方案，已被 [workspace-data-layer.md](workspace-data-layer.md) 取代。**
+> 当前实现不再有整包 `reload_snapshot` 或编译期数据快照；保留本文用于追溯设计取舍。
+>
 > 适用：`desktop/` 用例管理页、测试数据页
-> 文档版本：v1.0 / 2026-12-07
-> 状态：待评审（含 1 个阻塞项：数据通道）
+> 文档版本：v1.1 / 2026-12-08
+> 状态：已废弃（由文件服务 + 文件监听 + 语义 provider 取代）
 
 ---
 
@@ -11,7 +14,7 @@
 | 维度 | 决定 |
 | --- | --- |
 | 触发方式 | **手动刷新为主**（页头「刷新」按钮 + `Ctrl+Shift+R`），**自动刷新为辅**（窗口重新获得焦点且快照过期 > 60s、无未落盘草稿时静默执行）。不做定时轮询。 |
-| 刷新范围 | **一次整包、原子替换**：用例索引 + 用例源码 + 测试数据 group/参数/绑定/校验 + YAML 全文 + Git 文件快照 + 元信息。关联关系（用例↔YAML group、用例↔源码行号、文件↔Git）在同一次事务内重建。 |
+| 刷新范围 | **一次整包、原子替换**：用例索引 + 用例源码 + 测试数据 group/参数/绑定/校验 + YAML 全文 + Git 文件快照 + 运行记录（Allure 聚合）+ 元信息。关联关系（用例↔YAML group、用例↔源码行号、文件↔Git）在同一次事务内重建。 |
 | 状态提示 | 五态：`idle / refreshing / success / stale / error`。刷新期间**保留旧数据不卸载**（不闪白），按钮转 spinner，页头 1px 进度条，快照 chip 显示「更新中」。成功 toast 摘要；无变化提示「已是最新」。 |
 | 失败处理 | **旧数据继续可读，version 不变**。页头错误条给出失败阶段 + 原因 + 「重试」；`E_IO / E_TIMEOUT` 自动重试 3 次（300 / 900 / 2700ms），`E_PARSE / E_SCHEMA` 不自动重试。 |
 
@@ -26,7 +29,7 @@
 | 入口 | 行为 | 说明 |
 | --- | --- | --- |
 | 页头工具栏「刷新」按钮（用例页、数据页同位置：工具栏最右） | 全量刷新 | 主入口。图标 `RefreshCwIcon`，文案「刷新」，`title="重新加载用例与测试数据（Ctrl+Shift+R）"` |
-| `Ctrl+Shift+R` | 全量刷新 | 只在当前页可见时生效（沿用 `active` 判断），避免与两页抢键 |
+| `Ctrl+Shift+R` | 全量刷新 | 只在当前页可见时生效（沿用 `active` 判断），避免与其他页抢键 |
 | 窗口 `focus` / `visibilitychange` | 条件静默刷新 | 快照 `generatedAt` 距现在 > 60s，且无未落盘草稿、无进行中的刷新 |
 | 应用启动 | 首次加载 | 与刷新共用同一加载器，但走骨架屏而不是「刷新中」 |
 
@@ -59,7 +62,8 @@
 | 4 | 测试数据 group | `id / file / path / group / position / form / desc / rows / fields / bindings / issues / sources` | `catalog/data/test-data-index.ts` |
 | 5 | YAML 全文 | `Record<file, source>` | `catalog/data/file-sources.ts` |
 | 6 | Git 快照 | `GitRepoMeta` + `Record<path, GitFileState>`（`lifecycle / tracked / merged / dirty / staged / status / head / remote / history`） | `git/data/git-index.ts` |
-| 7 | 派生层 | `suite / asset / description / paramTotal / skipInfo / displayTitle / git / order` | `createCaseIndex()` 纯函数，**输入换了就整批重算**，不缓存 |
+| 7 | 运行记录 | `RunIndex { generatedAt, source, repo, runs[], notes }`，`Run` 含 totals / suites / cases / artifacts | `runs/data/run-index.ts`（`export_run_index.py` 聚合 `output/allure-results`） |
+| 8 | 派生层 | `suite / asset / description / paramTotal / skipInfo / displayTitle / git / order` | `createCaseIndex()` 纯函数，**输入换了就整批重算**，不缓存 |
 
 > 3 必须与 2 同批。源码与索引不同批会让代码面板高亮整段错位——这是当前生成脚本里已经写明的约束（"不要绕过 `--run` 单独刷新源码"），刷新机制不能破坏它。
 
@@ -156,7 +160,10 @@ idle ──refresh()──▶ refreshing ──ok(有变化)──▶ success �
 
 ### 5.1 现状
 
-`desktop/sidecar/autotest_core` 仍是 placeholder（`project.open` 返回 `not_implemented`），页面数据 100% 编译进 bundle。**在通道落地前，"刷新"只能返回同一份快照**。
+页面数据 100% 编译进 bundle；运行时通道已落地为 Tauri 命令 `reload_snapshot`
+（`src-tauri/src/snapshot.rs`），sidecar 也提供同契约的 `snapshot.reload`
+（`desktop/sidecar`，见 [sidecar-protocol.md](sidecar-protocol.md)）。当前页面仍走
+Rust 命令，二者返回同一个 `Snapshot` 形状。
 
 ### 5.2 契约
 
@@ -169,6 +176,7 @@ interface Snapshot {
   cases: { meta: CaseIndexMeta; rows: CaseRow[]; sources: Record<string, string> }
   data:  { groups: RawGroup[]; files: Record<string, string> }
   git:   { repo: GitRepoMeta; files: Record<string, GitFileState> }
+  runs:  RunIndex           // Allure 结果的只读聚合（运行中心）
   warnings: DataIssue[]
 }
 
@@ -177,9 +185,10 @@ reloadSnapshot(scope: ReloadScope): Promise<Snapshot>
 
 实现优先级：
 
-1. **Tauri command** `reload_snapshot`（推荐）：Rust 侧扫描 `engine/tests`、`engine/test_data`，复用 `export_case_index.py` / `export_git_status.py` 的解析逻辑（或直接调用 `engine/.venv` 的 Python），返回 JSON。
-2. **本地 HTTP** `GET /snapshot?since=<version>`：dev 模式下由 Vite 插件或独立 sidecar 提供。
-3. **Bundled**（当前）：返回内置快照，`version` 恒定 → 刷新结果恒为「已是最新」；打包态点击刷新报 `E_NO_PROVIDER`。
+1. **Tauri command** `reload_snapshot`（已实现，页面当前使用）：Rust 侧扫描 `engine/tests`、`engine/test_data`，复用 `export_case_index.py` / `export_git_status.py` 的解析逻辑（或直接调用 `engine/.venv` 的 Python），返回 JSON。
+2. **Sidecar** `snapshot.reload`（已实现）：同契约；适合把项目/运行/Git 都收拢到一个 JSON-RPC 进程后切换。
+3. **本地 HTTP** `GET /snapshot?since=<version>`：dev 模式下由 Vite 插件或独立 sidecar 提供（未实现）。
+4. **Bundled**（纯浏览器预览 / 无 Python）：返回内置快照，`version` 恒定 → 刷新结果恒为「已是最新」；打包态点击刷新报 `E_NO_PROVIDER`。
 
 `scope` 默认 `all`。`cases` / `data` 仅作为通道层能力预留，**页面只发 `all`**——两者有绑定关系，单独刷一侧必然不一致。
 

@@ -267,7 +267,7 @@ export function CaseToolbar({
             </div>
             {gitCounts.unindexed > 0 ? (
               <p className="mt-1.5 mb-0 text-[11px] leading-relaxed text-warning">
-                {gitCounts.unindexed} 条未收录于 Git 快照；重新生成后生效。
+                {gitCounts.unindexed} 条未收录于 Git 状态；刷新后生效。
               </p>
             ) : null}
 

@@ -59,6 +59,7 @@ pre-commit run --all-files
   - `engine/test_data/baseline/<version>/manifest.json`
 - 客户端可以在展示层去掉 `engine/` 前缀（模块树显示 `tests/api/user`），但索引、API、提交和运行 pin 必须保存完整仓库路径。
 - `case_id` 与文件路径解耦；移动文件走 Git PR，不改变 `case_id`。
+- 项目配置页登记的项目根路径与代码 / 数据 / 用例路径当前是本机配置（localStorage），不写入 Git；相对路径以项目根路径为基准，和本节“仓库相对路径”是两套概念。迁移到 `autotest.yaml` 时再按需转成仓库相对路径。
 
 ## 4. CI 与产物
 
@@ -73,9 +74,10 @@ pre-commit run --all-files
 
 ## 5. Sidecar
 
-- `desktop/sidecar` 不复制 Python 引擎。
-- 开发时可 `pip install -e ../../engine`，或临时设置 `PYTHONPATH=../../engine/src`。
-- PyInstaller 打包时把 `../../engine/src` 加入 `--paths`。
+- `desktop/sidecar` 不复制 Python 引擎；只依赖标准库，通过子进程调用 `engine/scripts/*.py`。
+- 开发时 `cd desktop/sidecar` 后 `python -m autotest_core`；`AUTOTEST_PYTHON` / `AUTOTEST_ENGINE_ROOT` 可覆盖解释器与 engine。
+- PyInstaller 打包时把 `../../engine/src` 加入 `--paths`（当前 sidecar 不 import engine，保留给后续方法）。
+- 协议、方法表与错误码见 `docs/sidecar-protocol.md`；Tauri 侧 manager 在 `desktop/src-tauri/src/sidecar.rs`。
 
 ## 6. 历史文档
 

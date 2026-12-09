@@ -60,6 +60,25 @@ jobs:
       - name: Check
         run: npm run check
 
+  sidecar:
+    name: Sidecar (JSON-RPC)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop/sidecar
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test runner
+        run: python -m pip install --upgrade pip pytest
+
+      - name: Run sidecar tests
+        run: python -m unittest discover -s tests -t .
+
   quality:
     name: Lint & Types
     runs-on: ubuntu-latest
@@ -90,6 +109,14 @@ jobs:
       - name: Mypy
         # 类型检查为阻塞门禁：src/pages/tests/scripts 已清零（0 errors），CI 安装的是锁定版本
         run: mypy src pages tests scripts
+
+      - name: Ruff (sidecar)
+        working-directory: .
+        run: ruff check desktop/sidecar --config engine/pyproject.toml
+
+      - name: Mypy (sidecar)
+        working-directory: .
+        run: mypy desktop/sidecar/autotest_core --config-file engine/pyproject.toml
 
   unit:
     name: Tests (py${{ matrix.python-version }})

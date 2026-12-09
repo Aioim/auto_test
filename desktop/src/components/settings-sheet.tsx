@@ -6,8 +6,18 @@ import {
   Settings2Icon,
   SunIcon,
 } from "lucide-react"
+import { cn } from "cn"
+import { toast } from "sonner"
 
 import { useTheme } from "@/components/theme-provider"
+import {
+  hasSidecarChannel,
+  onSidecarStatus,
+  restartSidecar,
+  rpc,
+  sidecarStatus,
+  type SidecarPing,
+} from "@/lib/rpc"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -27,6 +37,45 @@ const THEME_OPTIONS = [
   { value: "dark", label: "深色", icon: MoonIcon },
   { value: "system", label: "跟随系统", icon: MonitorIcon },
 ] as const
+
+type EnginePhase = "checking" | "idle" | "ready" | "error" | "unavailable"
+
+interface EngineState {
+  phase: EnginePhase
+  ping?: SidecarPing
+  message?: string
+}
+
+const ENGINE_META: Record<
+  EnginePhase,
+  { label: string; dot: string; text: string }
+> = {
+  checking: {
+    label: "检查中",
+    dot: "bg-amber-500 animate-pulse",
+    text: "text-muted-foreground",
+  },
+  idle: {
+    label: "未启动",
+    dot: "bg-muted-foreground/50",
+    text: "text-muted-foreground",
+  },
+  ready: {
+    label: "已就绪",
+    dot: "bg-emerald-500",
+    text: "text-emerald-600 dark:text-emerald-400",
+  },
+  error: {
+    label: "连接失败",
+    dot: "bg-destructive",
+    text: "text-destructive",
+  },
+  unavailable: {
+    label: "浏览器预览",
+    dot: "bg-muted-foreground/40",
+    text: "text-muted-foreground",
+  },
+}
 
 function Section({
   title,
@@ -68,6 +117,10 @@ function ShortcutRow({ label, keys }: { label: string; keys: string[] }) {
   )
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 export type SettingsSheetProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -75,6 +128,108 @@ export type SettingsSheetProps = {
 
 export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
   const { theme, setTheme } = useTheme()
+  const [engine, setEngine] = React.useState<EngineState>(() =>
+    hasSidecarChannel() ? { phase: "checking" } : { phase: "unavailable" }
+  )
+  const [restarting, setRestarting] = React.useState(false)
+  const engineSeq = React.useRef(0)
+
+  const probe = React.useCallback(async () => {
+    const seq = ++engineSeq.current
+    if (!hasSidecarChannel()) {
+      return
+    }
+    try {
+      const status = await sidecarStatus()
+      if (seq !== engineSeq.current) return
+      if (status.status !== "ready") {
+        setEngine(
+          status.status === "idle"
+            ? { phase: "idle" }
+            : { phase: "error", message: status.reason ?? "sidecar 未运行" }
+        )
+        return
+      }
+      const ping = await rpc<SidecarPing>("ping", {}, 5000)
+      if (seq !== engineSeq.current) return
+      setEngine({ phase: "ready", ping })
+    } catch (error) {
+      if (seq === engineSeq.current) {
+        setEngine({ phase: "error", message: errorMessage(error) })
+      }
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (!open) return
+    // Defer the async probe one task: the effect itself must not schedule a
+    // synchronous state update when the sheet opens.
+    const timer = window.setTimeout(() => {
+      void probe()
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      engineSeq.current += 1
+    }
+  }, [open, probe])
+
+  React.useEffect(() => {
+    if (!open || !hasSidecarChannel()) return
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    void onSidecarStatus((status) => {
+      if (cancelled || status.status !== "down") return
+      setEngine((current) =>
+        current.phase === "ready"
+          ? { phase: "error", message: status.reason ?? "sidecar 已退出" }
+          : current
+      )
+    }).then((fn) => {
+      if (cancelled) fn()
+      else unlisten = fn
+    })
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [open])
+
+  const restart = React.useCallback(async () => {
+    if (!hasSidecarChannel() || restarting) return
+    const seq = ++engineSeq.current
+    setRestarting(true)
+    setEngine({ phase: "checking" })
+    try {
+      await restartSidecar()
+      if (seq !== engineSeq.current) return
+      const ping = await rpc<SidecarPing>("ping", {}, 15000)
+      if (seq !== engineSeq.current) return
+      setEngine({ phase: "ready", ping })
+      toast.success("引擎已就绪", {
+        description: `pid ${ping.pid} · protocol ${ping.protocolVersion}`,
+      })
+    } catch (error) {
+      const message = errorMessage(error)
+      if (seq === engineSeq.current) setEngine({ phase: "error", message })
+      toast.error("引擎启动失败", { description: message })
+    } finally {
+      // Reset even if the sheet was closed mid-restart; otherwise reopening
+      // would show a permanently disabled button.
+      setRestarting(false)
+    }
+  }, [restarting])
+
+  const engineMeta = ENGINE_META[engine.phase]
+  const engineDetail =
+    engine.phase === "ready" && engine.ping
+      ? `pid ${engine.ping.pid} · protocol ${engine.ping.protocolVersion} · v${engine.ping.appVersion}`
+      : engine.phase === "checking"
+        ? "正在检查…"
+        : engine.phase === "idle"
+          ? "首次调用时自动启动"
+          : engine.phase === "unavailable"
+            ? "浏览器预览没有 stdio 通道"
+            : engine.message ?? "sidecar 未运行"
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -125,28 +280,54 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
                 <p className="truncate font-mono text-xs text-muted-foreground">
                   autotest-core · JSON-RPC 2.0
                 </p>
+                <p
+                  className="truncate font-mono text-[11px] text-muted-foreground/80"
+                  title={engineDetail}
+                >
+                  {engineDetail}
+                </p>
+                {engine.phase === "ready" && engine.ping?.engineRoot ? (
+                  <p
+                    className="truncate font-mono text-[11px] text-muted-foreground/60"
+                    title={engine.ping.engineRoot}
+                  >
+                    {engine.ping.engineRoot}
+                  </p>
+                ) : null}
               </div>
               <Badge
                 variant="outline"
-                className="shrink-0 gap-1 font-normal text-muted-foreground"
+                className={cn("shrink-0 gap-1 font-normal", engineMeta.text)}
               >
-                <span className="size-1.5 rounded-full bg-muted-foreground/60" />
-                未连接
+                <span className={cn("size-1.5 rounded-full", engineMeta.dot)} />
+                {engineMeta.label}
               </Badge>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">
-                打包后随应用启动，也可单独调试
+                首次调用时懒启动 · 重启会终止运行
               </span>
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled
-                title="sidecar 尚未接入"
+                disabled={!hasSidecarChannel() || restarting}
+                title={
+                  hasSidecarChannel()
+                    ? "重启 autotest-core sidecar"
+                    : "浏览器预览没有 sidecar 通道"
+                }
+                onClick={() => void restart()}
               >
-                <RotateCwIcon data-icon="inline-start" />
-                重启引擎
+                <RotateCwIcon
+                  data-icon="inline-start"
+                  className={restarting ? "animate-spin" : undefined}
+                />
+                {restarting
+                  ? "启动中…"
+                  : engine.phase === "ready"
+                    ? "重启引擎"
+                    : "启动引擎"}
               </Button>
             </div>
           </Section>
@@ -175,7 +356,7 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
               </div>
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">引擎</dt>
-                <dd className="text-xs">Python 侧车（复用 engine/src）</dd>
+                <dd className="text-xs">Python 侧车（调用 engine/scripts）</dd>
               </div>
             </dl>
           </Section>

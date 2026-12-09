@@ -182,10 +182,9 @@ engine/                    # Python 工程根；仓库根还有 desktop/、docs/
 │   │   └── file_utils.py        # 文件工具
 │   └── __init__.py
 ├── scripts/               # 独立脚本（不参与包安装）
-│   ├── export_case_index.py      # pytest 收集 → desktop 用例索引
-│   ├── export_git_status.py      # 本地 Git → desktop Git 状态快照
-│   ├── export_snapshot.py        # 整包运行时快照：用例 + 数据 + Git
-│   ├── export_test_data.py       # 扫描 YAML → 数据组结构（JSON）
+│   ├── semantic/                 # 语义 provider（cases/data/junit/git/runs）
+│   ├── semantic_worker.py        # sidecar 调用：按文件/工作区产出 units
+│   ├── export_run_index.py       # Allure 聚合（运行中心；semantic/runs 复用）
 │   ├── generate_allure_report.py # 生成 Allure 报告（消费 settings.allure.report_dir）
 │   ├── generate_login_state.py  # 生成登录态缓存
 │   ├── log_monitor.py           # 实时日志泄露监控（常驻进程）
@@ -327,26 +326,33 @@ python scripts/log_monitor.py --log-dir ./logs
 
 | 脚本 | 输出 | 用途 |
 |------|------|------|
-| `scripts/export_case_index.py` | `desktop/src/features/cases/data/case-index.ts`、`case-sources.ts` | 首屏用例索引与源码快照 |
-| `scripts/export_git_status.py` | `desktop/src/features/git/data/git-index.ts` | 首屏 Git 状态 |
-| `scripts/export_test_data.py` | JSON（stdout 或 `--out`） | 扫描 YAML group、解析 `@pytest.mark.yaml_data` 绑定 |
-| `scripts/export_snapshot.py` | JSON（`--json-out`） | 整包运行时快照，供 Tauri `reload_snapshot` 调用 |
+| `scripts/semantic_worker.py` | JSON（`--request` / `--out`） | 语义 provider worker：`cases` / `data` / `dataMeta` / `junit` / `git` / `runs` 单元 |
+| `scripts/export_run_index.py` | `RunIndex`（JSON 调试） | Allure 聚合；sidecar 的 `semantic.runs` 直接复用 `build_index()` |
+| `scripts/semantic/cases.py` | units | pytest 收集 + AST 行号/绑定，一个测试文件一条 unit |
+| `scripts/semantic/data.py` | units | YAML group + group-meta 解析 |
+| `scripts/semantic/git.py` | unit | 本地 Git 文件状态 |
+| `scripts/semantic/junit.py` | unit | 最近 junit → `lastRun` |
 
 ```bash
 cd engine
-.venv\Scripts\python scripts\export_case_index.py
-.venv\Scripts\python scripts\export_git_status.py
+# 手工调试一个语义请求
+.venv\Scripts\python scripts\semantic_worker.py \
+  --request ../.tmp/semantic-request.json --out ../.tmp/semantic-response.json
 
-# 调试整包快照
-.venv\Scripts\python scripts\export_snapshot.py --json-out ../.tmp/snap.json
+# 手工聚合运行结果（仅供排查）
+.venv\Scripts\python scripts\export_run_index.py --json-out ../.tmp/runs.json
 ```
 
-- `export_snapshot.py` **不写** `desktop/src/**`：写 TS 会触发 Vite 整页重载，与「不丢状态地刷新」正好相反。
-- 产物结构：`{version, generatedAt, cases: {meta, rows, sources, ranges}, data: {groups, files}, git: {repo, files}, warnings}`；`version` 是排除 `generatedAt` 的内容哈希，相同即「没有变化」。
-- 失败时同一文件写 `{error: {code, stage, message, detail}}` 并以非 0 退出，调用方据此区分「扫描失败」与「JSON 坏了」。
+- worker **不写** `desktop/src/**`；桌面端直接消费 sidecar 的投影。
+- 单元结构：`{kind, uri, version, inputs, payload, warnings}`；`version` 是内容哈希（排除时间戳）。
+- 失败时同一文件写 `{error: {code, stage, message, detail}}` 并以非 0 退出。
+- 源的单一实现：用例/数据/Git/运行聚合都在 `scripts/semantic` 与 `export_run_index.py`，sidecar 只做缓存与增量。
 - 扫描跳过 `*副本*.yaml|yml`、去除 BOM；`yaml_data` 标记可打在类或函数上。
 - 数据组的 `desc` / `sources` 是人工判断，放在 `test_data/group-meta.yaml`，键为 `相对 test_cases 的路径#group`；缺失条目只降级，不报错。
 - 刷新不执行用例，`lastRun` 优先取 junit，其次继承 `engine/.tmp/snapshot-last-run.json`。
+- 桌面端的 sidecar（`desktop/sidecar`）通过子进程调用上述脚本；协议与方法表见
+  [`docs/sidecar-protocol.md`](../docs/sidecar-protocol.md)。sidecar 只依赖标准库，
+  engine 的 pytest / YAML / Git 逻辑仍全部留在本目录。
 
 ## 测试用例编写
 

@@ -9,6 +9,7 @@
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
     "allow-window-chrome",
-    "allow-snapshot"
+    "allow-path-inspect",
+    "allow-sidecar"
   ]
 }

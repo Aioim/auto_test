@@ -1,9 +1,18 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "autotest-core-sidecar"
-version = "0.1.0"
-description = "JSON-RPC sidecar for AutoTest Desktop"
+version = "0.2.0"
+description = "JSON-RPC 2.0 sidecar for AutoTest Desktop"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+build = ["pyinstaller>=6.0"]
 
 [project.scripts]
 autotest-core = "autotest_core.__main__:main"
@@ -11,3 +20,10 @@ autotest-core = "autotest_core.__main__:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["autotest_core*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# The sidecar writes no pytest node cache; avoiding it keeps test runs from
+# leaving a `pytest-cache-files-*` directory when the temp area is restricted.
+addopts = "-ra -p no:cacheprovider"

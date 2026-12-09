@@ -120,7 +120,7 @@ export function GitStateCell({
     return (
       <span
         className="text-xs text-muted-foreground/50"
-        title="Git 快照未收录该文件；请重新生成 Git 快照"
+        title="Git 状态未收录该文件；刷新或提交后会自动重读"
       >
         未收录
       </span>

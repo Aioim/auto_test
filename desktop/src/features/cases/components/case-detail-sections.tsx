@@ -40,7 +40,7 @@ export function RunSummary({ item }: { item: CaseItem }) {
     return (
       <div className="flex items-center gap-1.5 rounded-md border border-dashed border-border px-2.5 py-2 text-xs text-muted-foreground/70">
         <ClockIcon className="size-3" aria-hidden="true" />
-        索引快照里没有这条用例的执行结果
+        当前数据里没有这条用例的执行结果
       </div>
     )
   }

@@ -98,7 +98,7 @@ function BindingCard({
       </div>
       {onOpenCase && !caseId ? (
         <div className="cat-binding-miss">
-          用例索引里没有这个函数 · 重新生成索引后会出现跳转入口
+          用例索引里没有这个函数 · 刷新后会出现跳转入口
         </div>
       ) : null}
       <div className="cat-binding-params">

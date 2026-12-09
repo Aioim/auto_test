@@ -163,7 +163,7 @@ export function DataSnapshotChip({
                 : "Git 不可用"
             }
           />
-          <Fact label="索引来源" value="内置只读 YAML 快照" />
+          <Fact label="索引来源" value="autotest-core 语义 provider" />
         </div>
         <div className="border-t border-border px-3 py-2">
           <p className="m-0 text-[11px] leading-relaxed text-muted-foreground/60">
@@ -171,8 +171,7 @@ export function DataSnapshotChip({
             <code className="cat-mono text-[10px] text-foreground/70">
               engine/test_data/test_cases
             </code>{" "}
-            下的 YAML 同步维护；接入 sidecar 后改为自动生成，页面不写文件、不提交
-            Git。
+            下的 YAML 由 sidecar 实时对齐；页面不写文件、不提交 Git。
           </p>
         </div>
       </PopoverContent>

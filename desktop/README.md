@@ -65,9 +65,9 @@ npm run tauri:build    # 安装包
 - 列表只保留数据组 / 参数条数 / 校验 / 绑定 / 凭据 / Git 状态点，行内动作是复制 YAML；
 - 环境 `beta / alpha / prod`（`all` 为只读聚合），`prod` 只读且禁止 UI 自动化；
 - 详情常驻右侧：概览 / 参数行 / 引用测试 / Git；源码已上移到 YAML 面板，不再重复；
-- Git 状态按文件粒度，由 `src/features/git` 提供；历史来自真实 Git 快照；
+- Git 状态按文件粒度，由 `src/features/git` 提供；历史来自真实 Git；
 - 树宽、收起状态、源列/导航列比例保存到 localStorage，分隔条可拖动、双击复位；
-- 首屏用 `data/test-data-index.ts` 的内嵌快照；Tauri 窗口内可「重新加载」切到运行时快照（见下文），校验在前端同步计算，新增数据组只生成内存草稿；
+- 数据来自 workspace 的 `semantic.data` 投影；YAML 全文在打开源面板时通过 `fs.readText` 按需读取，校验在前端同步计算，新增数据组只生成内存草稿；
 - 已删除假的“切换分支”“重新扫描”入口、Sheet 详情与假校验进度。
 
 ```text
@@ -76,12 +76,11 @@ src/features/catalog/
 ├── catalog-page.css              # 四栏布局、YAML 源、参数行、详情、AI/弹窗样式
 ├── types.ts                      # DataGroup / TestBinding / Git 字段
 ├── data/
-│   ├── test-data-index.ts        # YAML group 快照（4 文件 / 9 group / 19 行）
-│   ├── file-sources.ts           # 完整 YAML 文件只读快照（源面板用）
 │   ├── data-sources.ts           # beta / alpha / prod
 │   ├── data-meta.ts              # tab / 排序 / 问题类型文案
 │   └── test-data-ai.ts           # AI 种子对话与预设回答
 ├── lib/
+│   ├── data-index.ts             # RawDataGroup → 页面 DataGroup 的派生层
 │   ├── data-filters.ts           # 来源过滤、tab 计数、Git 筛选、树聚合
 │   ├── data-issues.ts            # 字段识别、校验、脱敏、敏感 key 判断
 │   ├── data-export.ts            # 索引 JSON 导出（不含参数值）
@@ -102,16 +101,66 @@ src/features/catalog/
 
 分隔条组件 `src/components/pane-resizer.tsx` 与用例页共用。
 
+## 项目配置页面
+
+`src/features/projects/` 提供「一个工作区多个项目、每个项目多组路径」的配置能力：
+
+- **项目配置页只展示当前选中的项目**：项目卡展示名称、根路径、说明与识别健康度；三类路径统计带识别进度；不再有左侧项目列表，也不在页面内新建项目；
+- 每种类型可配置 0..N 条，路径支持新增、编辑、删除、启停；路径弹窗支持「保存并继续添加」，方便连续录入；
+- 路径工具栏支持按名称 / 路径 / 基准目录 / 说明 / 识别标签搜索，以及按「已识别 / 待检测 / 有异常 / 已停用」筛选；
+- 新克隆的项目可从根目录**自动发现**路径：新建弹窗「从该目录发现」只填空行，空项目页「扫描并添加」明确采纳后批量写入；扫描目录可填项目外绝对路径，适配多仓库 / 共享数据；
+- 路径支持绝对路径、项目根相对路径，以及可选的独立 `basePath`（相对其他绝对目录），不要求所有目录都在项目根下；
+- 只人工配置路径数据；保存后由桌面端扫描目录，**自动识别**代码语言、测试框架与数据格式，
+  表单里不再有语言 / 格式 / 框架下拉框；
+- 项目切换与新增都在**标题栏项目下拉**完成；新建项目弹窗可直接登记代码 / 数据 / 用例三条初始路径，
+  创建后自动进入项目配置页；删除 / 编辑只作用于当前项目；
+- 同一项目 + 同一类型内，名称与规范化路径都唯一；不同类型允许指向同一目录；
+- 配置以带 `schemaVersion` 的 JSON 存在 localStorage（键 `autotest.project-config.v2`，
+  自动迁移 v1），加载时修复 `projectId` / `activeProjectId`、丢弃非法项并提示；
+- 识别结果只在内存缓存，不写入配置；目录变化时可单条或全部重新检测。
+
+```text
+src/features/projects/
+├── project-config-page.tsx        # 页面：当前项目 / 统计 / 三分区 / 弹窗编排
+├── project-config-page.css        # 页面与弹窗样式
+├── types.ts                       # 类型与常量的公开入口
+├── lib/
+│   ├── project-path-rules.ts      # 领域模型、规范化、校验、筛选、存储清洗（无 React 依赖）
+│   ├── path-inspection.ts         # 调 Tauri 识别 / 路径发现命令，收窄返回结构
+│   └── project-store.ts           # localStorage 仓库 + CRUD + 识别缓存 + useSyncExternalStore
+└── components/
+    ├── project-switcher.tsx       # 标题栏项目下拉：切换 / 添加 / 管理
+    ├── path-list.tsx              # 单一类型分区、路径行与识别结果
+    ├── path-form-dialog.tsx       # 新增 / 编辑路径（无手工语言字段）
+    ├── project-form-dialog.tsx    # 新建 / 编辑项目（新建可带初始测试路径）
+    ├── confirm-dialog.tsx         # 删除确认
+    ├── form-field.tsx             # 字段外壳（标签 / 错误 / 提示）
+    └── kind-icon.tsx              # 三种类型的图标
+```
+
+自动扫描的 Rust 命令在 `src-tauri/src/path_inspect.rs`：深度 ≤6、条目 ≤5000，跳过
+`node_modules` / `.venv` / 构建产物，按扩展名、清单文件与测试配置产出标签与证据。
+
+设计与校验规则见 [`../docs/project-path-config-design.md`](../docs/project-path-config-design.md)。
+规则单测：
+
+```powershell
+cd desktop
+npm run test:projects     # 33 条用例：25 条规则 + 8 条仓库 / 识别缓存 / 迁移 / 建项带路径 / 批量添加（Node 22+ 类型剥离）
+cd src-tauri
+cargo test --lib path_inspect   # 15 条扫描 / 路径发现用例
+```
+
 ## 用例管理页面
 
-`App.tsx` 通过侧栏在测试数据与用例管理之间切换，用例页为
+`App.tsx` 通过侧栏在测试数据、项目配置与用例管理之间切换，用例页为
 `src/features/cases/case-management-page.tsx`：
 
-- 一行 = 一个 pytest nodeid；数据来自 `data/case-index.ts`（`export_case_index.py` 生成）；
+- 一行 = 一个 pytest nodeid；数据来自 workspace 的 `semantic.cases` 投影；
 - 四栏：用例模块树 → 用例源码 → 用例列表 → 常驻详情（无 Sheet）；
 - 列表只保留用例 / 参数实例 / 运行状态点 / 复制命令，其余事实在详情里；
 - tab：全部 / 可执行 / 跳过 / 最近失败 / 无元数据；Git 是独立筛选维度；
-- 详情页签：数据 / 执行 / Git；源码常驻左侧，Git 概览与历史来自 `features/git`；
+- 详情页签：数据 / 执行 / Git；源码常驻左侧并在选中时按需读取，Git 概览与历史来自 `features/git`；
 - 运行 = 复制 pytest 命令，页面不执行；没有新建、导入、分支切换等假入口。
 
 ```text
@@ -120,57 +169,86 @@ src/features/cases/
 ├── case-page.css                 # 自定义断点、表格、源码高亮、AI 定位
 ├── types.ts
 ├── data/
-│   ├── case-index.ts             # 生成文件：pytest 收集 + 最近一次运行
-│   ├── case-sources.ts           # 生成文件：真实 .py 源码快照
 │   ├── case-labels.ts            # marker / suite / tab / skip 文案与色调
 │   └── case-ai.ts                # AI 面板的事实与回答
 ├── lib/
 │   ├── case-health.ts            # 可执行性、跳过归因、格式化、索引构建
 │   ├── case-filters.ts           # tab 计数、过滤、排序、树聚合
 │   ├── case-command.ts           # pytest 命令构造
-│   ├── case-source.ts            # 源码定位
+│   ├── case-source.ts            # 源码切片（全文由 fs.readText 提供）
 │   └── clipboard.ts
 └── components/                   # head/toolbar/tree/table/code/nav/detail/badges/ai
 ```
 
-## 运行时快照重新加载
+## 运行中心页面
 
-两页共用同一套快照通道，解决「改完 `engine/` 里的用例或 YAML 只能重启」的问题。
-首屏仍用编译期快照（`features/*/data/*.ts`），第一次刷新成功后才切到运行时数据；
-没有 Python 环境时应用照常打开，只是刷新会明确失败。
+`App.tsx` 通过侧栏在测试数据、项目配置、用例管理与运行中心之间切换。运行中心为
+`src/features/runs/run-center-page.tsx`，数据是 **Allure 结果的只读聚合**：
+
+- 来源：`engine/output/allure-results/*-result.json` + `*-container.json`（`export_run_index.py` 聚合，`scripts/semantic/runs.py` 复用同一实现）；
+- 数据：workspace 的 `semantic.runs` 投影；首次进入运行中心时懒加载，之后随文件监听/`run.finished` 更新；
+- 聚合：相邻结果开始时间间隔 > 10 分钟视为新运行，保留最近 20 次；规则写进 `notes` 并在侧栏弹层展示；
+- 页面：左运行列表（可拖宽）+ 右详情（概览 / 用例 / 套件）；搜索、状态、排序、套件筛选、分页；
+- 用例展开行：描述、标签 / 严重级别 / 链接、步骤树（含每步参数与附件）、前置/后置 fixture、参数、失败/跳过原因、trace、stdout、附件；
+- 附件：文本 / JSON 内联预览；图片点开时经 `run.attachment` 读取原文件（限制在结果目录内，>16 MB 拒绝），投影里只放元信息；
+- 不猜：Allure 没记录的命令 / 环境 / Git 显示「未记录」；「重跑命令」明确标注为按目录重建的等价命令；
+- 页面不执行用例、不写产物；跑完 pytest 后结果目录变化会自动推送。
 
 ```text
-src/features/snapshot/
-├── types.ts                    # Snapshot / RawDataGroup / ReloadErrorCode
-├── provider.ts                 # 唯一 IPC 出口：reload_snapshot(since, "all")
-├── store.ts                    # 模块级状态机 + useSyncExternalStore
-└── components/snapshot-controls.tsx  # 页头「重新加载」与失败提示条
+src/features/runs/
+├── run-center-page.tsx           # 列表 + 详情、筛选、快捷键、刷新
+├── run-center-page.css
+├── types.ts                      # Run / RunCase / RunStep / RunFixture / RunIndex
+├── lib/
+│   ├── run-format.ts             # 时间 / 时长 / 跳过原因 / 等价命令
+│   ├── run-filters.ts            # 运行与用例的筛选、排序、分页
+│   ├── empty-index.ts            # 尚未加载运行记录时的空索引
+│   └── attachment.ts             # 图片附件按需读取（run.attachment）
+└── components/                   # head/toolbar/list/detail/case-detail/overview/cases/suites/status/empty
 ```
 
-- **入口**：两页页头都有「重新加载」按钮，快捷键 `Ctrl+Shift+R`（不用 `Ctrl+R`，避免和窗口刷新混淆）。
-- **契约**：`reload_snapshot(since, scope) -> Snapshot`，字段为 `{version, generatedAt, unchanged, cases, data, git, warnings}`；`scope` 目前只接受 `all`。
-- **原子替换**：成功后同步 `setActiveGitIndex` / `setActiveCaseSources` / `setActiveFileSources`，再由 `createCaseIndex` / `createTestDataIndex` 整批重算；`commit()` 前先 `assertShape()`，结构不符抛 `E_SCHEMA`，不会出现「Git 换了、源码没换」。
-- **缓存**：`version` 是排除 `generatedAt` 的内容哈希；`since` 命中时命令层直接返回 `unchanged: true`，不启 Python 进程，也不重传整包。
-- **超时与重试**：扫描上限 8s，超时用 `taskkill /T /F` 收进程树；仅 `E_IO` / `E_TIMEOUT` 自动重试 3 次（300 / 900 / 2700 ms），其余错误直接提示。
-- **状态提示**：`idle / refreshing / success / error`；超过 60s 未成功刷新标为「可能过期」，窗口重新聚焦时若已过期、无草稿且不在刷新中，会静默尝试一次（纯浏览器预览不触发）。
-- **失败不清空**：错误条展示 `message + hint + detail`，旧数据继续可用；错误码 `E_NO_PROVIDER / E_IO / E_PARSE / E_SCHEMA / E_TIMEOUT / E_BUSY / E_UNKNOWN` 与 Rust 侧 `ReloadError.code` 一一对应。
-- **为什么扫描在 Python**：allure 标签、`skipif`、`parametrize` 实例、`yaml_data` 绑定与定义行号只有 pytest 收集期能拿到；Rust 只负责进程编排、超时、校验与缓存。
-- **路径解析**：engine 目录按 `AUTOTEST_ENGINE_ROOT` → 开发态源码树 → 打包资源目录查找；解释器按 `AUTOTEST_PYTHON` → `engine/.venv` → PATH 上的 `python` 查找。
+```powershell
+cd desktop
+npm run test:runs                  # 运行中心纯函数单测
+```
 
-## Git 状态快照（两页共用）
+完整设计、聚合口径与空状态说明见 [`docs/run-center-page.md`](../docs/run-center-page.md)。
+
+## 实时数据层（文件服务 + 文件监听 + 语义 provider）
+
+桌面端不再有编译期数据快照，也不再有整包 `reload_snapshot`。数据由 autotest-core sidecar 提供：
+
+```text
+src/features/workspace/
+├── types.ts                    # WorkspaceState / CasesProjection / Delta / ErrorCode
+├── client.ts                   # 唯一 IPC 出口：project/workspace/semantic/fs
+├── store-core.ts               # 纯 reducer（Node 单测）
+├── store.ts                    # useSyncExternalStore + 事件桥 + 项目生命周期
+├── file-source.ts              # 按需文件缓存（LRU）
+├── use-file-source.ts          # React hook
+└── components/
+    ├── workspace-controls.tsx  # 页头「重新扫描」与失败提示条
+    └── workspace-status.tsx    # 基线加载骨架 / 不可用 / 失败重试
+```
+
+- **启动**：`project.open` → `workspace.open` → 并行取 `semantic.cases/data/git`；运行中心按需取 `semantic.runs`。
+- **增量**：watcher 发现变化后 worker 只重算受影响文件；`workspace.changed` 推送 cases 文件级 delta 与 data/git/runs 整域。筛选、选中、分栏不丢。
+- **按需源码**：cases 投影只有行与行号范围；代码面板/YAML 面板打开时用 `fs.readText` 取全文，按内容 hash 缓存。
+- **手动刷新**：页头「重新扫描」/ `Ctrl+Shift+R` = `workspace.refresh`；失败保留旧数据并显示错误条。
+- **浏览器预览**：没有 sidecar 时明确显示「数据通道不可用」，不再内置演示数据。
+- **项目切换**：当前项目根变化时重新 bootstrap；旧 workspaceId 的事件被丢弃。
+- **为什么解析在 Python**：allure 标签、`skipif`、`parametrize` 实例、`yaml_data` 绑定、定义行号与 Allure 聚合只有 pytest/PyYAML 能拿到；sidecar 只做文件服务、监听、缓存与协议。
+
+完整设计见 [`docs/workspace-data-layer.md`](../docs/workspace-data-layer.md)。
+
+## Git 状态（用例页 / 数据页共用）
 
 Git 是“是否提交 / 是否合入”的唯一事实来源，前端不手工维护状态字段。
 
-```powershell
-cd engine
-.venv\Scripts\python scripts\export_git_status.py
-```
-
-- 输出：`desktop/src/features/git/data/git-index.ts`（生成文件，勿手改）；
 - 状态：已合入 / 待合并 / 未提交 / 已暂存 / 有改动 / 已删除 / 已忽略 / 有冲突 / 未收录；
 - 粒度：**文件**；同一文件内的多条用例、多个 YAML group 共享状态；
 - “合入”= 文件内容已出现在远端默认分支（如 `origin/main`），不表达 PR 评审状态；
-- 页面显示 Git 快照时间与相对时间（超过 7 天提示过期）；首屏来自生成文件，Tauri 下可「重新加载」获取运行时快照，也可在终端重新生成；
+- 数据由 `semantic.git` 提供；`.git` 元数据或资产文件变化时 sidecar 重算并推送；
 - 侧栏「仓库」里 Git chip 的四个计数可点击筛选，计数跟随“除 Git 外”的当前搜索 / tab / 目录 / 环境；
 - 详情提供远端提交、复制 commit SHA 与 `git log --follow` 命令；
 - 当前 `engine/`、`desktop/` 尚未入库时，页面会如实显示全部“未提交”，这是正确结果。
@@ -178,19 +256,18 @@ cd engine
 ```text
 src/features/git/
 ├── types.ts
-├── data/git-index.ts             # 生成文件
-├── lib/git-assets.ts             # 路径映射、状态判定、计数、文案
+├── lib/git-assets.ts             # 运行时注册表、路径映射、状态判定、计数、文案
 └── components/
     ├── git-badge.tsx             # 状态徽标 / 树圆点 / 列表单元格
     ├── git-panels.tsx            # 详情 Git 区块 / 提交历史
-    └── git-repo-chip.tsx         # 侧栏仓库 chip：分支 + 未提交计数 + 重生成命令
+    └── git-repo-chip.tsx         # 侧栏仓库 chip：分支 + 未提交计数 + 数据来源
 ```
 
 验证：
 
 ```powershell
 cd desktop
-npm run check          # typecheck（tsc strict）+ oxlint + vite build
+npm run check          # typecheck + oxlint + projects/runs/workspace 单测 + vite build
 npm run dev            # http://localhost:1420
 ```
 
@@ -218,7 +295,7 @@ npx shadcn@latest add dashboard-01 -y -o
 
 保留的部分：`window-title-bar.tsx`、`use-mobile.ts`、`sidebar` / `sheet` / `dialog` / `dropdown-menu` / `popover` / `tooltip` / `skeleton` / `button` / `badge` / `input` / `separator` / `toggle` / `toggle-group` / `sonner`。
 
-当前 `App.tsx` 两页常驻挂载、用 `hidden` 切换（卸载会丢草稿、筛选和详情状态），并通过 `active` 门控各自全局快捷键。`App.tsx` 是唯一外壳入口，负责调度用例页/数据页、侧栏计数、设置、AI 面板与跨页定位。
+当前 `App.tsx` 三页常驻挂载、用 `hidden` 切换（卸载会丢草稿、筛选和详情状态），用例页与数据页通过 `active` 门控各自全局快捷键。`App.tsx` 是唯一外壳入口，负责调度用例页/数据页/项目配置页、侧栏计数、设置、AI 面板与跨页定位。
 
 > CLI 在 Vite 项目里会跳过 `registry:page` 类型的页面文件，所以原 `src/app/dashboard/page.tsx` 是手工补的；其余文件由 shadcn 生成。需要模板时可按上面的命令重新生成。
 
@@ -282,7 +359,7 @@ const actions: TitleBarAction[] = [
 
 - `src/features/cases/components/case-ai-panel.tsx`：用例管理页的 AI 面板，含上下文、引用用例、动作、来源行、快捷提问；≥1351px 停靠 344px，1221–1350px 停靠 280px，≤1220px 改为悬浮卡片。收起时加 `inert`，会话保留；关闭后焦点回到触发按钮，「打开源码」只在有活动用例时可用。
 - `src/components/settings-sheet.tsx`：右侧 Sheet，含外观、引擎状态、快捷键、关于；侧栏「设置」与 `Ctrl+,` 打开同一个面板。
-- 快捷键：`Ctrl+B` 侧边栏（shadcn 内置）、`Ctrl+J` AI 面板、`Ctrl+,` 设置、`Ctrl/Cmd+K` 或 `/` 聚焦用例搜索。两页常驻，快捷键只由可见页响应。
+- 快捷键：`Ctrl+B` 侧边栏（shadcn 内置）、`Ctrl+J` AI 面板、`Ctrl+,` 设置、`Ctrl/Cmd+K` 或 `/` 聚焦用例搜索。用例页与数据页常驻，快捷键只由可见页响应；项目配置页没有 AI 面板与全局快捷键。
 - 主题：`src/components/theme-provider.tsx`（light / dark / system，存 `localStorage`）。没有用 `next-themes`：它会在客户端渲染 `<script>`，React 19 会报 "script tag while rendering"，且该脚本在纯 SPA 里不会执行。
 - 用例页 AI 回复目前是本地预置文案，接入 sidecar 后替换 `CaseAiPanel` 的 `send()` 即可；两个 AI 输入框都判断 `isComposing`，中文输入法回车选词不会误发送。
 
@@ -300,28 +377,39 @@ const actions: TitleBarAction[] = [
 ## Tauri
 
 - `src-tauri/tauri.conf.json`：窗口、CSP、bundle、图标
-- `src-tauri/capabilities/default.json`：`core:default` + 窗口装饰 / 拖动 / 自定义命令 + `allow-snapshot`
+- `src-tauri/capabilities/default.json`：`core:default` + 窗口装饰 / 拖动 / 自定义命令 + `allow-path-inspect` + `allow-sidecar`
 - `src-tauri/permissions/window-chrome.toml`：`allow-window-chrome`
-- `src-tauri/permissions/snapshot.toml`：`allow-snapshot`（只放行 `reload_snapshot`）
-- `src-tauri/src/lib.rs`：注册 `tauri-plugin-decoration`、`activate_window_chrome` 与 `reload_snapshot`
-- `src-tauri/src/snapshot.rs`：快照命令，进程编排 / 8s 超时 / 内容哈希缓存 / 错误码
+- `src-tauri/permissions/path-inspect.toml`：`allow-path-inspect`（只放行 `inspect_project_path` / `discover_project_paths`）
+- `src-tauri/permissions/sidecar.toml`：`allow-sidecar`（只放行 `rpc` / `sidecar_status` / `sidecar_restart`）
+- `src-tauri/src/lib.rs`：注册 `tauri-plugin-decoration`、`activate_window_chrome`、`inspect_project_path`、`discover_project_paths`、`rpc`、`sidecar_status` 与 `sidecar_restart`
+- `src-tauri/src/path_inspect.rs`：项目路径扫描、语言 / 测试框架 / 数据格式识别，以及新项目路径发现
+- `src-tauri/src/sidecar.rs`：autotest-core 进程管理：懒启动、stdin/stdout、按 id 匹配、超时、`rpc:event` / `sidecar:status` 透传
+- `src/lib/rpc.ts`：前端唯一 sidecar 出口：`rpc()` / `sidecarStatus()` / `restartSidecar()` / `onSidecarEvent()` / `onSidecarStatus()`
 - `src-tauri/icons/*`：由 `app-icon.png` 生成
 
-后续接 sidecar：
+## Sidecar（autotest-core · JSON-RPC 2.0）
 
-1. `desktop/sidecar` 用 PyInstaller 打包为 `autotest-core-<target-triple>`，打包时把 `../../engine/src` 加入 `--paths`；
-2. 放到 `src-tauri/binaries/`；
-3. `tauri.conf.json` 加 `bundle.externalBin`；
-4. Rust 增加 sidecar manager + `rpc` command。
+Python sidecar 已实现，协议与方法表见
+[`sidecar/README.md`](sidecar/README.md) 和 [`../docs/sidecar-protocol.md`](../docs/sidecar-protocol.md)。
+
+- **传输**：NDJSON + JSON-RPC 2.0 over stdio；stdout 只跑协议，stderr 是 JSON 日志；
+- **能力**：`ping` / `doctor` / `diagnose` / `project.*` / `workspace.*` / `semantic.*` / `fs.*` / `watch.*` / `git.status` / `run.start|status|cancel|list|attachment`；
+- **懒启动**：第一次 `rpc` 调用才 spawn Python；找不到解释器或 sidecar 时返回 `E_NO_PROVIDER`，不阻塞应用启动；
+- **开发态**：Rust 默认在 `desktop/sidecar` 下执行 `python -m autotest_core`，优先用 `engine/.venv`；
+- **打包态**：先 `cd sidecar && .\build.ps1`，产物 `autotest-core-<target-triple>[.exe]` 放到 `src-tauri/binaries/`，再在 `tauri.conf.json` 加 `bundle.externalBin`；
+- **前端**：`rpc("ping")` 即可；事件走 `onSidecarEvent()`；浏览器预览没有通道，`rpc` 明确报 `E_NO_PROVIDER`；
+- **权限**：只放行 `rpc` / `sidecar_status` / `sidecar_restart`；sidecar 不开放任意 shell，`run.start` 的 target 限定在 engine 内。
+- **设置页**：`src/components/settings-sheet.tsx` 打开时探测 sidecar，显示未启动 / 已就绪（pid、protocol、版本）/ 连接失败；按钮首次启动、再次重启，事件走 `sidecar:status`。
 
 ## 注意
 
 - 默认入口是测试数据页 `src/features/catalog/catalog-page.tsx`；侧栏“用例管理”切换到
-  `src/features/cases/case-management-page.tsx`；
-- 首屏数据：用例来自 `features/cases/data/case-index.ts`（pytest 收集快照），数据 group 来自
-  `features/catalog/data/test-data-index.ts`（内嵌 YAML 快照），Git 状态来自 `features/git`；
-- 运行时数据：Tauri 下「重新加载」经 `features/snapshot` 调 `reload_snapshot`，整包替换上述三类数据与源码，不写回 `data/*.ts`（写 TS 会触发 Vite 整页重载）；
-- 两页同时挂载，用 `hidden` 切换；各自通过 `active` 门控 `body` class 与全局快捷键；
-- 接入真实数据时，替换 `case-index.ts` / `test-data-index.ts` 的生成边界与快照通道，不改页面组件；
+  `src/features/cases/case-management-page.tsx`，“项目配置”切换到
+  `src/features/projects/project-config-page.tsx`，“运行中心”切换到
+  `src/features/runs/run-center-page.tsx`；
+- 首屏数据：启动时 `workspace.bootstrap` 从 sidecar 取 cases/data/git 基线；运行记录由运行中心懒加载；没有编译期数据快照；
+- 增量数据：文件监听推送 `workspace.changed`，cases 按文件替换，data/git/runs 整域替换；源码/YAML 全文按需 `fs.readText`；
+- 四个页面同时挂载，用 `hidden` 切换；用例页 / 数据页 / 运行中心通过 `active` 门控 `body` class 与全局快捷键；
+- 新增数据源时扩展 sidecar 的 provider 与 `features/workspace` 投影，不改页面组件的筛选/详情逻辑；
 - 单用户/单机：无登录、无租户、无团队；密钥后续走 OS Keychain；
 - Python 引擎的完整文档在 [`../engine/README.md`](../engine/README.md)。

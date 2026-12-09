@@ -1,36 +1,34 @@
-import {
-  BellIcon,
-  ChevronDownIcon,
-  FolderIcon,
-  SparklesIcon,
-} from "lucide-react"
+import { BellIcon, SparklesIcon } from "lucide-react"
 
 import { BrandMark } from "@/components/brand-mark"
 import {
   WindowTitleBar,
   type TitleBarAction,
 } from "@/components/window-title-bar"
+import { ProjectSwitcher } from "@/features/projects/components/project-switcher"
 
 export type AppTitlebarProps = {
-  /** 当前可见页面的 AI 面板 id，供 aria-controls 与焦点归还使用。 */
-  aiPanelId: string
+  /** 当前可见页面的 AI 面板 id；项目配置页 / 运行中心没有面板，传 undefined 隐藏入口。 */
+  aiPanelId?: string
   aiOpen: boolean
-  onToggleAi: () => void
-  onRepo: () => void
+  onToggleAi?: () => void
+  /** 打开项目配置页（项目下拉里的“管理项目配置”）。 */
+  onOpenProjects: () => void
   onNotify: () => void
 }
 
 /**
  * 全局标题栏：品牌 / 项目 / 通知 / AI 助手。
  *
- * 两个页面共用同一个标题栏，切换左侧导航时不重建、不换布局；
+ * 各页面共用同一个标题栏，切换左侧导航时不重建、不换布局；
+ * 项目名称处是下拉：切换当前项目、添加项目、进入项目配置页。
  * 全局搜索已按产品要求移除（列表内搜索仍保留在工具栏）。
  */
 export function AppTitlebar({
   aiPanelId,
   aiOpen,
   onToggleAi,
-  onRepo,
+  onOpenProjects,
   onNotify,
 }: AppTitlebarProps) {
   const actions: TitleBarAction[] = [
@@ -41,7 +39,10 @@ export function AppTitlebar({
       onSelect: onNotify,
       indicator: true,
     },
-    {
+  ]
+
+  if (onToggleAi && aiPanelId) {
+    actions.push({
       id: "ai-panel",
       label: "AI 助手",
       icon: SparklesIcon,
@@ -49,8 +50,8 @@ export function AppTitlebar({
       onSelect: onToggleAi,
       shortcut: "Ctrl J",
       controls: aiPanelId,
-    },
-  ]
+    })
+  }
 
   return (
     <WindowTitleBar
@@ -67,19 +68,7 @@ export function AppTitlebar({
             BETA
           </span>
           <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
-          <button
-            type="button"
-            onClick={onRepo}
-            title="切换项目"
-            className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          >
-            <FolderIcon className="size-3.5" aria-hidden="true" />
-            auto_test
-            <ChevronDownIcon
-              className="size-3 text-muted-foreground/60"
-              aria-hidden="true"
-            />
-          </button>
+          <ProjectSwitcher onOpenProjects={onOpenProjects} />
         </div>
       }
     />

@@ -17,7 +17,6 @@ import { cn } from "cn"
 import {
   GIT_FILTER_LABEL,
   GIT_FILTER_ORDER,
-  GIT_REGEN_COMMAND,
   GIT_REPO,
   formatGitDate,
   formatGitRelative,
@@ -228,7 +227,7 @@ export function GitRepoChip({
           {stale ? (
             <span
               className="size-1.5 shrink-0 rounded-full bg-warning"
-              title="Git 快照已超过 7 天，建议重新生成"
+              title="Git 状态已超过 7 天未重读；文件监听通常会持续更新"
             />
           ) : null}
           <ChevronDownIcon
@@ -304,7 +303,7 @@ export function GitRepoChip({
           />
           {stale ? (
             <p className="m-0 rounded border border-warning-border bg-warning-soft px-2 py-1 text-[11px] leading-relaxed text-warning">
-              Git 快照已超过 7 天。提交/合入可能已经变化，建议重新生成后再判断。
+              Git 状态已超过 7 天未重读。提交/合入可能已经变化，可手动「重新扫描」后再判断。
             </p>
           ) : null}
         </div>
@@ -327,7 +326,7 @@ export function GitRepoChip({
           </div>
           {counts.unindexed > 0 ? (
             <p className="mt-1.5 mb-0 text-[11px] text-warning">
-              {counts.unindexed} 个文件未收录于 Git 快照；重新生成后可消除。
+              {counts.unindexed} 个文件未收录于 Git 状态；刷新后可消除。
             </p>
           ) : null}
           <div className="mt-2 flex items-center justify-between gap-2">
@@ -373,22 +372,19 @@ export function GitRepoChip({
 function RegenBlock({ onCopy }: { onCopy: (text: string, message: string) => void }) {
   return (
     <div className="border-t border-border px-3 py-2">
-      <div className="mb-1 text-[11px] text-muted-foreground/70">
-        重新生成（只读快照，不写仓库）
-      </div>
-      <pre className="case-sheet-monospace m-0 rounded border border-border bg-muted/40 px-2 py-1.5 text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/80">
-        {GIT_REGEN_COMMAND}
-      </pre>
+      <div className="mb-1 text-[11px] text-muted-foreground/70">数据来源</div>
+      <p className="m-0 text-[11px] leading-relaxed text-foreground/80">
+        Git 状态由 autotest-core 在文件变化时实时重读；页面刷新不会重新生成任何
+        文件。时间显示的是最近一次读取仓库的时间。
+      </p>
       <div className="mt-2 flex items-center justify-between gap-2">
-        <span className="text-[11px] text-muted-foreground/60">
-          Git 状态不是实时读取
-        </span>
+        <span className="text-[11px] text-muted-foreground/60">由文件监听驱动</span>
         <Button
           type="button"
           size="sm"
           variant="outline"
           className="h-[26px] gap-1 px-2 text-xs"
-          onClick={() => onCopy(GIT_REGEN_COMMAND, "已复制 Git 快照生成命令")}
+          onClick={() => onCopy("autotest-core workspace（文件监听）", "已复制数据来源")}
         >
           <ClipboardCopyIcon className="size-3" aria-hidden="true" />
           复制

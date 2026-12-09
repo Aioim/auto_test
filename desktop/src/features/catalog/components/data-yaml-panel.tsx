@@ -18,7 +18,9 @@ import {
 
 import { PaneTool } from "@/components/pane-tool"
 
-import { activeFileSources } from "../lib/active-file-sources"
+import { useWorkspaceState } from "@/features/workspace/store"
+import { useFileSource } from "@/features/workspace/use-file-source"
+
 import {
   buildGroupYaml,
   findGroupRange,
@@ -47,9 +49,9 @@ type VisibleSource = {
 function sourceOf(
   group: DataGroup,
   scope: "file" | "group",
-  reveal: boolean
+  reveal: boolean,
+  fileSource?: string
 ): VisibleSource {
-  const fileSource = activeFileSources()[group.file]
   const range = fileSource ? findGroupRange(fileSource, group.group) : null
 
   if (fileSource && range) {
@@ -94,18 +96,24 @@ export function DataYamlPanel({
   const [wrap, setWrap] = React.useState(true)
   const scrollRef = React.useRef<HTMLDivElement>(null)
 
-  const fileSource = group ? activeFileSources()[group.file] : undefined
+  const workspace = useWorkspaceState()
+  const fileSource = useFileSource(
+    "engine",
+    group ? `test_data/test_cases/${group.file}` : null,
+    group ? workspace.data?.files[group.file] ?? null : null
+  )
+  const fileText = fileSource.content?.text
   const canFile = Boolean(
-    fileSource && group && findGroupRange(fileSource, group.group)
+    fileText && group && findGroupRange(fileText, group.group)
   )
   const effectiveScope = scope === "file" && canFile ? "file" : "group"
 
   const visible = React.useMemo(
     () =>
       group
-        ? sourceOf(group, effectiveScope, reveal)
+        ? sourceOf(group, effectiveScope, reveal, fileText)
         : null,
-    [effectiveScope, group, reveal]
+    [effectiveScope, fileText, group, reveal]
   )
 
   const lines = React.useMemo(

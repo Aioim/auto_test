@@ -96,6 +96,9 @@ Tauri 插件：
 
 ### 3.1 帧格式
 
+> 实现契约（方法、错误码、返回字段）以 [sidecar-protocol.md](sidecar-protocol.md) 为准；
+> 下面是设计期的示例，字段名可能已按 camelCase 调整。
+
 一行一个 JSON（NDJSON），UTF-8，stdout 只跑协议，日志走 stderr。
 
 请求：
@@ -129,7 +132,7 @@ Tauri 插件：
 | 系统 | `ping`、`shutdown`、`doctor`、`diagnose` |
 | 项目 | `project.open`、`project.init`、`project.validate`、`project.recent` |
 | Git | `git.status`、`git.cases`、`git.read_case`、`git.branch`、`git.commit`、`git.push`、`git.open_pr`、`git.pr_status` |
-| 数据目录 | `catalog.read`、`catalog.write`、`catalog.validate` |
+| 数据目录 | `semantic.data`、`semantic.cases`、`workspace.refresh` |
 | 脱敏 | `masking.read`、`masking.write`、`masking.preview` |
 | 基线 | `baseline.list`、`baseline.refresh`、`baseline.check`、`baseline.rollback`、`baseline.manifest` |
 | 清理 | `cleanup.scan`、`cleanup.run` |

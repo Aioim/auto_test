@@ -74,9 +74,8 @@ export function GitFileSection({
   if (!GIT_REPO.available) {
     return (
       <div className="rounded-md border border-warning-border bg-warning-soft px-2.5 py-2 text-xs text-warning">
-        Git 不可用：{GIT_REPO.error ?? "未读取到仓库信息"}。请在终端运行
-        <code className="case-sheet-monospace mx-1">export_git_status.py</code>
-        后重新加载页面。
+        Git 不可用：{GIT_REPO.error ?? "未读取到仓库信息"}。确认项目在 Git 仓库内后，
+        文件监听会自动重读；也可在页头手动「重新扫描」。
       </div>
     )
   }
@@ -84,7 +83,7 @@ export function GitFileSection({
   if (!state) {
     return (
       <div className="rounded-md border border-dashed border-border px-2.5 py-2 text-xs text-muted-foreground">
-        该文件尚未进入 Git 快照。重新生成 git-index 后再看；不影响源码与数据本身。
+        该文件尚未进入 Git 状态。刷新或提交后会自动重读；不影响源码与数据本身。
       </div>
     )
   }
@@ -221,7 +220,7 @@ export function GitHistoryList({
   if (!state) {
     return (
       <div className="rounded-md border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground/70">
-        Git 快照未收录该文件；重新生成 git-index 后再看。
+        Git 状态未收录该文件；刷新或提交后再看。
       </div>
     )
   }

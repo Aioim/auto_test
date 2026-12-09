@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-sidecar"
+description = "允许调用 autotest-core JSON-RPC sidecar（rpc / sidecar_status / sidecar_restart）；不开放任意命令执行。"
+commands.allow = ["rpc", "sidecar_status", "sidecar_restart"]

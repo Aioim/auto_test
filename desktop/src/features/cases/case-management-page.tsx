@@ -1,14 +1,14 @@
 /**
  * 用例管理页。
  *
- * 数据来自 `createCaseIndex()`（pytest 收集 + 最近一次运行的只读快照）；页面只负责
+ * 数据来自 workspace 的 `semantic.cases` 投影（pytest 收集 + 最近一次运行结果）；
+ * 页面只负责
  * 过滤、选择、详情与复制命令。没有模拟执行、没有假分页、没有写文件的入口。
  */
 
 import * as React from "react"
 import { toast as sonnerToast } from "sonner"
 
-import type { ShellRecentRun } from "@/components/app-sidebar"
 import { CaseAiPanel } from "./components/case-ai-panel"
 import { CaseCodePanel } from "./components/case-code-panel"
 import { CaseModuleTree } from "./components/case-module-tree"
@@ -18,20 +18,16 @@ import { CaseTable } from "./components/case-table"
 import { CaseFacetBar, CaseToolbar } from "./components/case-toolbar"
 import { PaneResizer } from "@/components/pane-resizer"
 import { buildFacts } from "./data/case-ai"
-import { STATE_LABEL } from "./data/case-labels"
 import { countGitFilters } from "../git/lib/git-assets"
 import { GitRepoChip } from "../git/components/git-repo-chip"
 import type { GitFilter } from "../git/types"
+import { WorkspaceRefreshButton } from "../workspace/components/workspace-controls"
 import {
-  SnapshotErrorBar,
-  SnapshotRefreshButton,
-} from "../snapshot/components/snapshot-controls"
-import {
-  dismissError,
-  isSnapshotStale,
-  reload,
-  useSnapshotState,
-} from "../snapshot/store"
+  getWorkspaceState,
+  refreshWorkspace,
+  useWorkspaceState,
+} from "../workspace/store"
+import { selectCaseMeta, selectRows } from "../workspace/store-core"
 import { copyText } from "./lib/clipboard"
 import { MAX_BATCH_CASES, nodeidCommand, pytestCommand } from "./lib/case-command"
 import {
@@ -42,12 +38,7 @@ import {
   sortCases,
   treeOf,
 } from "./lib/case-filters"
-import {
-  createCaseIndex,
-  formatDuration,
-  formatGeneratedAt,
-  isFailed,
-} from "./lib/case-health"
+import { createCaseIndex } from "./lib/case-health"
 import type {
   BoundFilter,
   CaseFilters,
@@ -140,7 +131,6 @@ export type CaseManagementPageProps = {
   onOpenSettings: () => void
   /** 回填侧栏计数，保证导航数字与列表同源。 */
   onCountChange: (count: number) => void
-  onRecentRunsChange: (runs: ShellRecentRun[]) => void
   /** 回填侧栏“仓库”分组：Git 快照 + 索引来源。 */
   onNavStatusChange: (node: React.ReactNode) => void
   /** 跳到测试数据页，可选定位到某个 YAML group。 */
@@ -156,25 +146,20 @@ export default function CaseManagementPage({
   settingsOpen,
   onOpenSettings,
   onCountChange,
-  onRecentRunsChange,
   onNavStatusChange,
   onOpenCatalog,
   focus,
 }: CaseManagementPageProps) {
-  // 索引来自快照：未刷新过时就是编译进 bundle 的那份，刷新成功后整批换新。
-  const snapshotState = useSnapshotState()
+  // 用例行来自 workspace 的 cases 投影；每个文件一条 unit，增量只替换变化的文件。
+  const workspaceState = useWorkspaceState()
   const index = React.useMemo(
     () =>
-      createCaseIndex(
-        snapshotState.snapshot
-          ? {
-              rows: snapshotState.snapshot.cases.rows,
-              meta: snapshotState.snapshot.cases.meta,
-              gitFiles: snapshotState.snapshot.git.files,
-            }
-          : undefined
-      ),
-    [snapshotState.snapshot]
+      createCaseIndex({
+        rows: selectRows(workspaceState),
+        meta: selectCaseMeta(workspaceState),
+        gitFiles: workspaceState.git?.files ?? {},
+      }),
+    [workspaceState]
   )
   const items = index.items
 
@@ -267,11 +252,14 @@ export default function CaseManagementPage({
     activeIdRef.current = activeId
   }, [activeId])
 
-  // 刷新是全局操作：一次替换用例、源码、测试数据与 Git，页面只负责给反馈。
+  // 重新扫描是全局操作：cases/data/git 一起重建，页面只负责给反馈。
   const refreshAll = React.useCallback(async () => {
-    const result = await reload()
+    const beforeVersion = getWorkspaceState().versions.cases
+    const result = await refreshWorkspace(["cases", "data", "git"])
     if (!result.ok) return
-    const { meta, rows } = result.snapshot.cases
+    const nextState = getWorkspaceState()
+    const rows = selectRows(nextState)
+    const meta = selectCaseMeta(nextState)
     // 刷新后对账：已消失的选中与勾选必须丢弃，否则详情会停在幽灵用例上。
     // 放在事件里而不是 effect 里：只有刷新会改变 id 集合，不需要每次渲染都检查。
     const known = new Set(rows.map((row) => row.id))
@@ -285,8 +273,11 @@ export default function CaseManagementPage({
       notify("原选中用例已不存在，已回到当前列表首条", "warn")
     }
     setPage(0)
-    if (result.snapshot.unchanged) notify("已是最新 · 无变更")
-    else notify(`已刷新 · ${meta.caseCount} 条用例 / ${meta.fileCount} 文件`)
+    if (beforeVersion && beforeVersion === nextState.versions.cases) {
+      notify("已是最新 · 无变更")
+    } else {
+      notify(`已刷新 · ${meta.caseCount} 条用例 / ${meta.fileCount} 文件`)
+    }
   }, [notify])
 
   const visible = React.useMemo(
@@ -327,7 +318,7 @@ export default function CaseManagementPage({
     const frame = window.requestAnimationFrame(() => {
       if (!target) {
         notify(
-          "用例索引里没有这条用例 · 可能已删除，重新生成索引后再试",
+          "用例索引里没有这条用例 · 可能已删除，刷新后再试",
           "warn"
         )
         return
@@ -563,7 +554,7 @@ export default function CaseManagementPage({
     if (filters.quick === "unrun") {
       return {
         title: "当前没有未运行用例",
-        hint: "索引快照已经覆盖当前范围内的全部用例。",
+        hint: "当前数据已经覆盖范围内的全部用例。",
         actionLabel: "清除快速视图",
         onAction: () => setQuick("none"),
       }
@@ -571,7 +562,7 @@ export default function CaseManagementPage({
     if (filters.quick === "failed") {
       return {
         title: "当前没有失败用例",
-        hint: "索引快照里没有 failed / error。",
+        hint: "当前数据里没有 failed / error。",
         actionLabel: "清除快速视图",
         onAction: () => setQuick("none"),
       }
@@ -814,8 +805,8 @@ export default function CaseManagementPage({
           meta={index.meta}
           onCopy={copy}
           compact
-          refreshing={snapshotState.status === "refreshing"}
-          stale={isSnapshotStale(snapshotState)}
+          refreshing={workspaceState.refreshing}
+          stale={Boolean(workspaceState.error)}
         />
       </>
     ),
@@ -826,7 +817,8 @@ export default function CaseManagementPage({
       gitCounts,
       index.meta,
       showUnsubmitted,
-      snapshotState,
+      workspaceState.error,
+      workspaceState.refreshing,
       toggleGit,
     ]
   )
@@ -834,29 +826,6 @@ export default function CaseManagementPage({
   React.useEffect(() => {
     onNavStatusChange(navStatus)
   }, [navStatus, onNavStatusChange])
-
-  const recentRuns = React.useMemo<ShellRecentRun[]>(() => {
-    const withRun = items.filter((item) => item.lastRun)
-    const ranked = [...withRun].sort((left, right) => {
-      const rank = (item: (typeof withRun)[number]) => (isFailed(item) ? 0 : 1)
-      return (
-        rank(left) - rank(right) ||
-        (right.lastRun?.durationMs ?? 0) - (left.lastRun?.durationMs ?? 0)
-      )
-    })
-    return ranked.slice(0, 3).map((item) => ({
-      id: item.id,
-      title: item.displayTitle,
-      meta: `${STATE_LABEL[item.lastRun!.state]} · ${formatDuration(
-        item.lastRun!.durationMs
-      )} · ${formatGeneratedAt(index.meta.generatedAt)}`,
-      tone: isFailed(item) ? "bad" : "ok",
-    }))
-  }, [items, index.meta.generatedAt])
-
-  React.useEffect(() => {
-    onRecentRunsChange(recentRuns)
-  }, [onRecentRunsChange, recentRuns])
 
   // 源码面板打开、翻页或上/下条切换后，保证选中的行仍在表格视口内。
   // 只滚表格自己的纵向容器：scrollIntoView 会连带滚动 overflow-hidden 的外壳，
@@ -929,7 +898,7 @@ export default function CaseManagementPage({
 
       if (!ctrlOrMeta || event.altKey) return
 
-      // Ctrl+Shift+R 刷新整包快照；不用 Ctrl+R，避免与窗口/页面刷新混淆。
+      // Ctrl+Shift+R 重新扫描全部数据；不用 Ctrl+R，避免与窗口/页面刷新混淆。
       if (event.shiftKey && event.key.toLowerCase() === "r") {
         event.preventDefault()
         void refreshAll()
@@ -993,22 +962,13 @@ export default function CaseManagementPage({
                 onClearFacets={clearFacets}
                 onSortChange={(sort: SortKey) => applyFilters({ sort })}
                 trailing={
-                  <SnapshotRefreshButton
-                    status={snapshotState.status}
-                    attempt={snapshotState.attempt}
-                    onReload={() => void refreshAll()}
+                  <WorkspaceRefreshButton
+                    refreshing={workspaceState.refreshing}
+                    onRefresh={() => void refreshAll()}
                   />
                 }
               />
             </CasePageHead>
-
-            {snapshotState.error ? (
-              <SnapshotErrorBar
-                failure={snapshotState.error}
-                onRetry={() => void refreshAll()}
-                onDismiss={dismissError}
-              />
-            ) : null}
 
             <CaseFacetBar
               filters={filters}

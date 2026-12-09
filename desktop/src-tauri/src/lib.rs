@@ -1,6 +1,8 @@
+use tauri::Manager;
 use tauri_plugin_decoration::WebviewWindowExt;
 
-mod snapshot;
+mod path_inspect;
+mod sidecar;
 
 /// 激活自定义窗口装饰失败时，恢复原生标题栏，保证窗口仍可用。
 async fn restore_window_chrome(
@@ -48,13 +50,23 @@ async fn activate_window_chrome(window: tauri::WebviewWindow) -> Result<&'static
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_decoration::init())
-        .manage(snapshot::SnapshotState::default())
+        .manage(sidecar::SidecarState::default())
         .invoke_handler(tauri::generate_handler![
             activate_window_chrome,
-            snapshot::reload_snapshot
+            path_inspect::discover_project_paths,
+            path_inspect::inspect_project_path,
+            sidecar::rpc,
+            sidecar::sidecar_status,
+            sidecar::sidecar_restart
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            app_handle.state::<sidecar::SidecarState>().shutdown();
+        }
+    });
 }
