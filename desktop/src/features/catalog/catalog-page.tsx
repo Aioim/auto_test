@@ -36,8 +36,9 @@ import {
   treeEntries,
   visibleGroups,
 } from "./lib/data-filters"
-import { analyzeGroup } from "./lib/data-issues"
+import { withIssues } from "./lib/data-issues"
 import { buildIndexExport } from "./lib/data-export"
+import { useDataValidation } from "./lib/use-data-validation"
 import { buildGroupYaml } from "./lib/yaml-source"
 import type {
   DataFilters,
@@ -154,17 +155,27 @@ export default function DataCatalogPage({
   const workspaceState = useWorkspaceState()
   // 草稿是本地状态（未落盘），workspace 投影是磁盘事实；分开存，推送不会吞掉草稿。
   const [drafts, setDrafts] = React.useState<DataGroup[]>([])
+  const dataProjection = workspaceState.data
+  const gitFiles = workspaceState.git?.files
   const baseGroups = React.useMemo(
     () =>
       createTestDataIndex({
-        groups: selectDataGroups(workspaceState),
-        gitFiles: workspaceState.git?.files ?? {},
+        groups: dataProjection?.groups ?? [],
+        gitFiles: gitFiles ?? {},
       }),
-    [workspaceState]
+    [dataProjection, gitFiles]
+  )
+  const [activeId, setActiveId] = React.useState<string | null>(null)
+  // 校验首条/选中 group 后立即生效，其余在空闲时间分片补齐；cases 到达后
+  // data 投影版本变化，绑定相关的校验会自然重跑。
+  const validation = useDataValidation(
+    baseGroups,
+    dataProjection?.version ?? "",
+    activeId
   )
   const groups = React.useMemo(
-    () => [...drafts, ...baseGroups],
-    [drafts, baseGroups]
+    () => [...drafts, ...validation.groups],
+    [drafts, validation.groups]
   )
   const [filters, setFilters] = React.useState<DataFilters>(INITIAL_FILTERS)
   // 筛选的最新值：同一批次内连续改两次时，闭包里的 filters 是旧值，会互相覆盖。
@@ -175,12 +186,11 @@ export default function DataCatalogPage({
     filtersRef.current = filters
   }, [filters])
   const [expanded, setExpanded] = React.useState<Set<string>>(
-    () => new Set(allDirKeys(treeEntries(groups)))
+    () => new Set(allDirKeys(treeEntries(baseGroups)))
   )
   // 上一批目录：区分「新出现的目录」（默认展开）与「用户折叠过的目录」（保持折叠）。
   const knownDirs = React.useRef<Set<string> | null>(null)
 
-  const [activeId, setActiveId] = React.useState<string | null>(null)
   const [detailTab, setDetailTab] = React.useState<DetailTab>("bindings")
   const [revealedId, setRevealedId] = React.useState<string | null>(null)
   const [locateSignal, setLocateSignal] = React.useState(0)
@@ -605,11 +615,12 @@ export default function DataCatalogPage({
       fields: input.fields,
       bindings: [],
       issues: [],
+      issuesReady: true,
       sources,
       git: null,
       draft: true,
     }
-    const next = { ...draft, issues: analyzeGroup(draft) }
+    const next = withIssues(draft)
     setDrafts((prev) => [next, ...prev])
     expandDirsForFile(input.file)
     commitFilters({ ...INITIAL_FILTERS, sort: filtersRef.current.sort })
@@ -882,6 +893,7 @@ export default function DataCatalogPage({
                 groups={scoped}
                 filters={filters}
                 counts={counts}
+                validationPending={validation.pending}
                 gitCounts={gitCounts}
                 searchRef={searchRef}
                 env={env}
@@ -1003,6 +1015,7 @@ export default function DataCatalogPage({
                       visibleCount={visible.length}
                       visibleRows={rowsOf(visible)}
                       filtered={isFiltered(filters)}
+                      validationPending={validation.pending}
                       onExport={exportIndex}
                     />
                     <PaneResizer

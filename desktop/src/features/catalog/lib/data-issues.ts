@@ -66,23 +66,32 @@ export function secretPaths(value: unknown, prefix = ""): string[] {
   return paths
 }
 
+// 表格每行都会渲染凭据标记；校验分片更新会触发多次渲染，不能每次都重扫
+// 全部参数行。group 对象在验证后会替换，WeakMap 随旧对象一起回收。
+const secretCache = new WeakMap<DataGroup, string[]>()
+
 /** group 内出现过的明文凭据路径（去重、稳定顺序）。 */
 export function secretFields(group: DataGroup): string[] {
+  const cached = secretCache.get(group)
+  if (cached) return cached
   const found = new Set<string>()
   group.rows.forEach((row) => {
     secretPaths(row.values).forEach((path) => found.add(path))
   })
-  return [...found]
+  const result = [...found]
+  secretCache.set(group, result)
+  return result
 }
 
 export function issueLevelOf(group: DataGroup): IssueLevel | null {
+  if (!group.issuesReady) return null
   if (group.issues.some((issue) => issue.level === "error")) return "error"
   if (group.issues.length) return "warn"
   return null
 }
 
 export function issueCount(group: DataGroup): number {
-  return group.issues.length
+  return group.issuesReady ? group.issues.length : 0
 }
 
 function rowLabel(row: ParamRow): string {
@@ -168,7 +177,7 @@ export function analyzeGroup(group: DataGroup): DataIssue[] {
 
 /** 重新计算校验结果（运行「校验」时使用）。 */
 export function withIssues(group: DataGroup): DataGroup {
-  return { ...group, issues: analyzeGroup(group) }
+  return { ...group, issues: analyzeGroup(group), issuesReady: true }
 }
 
 /** 邮箱 / 用户名等 PII 的脱敏预览。 */

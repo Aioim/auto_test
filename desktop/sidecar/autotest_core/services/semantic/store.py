@@ -40,6 +40,19 @@ DATA_ROOT_PREFIX = "test_data/test_cases/"
 VALID_SOURCES = ("beta", "alpha", "prod")
 MAX_FILE_PATHS_PER_BATCH = 20
 
+#: Full rebuilds are split into independent worker requests. Keeping ``cases``
+#: and ``git`` in separate plans matters: a slow Git scan must not delay the
+#: case list, and a failed provider must not fail the whole batch. ``data`` /
+#: ``dataMeta`` stay together because the data projection needs the meta source
+#: before the first data response is trustworthy.
+ALL_PLAN_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("data", "dataMeta"),
+    ("cases",),
+    ("junit",),
+    ("git",),
+    ("runs",),
+)
+
 
 def _without_timestamps(node: Any) -> Any:
     """Drop wall-clock fields recursively; keep content ``version`` fields."""
@@ -296,8 +309,18 @@ class SemanticStore:
 
         if file_request:
             plans.append(Plan(mode="files", kinds=tuple(sorted(file_request)), files=file_request))
-        if all_kinds:
-            plans.append(Plan(mode="all", kinds=tuple(sorted(all_kinds))))
+        # Keep lazy projections independent. A single all-kind plan made
+        # ``semantic.cases`` wait for Git and JUnit, and one provider error
+        # aborted the whole response.
+        covered: set[str] = set()
+        for group in ALL_PLAN_GROUPS:
+            selected = tuple(kind for kind in group if kind in all_kinds)
+            if not selected:
+                continue
+            plans.append(Plan(mode="all", kinds=selected))
+            covered.update(selected)
+        for kind in sorted(all_kinds - covered):
+            plans.append(Plan(mode="all", kinds=(kind,)))
         return plans
 
     def after_plan(self, plan: Plan, returned: Sequence[Unit], stale: Iterable[str]) -> None:

@@ -79,8 +79,11 @@ ALL_KINDS: tuple[str, ...] = tuple(spec.kind for spec in PROVIDERS)
 FILE_KINDS: frozenset[str] = frozenset(spec.kind for spec in PROVIDERS if spec.granularity == "file")
 WORKSPACE_KINDS: frozenset[str] = frozenset(spec.kind for spec in PROVIDERS if spec.granularity == "workspace")
 
-#: Kinds built on workspace open; runs are lazy because the payload is large.
-BOOTSTRAP_KINDS: tuple[str, ...] = ("cases", "data", "dataMeta", "junit", "git")
+#: Kinds built on workspace open. Only the data page baseline is eager: it is
+#: the first screen and needs ``dataMeta`` before the env filter is trustworthy.
+#: ``cases`` / ``junit`` / ``git`` / ``runs`` are built on first request so a
+#: slow pytest collection or Git scan cannot delay the data list.
+BOOTSTRAP_KINDS: tuple[str, ...] = ("data", "dataMeta")
 
 
 @dataclass(frozen=True)

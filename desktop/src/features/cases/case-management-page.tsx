@@ -7,6 +7,7 @@
  */
 
 import * as React from "react"
+import { LoaderCircleIcon, TriangleAlertIcon } from "lucide-react"
 import { toast as sonnerToast } from "sonner"
 
 import { CaseAiPanel } from "./components/case-ai-panel"
@@ -17,12 +18,14 @@ import { CasePageHead, CaseSnapshotChip } from "./components/case-page-head"
 import { CaseTable } from "./components/case-table"
 import { CaseFacetBar, CaseToolbar } from "./components/case-toolbar"
 import { PaneResizer } from "@/components/pane-resizer"
+import { Button } from "@/components/ui/button"
 import { buildFacts } from "./data/case-ai"
 import { countGitFilters } from "../git/lib/git-assets"
 import { GitRepoChip } from "../git/components/git-repo-chip"
 import type { GitFilter } from "../git/types"
 import { WorkspaceRefreshButton } from "../workspace/components/workspace-controls"
 import {
+  ensureCases,
   getWorkspaceState,
   refreshWorkspace,
   useWorkspaceState,
@@ -152,6 +155,12 @@ export default function CaseManagementPage({
 }: CaseManagementPageProps) {
   // 用例行来自 workspace 的 cases 投影；每个文件一条 unit，增量只替换变化的文件。
   const workspaceState = useWorkspaceState()
+  // 数据先到、用例索引后台收集：加载期间不要显示“0 条用例”。partial
+  // 投影同样不算就绪，避免把单个文件的 delta 当成完整索引。
+  const casesReady =
+    Boolean(workspaceState.cases) && workspaceState.cases?.full !== false
+  const casesPending = !casesReady && !workspaceState.casesError
+  const casesFailed = !casesReady && Boolean(workspaceState.casesError)
   const index = React.useMemo(
     () =>
       createCaseIndex({
@@ -943,8 +952,47 @@ export default function CaseManagementPage({
           {/* 与测试数据页一致：页面标题与按钮紧随工具栏，同一张卡片包住。 */}
           <section
             aria-label="用例列表"
-            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[6px] border border-border bg-background shadow-xs"
+            className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[6px] border border-border bg-background shadow-xs"
           >
+            {casesPending || casesFailed ? (
+              <div
+                role={casesFailed ? "alert" : "status"}
+                aria-live="polite"
+                className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background/90 px-6 text-center text-xs text-muted-foreground"
+              >
+                {casesFailed ? (
+                  <TriangleAlertIcon
+                    className="size-5 text-destructive"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <LoaderCircleIcon
+                    className="size-5 animate-spin text-muted-foreground/70"
+                    aria-hidden="true"
+                  />
+                )}
+                <strong className="font-medium text-foreground/80">
+                  {casesFailed ? "用例索引加载失败" : "正在收集用例索引…"}
+                </strong>
+                <span>
+                  {casesFailed
+                    ? workspaceState.casesError?.message ??
+                      "数据列表仍可用；可以重新收集用例索引。"
+                    : "数据列表已可用；完成后这里会自动更新。"}
+                </span>
+                {casesFailed ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-1 h-7 text-xs"
+                    onClick={() => void ensureCases(true)}
+                  >
+                    重试收集
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             <CasePageHead>
               <CaseToolbar
                 filters={filters}

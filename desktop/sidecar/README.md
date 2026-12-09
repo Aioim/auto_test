@@ -101,7 +101,7 @@ python -m autotest_core
 | `snapshot.reload` | 已删除（协议 v2） |
 | `snapshot.cache` | 已删除（协议 v2） |
 | `catalog.read` / `catalog.validate` | 已删除（协议 v2），改用 `semantic.data` |
-| `workspace.open` | 打开工作区：启动 watcher 并后台构建基线 |
+| `workspace.open` | 打开工作区：启动 watcher 并后台构建 data/dataMeta 基线 |
 | `workspace.status` | 阶段、版本、监听、计数与最近错误 |
 | `workspace.refresh` | 强制全量重建（可指定 kinds） |
 | `workspace.close` | 停止监听并清空缓存 |
@@ -122,18 +122,19 @@ python -m autotest_core
 {"jsonrpc":"2.0","id":2,"method":"workspace.open"}
 ```
 
-返回 manifest（`workspaceId / projectRoot / engineRoot / providers / watching / phase`）。
-之后前端并行调用：
+返回 manifest（`workspaceId / projectRoot / engineRoot / providers / watching / built / complete / phase`）。
+前端先取 data（默认页），cases/git 在后台补：
 
 ```json
-{"jsonrpc":"2.0","id":3,"method":"semantic.cases","params":{"since":null}}
-{"jsonrpc":"2.0","id":4,"method":"semantic.data"}
-{"jsonrpc":"2.0","id":5,"method":"semantic.git"}
+{"jsonrpc":"2.0","id":3,"method":"semantic.data"}
+{"jsonrpc":"2.0","id":4,"method":"semantic.cases","params":{"since":null}}
+{"jsonrpc":"2.0","id":5,"method":"semantic.git","params":{"since":null}}
 ```
 
-- `semantic.cases` 只含行/行号范围/内容 hash，不含源码全文；源码走 `fs.readText`；
-- `semantic.data` 已 join 绑定与 group-meta 来源；
-- `semantic.runs` 首次调用才构建（数据量大），之后进入推送；
+- `semantic.data` 等待 dataMeta，避免默认环境过滤把 group 全部隐藏；
+- `semantic.cases` 首次调用触发 pytest 收集，并单独排队 junit（不阻塞 cases 返回）；只含行/行号范围/内容 hash，不含源码全文；源码走 `fs.readText`；
+- `semantic.git` 首次调用才扫描 Git；`semantic.runs` 首次调用才构建（数据量大），之后进入推送；
+- 每个 provider 在独立 worker plan 中执行，Git 失败不会让 cases 请求失败；只有全量 plan 才把 kind 标记为 complete，单文件 watcher 增量不会被当作基线；
 - `workspace.changed` 推送 cases 的文件级 delta 与 data/git/runs 整域；
 - `workspace.error` 保留旧投影，前端显示错误条 + 重试；
 - `workspace.refresh` 是手动全量重建，失败不回滚。

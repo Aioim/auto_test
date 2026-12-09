@@ -231,7 +231,7 @@ src/features/workspace/
     └── workspace-status.tsx    # 基线加载骨架 / 不可用 / 失败重试
 ```
 
-- **启动**：`project.open` → `workspace.open` → 并行取 `semantic.cases/data/git`；运行中心按需取 `semantic.runs`。
+- **启动**：`project.open` → `workspace.open` → 先取 `semantic.data`（含 dataMeta）；`semantic.cases`、`junit` 与 `semantic.git` 随后在后台以独立 worker plan 补齐；运行中心按需取 `semantic.runs`。
 - **增量**：watcher 发现变化后 worker 只重算受影响文件；`workspace.changed` 推送 cases 文件级 delta 与 data/git/runs 整域。筛选、选中、分栏不丢。
 - **按需源码**：cases 投影只有行与行号范围；代码面板/YAML 面板打开时用 `fs.readText` 取全文，按内容 hash 缓存。
 - **手动刷新**：页头「重新扫描」/ `Ctrl+Shift+R` = `workspace.refresh`；失败保留旧数据并显示错误条。
@@ -407,7 +407,7 @@ Python sidecar 已实现，协议与方法表见
   `src/features/cases/case-management-page.tsx`，“项目配置”切换到
   `src/features/projects/project-config-page.tsx`，“运行中心”切换到
   `src/features/runs/run-center-page.tsx`；
-- 首屏数据：启动时 `workspace.bootstrap` 从 sidecar 取 cases/data/git 基线；运行记录由运行中心懒加载；没有编译期数据快照；
+- 首屏数据：启动时先取 data/dataMeta 基线，cases、junit 与 git 在后台以独立 worker plan 补；运行记录由运行中心懒加载；没有编译期数据快照；
 - 增量数据：文件监听推送 `workspace.changed`，cases 按文件替换，data/git/runs 整域替换；源码/YAML 全文按需 `fs.readText`；
 - 四个页面同时挂载，用 `hidden` 切换；用例页 / 数据页 / 运行中心通过 `active` 门控 `body` class 与全局快捷键；
 - 新增数据源时扩展 sidecar 的 provider 与 `features/workspace` 投影，不改页面组件的筛选/详情逻辑；

@@ -66,6 +66,8 @@ export type DataToolbarProps = {
   groups: DataGroup[]
   filters: DataFilters
   counts: DataCounts
+  /** 后台静态校验还有多少 group 未完成；问题数先显示“…”而不是 0。 */
+  validationPending?: number
   gitCounts: GitFilterCounts
   searchRef: React.RefObject<HTMLInputElement | null>
   env: DataSourceFilter
@@ -85,6 +87,7 @@ export function DataToolbar({
   groups,
   filters,
   counts,
+  validationPending = 0,
   gitCounts,
   searchRef,
   env,
@@ -100,8 +103,10 @@ export function DataToolbar({
 }: DataToolbarProps) {
   const [filterOpen, setFilterOpen] = React.useState(false)
   const options = React.useMemo(() => fieldOptions(groups, "all"), [groups])
-  const secretCount = groups.filter((group) =>
-    group.issues.some((issue) => issue.code === "plaintext-secret")
+  const secretCount = groups.filter(
+    (group) =>
+      group.issuesReady &&
+      group.issues.some((issue) => issue.code === "plaintext-secret")
   ).length
   const facetCount =
     (filters.tab !== "all" ? 1 : 0) +
@@ -179,7 +184,9 @@ export function DataToolbar({
                           : "opacity-70"
                       )}
                     >
-                      {counts[tab.key]}
+                      {tab.key === "issue" && validationPending > 0
+                        ? "…"
+                        : counts[tab.key]}
                     </span>
                   </button>
                 )

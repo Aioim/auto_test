@@ -6,14 +6,14 @@ import type {
   TestBinding,
 } from "../types"
 import { gitStateOf } from "../../git/lib/git-assets"
-import { analyzeGroup } from "./data-issues"
 import type { GitFileState } from "../../git/types"
 
 /**
  * 数据页派生层。
  *
  * 输入是 workspace store 的 data 投影（原始 group + 绑定 + 来源）；这里只
- * 计算页面需要的参数行、字段契约与校验结果，不缓存旧结论。
+ * 计算页面需要的参数行与字段契约。静态校验（`analyzeGroup`）由
+ * `useDataValidation` 增量补齐，避免几千个 group 同步扫行阻塞首屏。
  */
 
 function toBinding(seed: RawBinding, fields: string[]): TestBinding {
@@ -58,9 +58,12 @@ export function createTestDataIndex(input: TestDataIndexInput): DataGroup[] {
       fields,
       bindings: raw.bindings.map((seed) => toBinding(seed, fields)),
       issues: [],
+      // Static validation is the expensive part (all rows + bindings). The
+      // page validates the selected group first and fills the rest while idle.
+      issuesReady: false,
       sources: raw.sources,
       git: gitStateOf(path, input.gitFiles),
     }
-    return { ...base, issues: analyzeGroup(base) }
+    return base
   })
 }

@@ -50,6 +50,19 @@ export function resetActiveGitIndex(): void {
   Object.assign(GIT_REPO, UNAVAILABLE_REPO)
 }
 
+/**
+ * Git 后台请求失败时结束“加载中”状态。投影仍是 null（没有伪造文件状态），
+ * 但 chip / tooltip 会显示真实失败原因，而不是一直转圈。
+ */
+export function markGitUnavailable(error: string): void {
+  for (const path of Object.keys(GIT_FILES)) delete GIT_FILES[path]
+  Object.assign(GIT_REPO, {
+    ...UNAVAILABLE_REPO,
+    error,
+    generatedAt: new Date().toISOString(),
+  })
+}
+
 /** 超过这个时长就提示快照可能过期；只影响提示，不篡改状态。 */
 export const GIT_SNAPSHOT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -208,8 +221,14 @@ export function countGitFilters(
   return counts
 }
 
-/** 页面上的主徽标文案；null 区分“未收录”和“Git 不可用”。 */
+/** Git 投影尚未到达首屏（而不是读取失败）。 */
+export function gitIndexLoading(): boolean {
+  return !GIT_REPO.available && GIT_REPO.generatedAt === ""
+}
+
+/** 页面上的主徽标文案；null 区分“未收录”“加载中”和“Git 不可用”。 */
 export function gitStateLabel(state: GitFileState | null): string {
+  if (gitIndexLoading()) return "Git 加载中"
   if (!GIT_REPO.available) return "Git 不可用"
   if (!state) return "未收录"
   return GIT_LIFECYCLE_LABEL[state.lifecycle]
@@ -277,6 +296,9 @@ export function formatGitDay(iso: string | null | undefined): string {
 }
 
 export function gitStateTooltip(state: GitFileState | null): string {
+  if (gitIndexLoading()) {
+    return "Git 状态正在后台读取；数据列表可以先使用"
+  }
   if (!GIT_REPO.available) {
     return GIT_REPO.error ?? "Git 不可用；确认项目在仓库内后刷新"
   }

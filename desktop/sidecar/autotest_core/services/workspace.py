@@ -13,6 +13,7 @@ import hashlib
 import os
 import threading
 import time
+from collections import deque
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,7 +29,7 @@ from .semantic.model import (
     SemanticError,
 )
 from .semantic.providers import EngineProviderHost
-from .semantic.store import Dirty, KindDirty, SemanticStore, diff_projections
+from .semantic.store import Dirty, KindDirty, Plan, SemanticStore, diff_projections
 from .watch import FileChange, PollingWatcher, WatchSpec
 
 if TYPE_CHECKING:
@@ -95,8 +96,15 @@ class WorkspaceService:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._dirty: Dirty | None = None
+        self._plans: deque[Plan] = deque()
+        self._active_plan: Plan | None = None
         self._phase = "idle"
+        # A file-level plan builds only the changed units; it must not satisfy a
+        # later full ``semantic.cases``/``semantic.data`` read. Keep the two
+        # states separate so partial watcher work cannot become a baseline.
         self._built_kinds: set[str] = set()
+        self._complete_kinds: set[str] = set()
+        self._kind_errors: dict[str, dict[str, Any]] = {}
         self._last_error: dict[str, Any] | None = None
         self._generation = 0
         self._busy = False
@@ -149,8 +157,12 @@ class WorkspaceService:
             )
             self._phase = "building"
             self._built_kinds = set()
+            self._complete_kinds = set()
+            self._kind_errors = {}
             self._last_error = None
             self._dirty = None
+            self._plans.clear()
+            self._active_plan = None
             self._runs_requested = False
             self._retries = {}
             self._plan_failures = {}
@@ -188,6 +200,8 @@ class WorkspaceService:
             self._generation += 1
             self._stop.set()
             self._dirty = None
+            self._plans.clear()
+            self._active_plan = None
             watcher = self._watcher
             thread = self._thread
             host = self._host
@@ -207,6 +221,10 @@ class WorkspaceService:
         with self._lock:
             self._phase = "idle"
             self._built_kinds = set()
+            self._complete_kinds = set()
+            self._kind_errors = {}
+            self._plans.clear()
+            self._active_plan = None
             self._store = None
             self._files = None
             self._host = None
@@ -247,6 +265,7 @@ class WorkspaceService:
                 ],
                 "watching": bool(self._watcher and self._watcher.watching),
                 "built": sorted(self._built_kinds),
+                "complete": sorted(self._complete_kinds),
                 "phase": self._phase,
                 "generatedAt": self._opened_at,
             }
@@ -262,6 +281,7 @@ class WorkspaceService:
                 "phase": self._phase,
                 "versions": store.versions() if store is not None else {},
                 "builtKinds": sorted(self._built_kinds),
+                "completeKinds": sorted(self._complete_kinds),
                 "watching": bool(watcher and watcher.watching),
                 "watch": watcher.status() if watcher is not None else None,
                 "counts": counts,
@@ -309,7 +329,7 @@ class WorkspaceService:
             self._enqueue_locked(full)
             deadline = time.monotonic() + self.context.snapshot_timeout + 5
             while True:
-                if not self._busy and self._dirty is None:
+                if not self._busy and self._dirty is None and not self._plans:
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -325,9 +345,18 @@ class WorkspaceService:
                     )
                 self._cv.wait(min(remaining, 0.5))
             # A failed refresh must not report success just because the
-            # workspace was already ``ready`` before it started.
-            if self._last_error:
-                raise _rpc_error(self._last_error)
+            # workspace was already ``ready`` before it started. Only the
+            # requested kinds matter; a failed Git plan must not fail a data
+            # refresh.
+            error_kinds = set(requested)
+            if "data" in error_kinds:
+                error_kinds.add("dataMeta")
+            failure = next(
+                (self._kind_errors[kind] for kind in error_kinds if kind in self._kind_errors),
+                None,
+            )
+            if failure is not None:
+                raise _rpc_error(failure)
             if "runs" in requested:
                 self._runs_requested = True
             versions = self._store.versions()
@@ -487,37 +516,52 @@ class WorkspaceService:
 
     def _worker_loop(self, generation: int, stop: threading.Event) -> None:
         while not stop.is_set():
+            plan: Plan | None = None
             with self._cv:
-                while self._dirty is None and not stop.is_set():
+                while not self._plans and self._dirty is None and not stop.is_set():
                     self._cv.wait(0.5)
                 if stop.is_set():
                     return
-                dirty = self._dirty
-                self._dirty = None
-                self._busy = True
-            if dirty is None:
+                if not self._plans and self._dirty is not None:
+                    dirty = self._dirty
+                    self._dirty = None
+                    if self._store is not None:
+                        self._plans.extend(self._store.plan(dirty))
+                if self._plans:
+                    plan = self._plans.popleft()
+                    self._active_plan = plan
+                    self._busy = True
+            if plan is None:
                 with self._cv:
                     self._busy = False
                     self._cv.notify_all()
                 continue
             try:
-                self._process(dirty, generation)
+                self._process_plan(plan, generation)
             except ScriptFailure as exc:
-                self._fail(exc.code, exc.stage, exc.message, exc.detail, generation)
-                self._requeue_failed(dirty, generation)
+                self._fail(exc.code, exc.stage, exc.message, exc.detail, generation, kinds=plan.kinds)
+                self._requeue_failed(_dirty_of_plan(plan), generation)
             except SemanticError as exc:
-                self._fail(exc.code, exc.stage, str(exc), exc.detail, generation)
-                self._requeue_failed(dirty, generation)
+                self._fail(exc.code, exc.stage, str(exc), exc.detail, generation, kinds=plan.kinds)
+                self._requeue_failed(_dirty_of_plan(plan), generation)
             except Exception as exc:  # noqa: BLE001 - worker thread boundary
                 logger.exception("semantic recompute failed")
-                self._fail("E_IO", "semantic", str(exc) or type(exc).__name__, None, generation)
-                self._requeue_failed(dirty, generation)
+                self._fail(
+                    "E_IO",
+                    "semantic",
+                    str(exc) or type(exc).__name__,
+                    None,
+                    generation,
+                    kinds=plan.kinds,
+                )
+                self._requeue_failed(_dirty_of_plan(plan), generation)
             finally:
                 with self._cv:
+                    self._active_plan = None
                     self._busy = False
                     self._cv.notify_all()
 
-    def _process(self, dirty: Dirty, generation: int) -> None:
+    def _process_plan(self, plan: Plan, generation: int) -> None:
         with self._lock:
             if generation != self._generation:
                 return
@@ -527,51 +571,53 @@ class WorkspaceService:
             workspace_id = self._workspace_id
             if store is None or host is None or files is None:
                 return
-            plans = store.plan(dirty)
-            if not plans:
-                return
-            was_building = self._phase == "building" and not self._built_kinds
+            was_building = self._phase == "building" and not self._complete_kinds
             old = store.projections()
 
-        for plan in plans:
-            if generation != self._generation:
+        expected: dict[str, str] = {}
+        for path in plan.paths:
+            try:
+                version = files.read_hash("engine", path)
+            except FileError:
+                version = None
+            if version:
+                expected[path] = version
+        result = host.compute(
+            mode=plan.mode,
+            kinds=plan.kinds,
+            files=plan.files,
+            expected_hashes=expected,
+        )
+        if result.stale and plan.mode == "all" and any(kind in ("cases", "data") for kind in plan.kinds):
+            # A stale input invalidates the whole-file replace: keep the old
+            # units and retry the affected paths instead of dropping files.
+            self._schedule_stale(result.stale, generation)
+            return
+        with self._lock:
+            if generation != self._generation or self._store is None:
                 return
-            expected: dict[str, str] = {}
-            for path in plan.paths:
-                try:
-                    version = files.read_hash("engine", path)
-                except FileError:
-                    version = None
-                if version:
-                    expected[path] = version
-            result = host.compute(
-                mode=plan.mode,
-                kinds=plan.kinds,
-                files=plan.files,
-                expected_hashes=expected,
+            self._store.after_plan(plan, result.units, result.stale)
+            self._store.merge_meta(result.meta)
+            self._store.merge_warnings(
+                result.warnings,
+                replace=plan.mode == "all" and bool({"data", "dataMeta"} & set(plan.kinds)),
             )
-            if result.stale and plan.mode == "all" and any(kind in ("cases", "data") for kind in plan.kinds):
-                # A stale input invalidates the whole-file replace: keep the old
-                # units and retry the affected paths instead of dropping files.
-                self._schedule_stale(result.stale, generation)
-                continue
-            with self._lock:
-                if generation != self._generation or self._store is None:
-                    return
-                self._store.after_plan(plan, result.units, result.stale)
-                self._store.merge_meta(result.meta)
-                self._store.merge_warnings(
-                    result.warnings,
-                    replace=plan.mode == "all" and bool({"data", "dataMeta"} & set(plan.kinds)),
-                )
-                self._built_kinds.update(plan.kinds)
-                self._last_error = None
-                if set(BOOTSTRAP_KINDS).issubset(self._built_kinds):
-                    self._phase = "ready"
-                self._cv.notify_all()
+            self._built_kinds.update(plan.kinds)
+            if plan.mode == "all":
+                # Only a mode=all plan covers every file. A watcher file batch
+                # must never satisfy a later full projection read.
+                self._complete_kinds.update(plan.kinds)
+            for kind in plan.kinds:
+                self._kind_errors.pop(kind, None)
+            self._last_error = self._latest_error_locked()
+            if set(BOOTSTRAP_KINDS).issubset(self._complete_kinds):
+                self._phase = "ready"
+            self._plan_failures.pop(_dirty_key(_dirty_of_plan(plan)), None)
+            self._retries.clear()
+            self._cv.notify_all()
 
-            if result.stale:
-                self._schedule_stale(result.stale, generation)
+        if result.stale:
+            self._schedule_stale(result.stale, generation)
 
         delta: dict[str, Any] | None = None
         with self._lock:
@@ -585,8 +631,6 @@ class WorkspaceService:
             candidate["warnings"] = self._store.collect_warnings()
             if candidate.get("kinds") and not was_building:
                 delta = candidate
-            self._retries.clear()
-            self._plan_failures.clear()
             self._cv.notify_all()
         # Serializing a large cases delta and writing stdout must not hold the
         # workspace lock: status/watch callbacks would stall behind it.
@@ -616,6 +660,9 @@ class WorkspaceService:
             key = _dirty_key(dirty)
             count = self._plan_failures.get(key, 0)
             if count >= MAX_PLAN_RETRIES:
+                # Stop retrying this batch, but do not poison a future change
+                # with the same dirty shape.
+                self._plan_failures.pop(key, None)
                 return
             self._plan_failures[key] = count + 1
             self._enqueue_locked(dirty)
@@ -624,6 +671,27 @@ class WorkspaceService:
                 extra={"attempt": count + 1, "kinds": sorted(dirty.kinds)},
             )
 
+    def _latest_error_locked(self) -> dict[str, Any] | None:
+        for error in self._kind_errors.values():
+            return dict(error)
+        return None
+
+    def _pending_full_kinds_locked(self) -> set[str]:
+        """Kinds with a queued, or currently running, full rebuild."""
+        pending: set[str] = set()
+        if self._dirty is not None:
+            if self._dirty.truncated:
+                pending.update(ALL_KINDS)
+            for kind, item in self._dirty.kinds.items():
+                if item.all:
+                    pending.add(kind)
+        for plan in self._plans:
+            if plan.mode == "all":
+                pending.update(plan.kinds)
+        if self._active_plan is not None and self._active_plan.mode == "all":
+            pending.update(self._active_plan.kinds)
+        return pending
+
     def _fail(
         self,
         code: str,
@@ -631,25 +699,29 @@ class WorkspaceService:
         message: str,
         detail: str | None,
         generation: int,
+        *,
+        kinds: Iterable[str] = (),
     ) -> None:
         payload: dict[str, Any] | None = None
+        failed_kinds = sorted(set(kinds))
         with self._lock:
             if generation != self._generation:
                 return
-            self._last_error = {
+            error = {
                 "code": code,
                 "stage": stage,
                 "message": message,
                 "detail": detail,
             }
-            if not set(BOOTSTRAP_KINDS).issubset(self._built_kinds):
+            for kind in failed_kinds:
+                self._kind_errors[kind] = dict(error)
+            self._last_error = self._latest_error_locked() or dict(error)
+            if not set(BOOTSTRAP_KINDS).issubset(self._complete_kinds):
                 self._phase = "error"
             payload = {
                 "workspaceId": self._workspace_id,
-                "code": code,
-                "stage": stage,
-                "message": message,
-                "detail": detail,
+                "kinds": failed_kinds,
+                **error,
                 "ts": _now_iso(),
             }
             self._cv.notify_all()
@@ -657,8 +729,26 @@ class WorkspaceService:
             self._emit("workspace.error", payload)
         logger.warning(
             "semantic recompute failed",
-            extra={"code": code, "stage": stage, "detail": detail},
+            extra={"code": code, "stage": stage, "detail": detail, "kinds": failed_kinds},
         )
+
+    @staticmethod
+    def _ensure_kinds(kind: str | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Return ``(wait_for, request)`` for a projection request.
+
+        ``cases`` additionally asks for ``junit`` so the first case list gets
+        ``lastRun`` as soon as the cheap report parse finishes. It does not wait
+        for it: the cases projection is useful before the join is available.
+        ``data`` needs ``dataMeta`` before the source filter is trustworthy, so
+        both are requested and awaited.
+        """
+        if kind is None:
+            return BOOTSTRAP_KINDS, BOOTSTRAP_KINDS
+        if kind == "data":
+            return ("data", "dataMeta"), ("data", "dataMeta")
+        if kind == "cases":
+            return ("cases",), ("cases", "junit")
+        return (kind,), (kind,)
 
     def _ensure(self, kind: str | None) -> None:
         deadline = time.monotonic() + self.context.snapshot_timeout + 5
@@ -674,18 +764,45 @@ class WorkspaceService:
                         "detail": None,
                     },
                 )
-            if kind == "runs" and "runs" not in self._built_kinds:
-                self._runs_requested = True
-                self._enqueue_locked(Dirty(kinds={"runs": KindDirty(all=True)}))
+            wait_for, request = self._ensure_kinds(kind)
+            pending = self._pending_full_kinds_locked()
+            # ``_built_kinds`` is not enough: a watcher file batch can build a
+            # single unit before the first full read. ``_complete_kinds`` is the
+            # only state that satisfies a full projection request.
+            missing = [
+                item
+                for item in request
+                if item not in self._complete_kinds and item not in pending
+            ]
+            if missing:
+                if "runs" in missing:
+                    self._runs_requested = True
+                dirty = Dirty()
+                for item in missing:
+                    dirty.touch(item).all = True
+                self._enqueue_locked(dirty)
+                pending.update(missing)
             while True:
-                if kind is None:
-                    if set(BOOTSTRAP_KINDS).issubset(self._built_kinds):
-                        return
-                elif kind in self._built_kinds:
+                if all(item in self._complete_kinds for item in wait_for):
                     return
-                if self._last_error and not self._busy and self._dirty is None:
-                    raise _rpc_error(self._last_error)
-                if self._phase == "error" and self._last_error:
+                pending = self._pending_full_kinds_locked()
+                failed = (
+                    None
+                    if self._busy
+                    else next(
+                        (
+                            self._kind_errors[item]
+                            for item in wait_for
+                            if item not in self._complete_kinds
+                            and item not in pending
+                            and item in self._kind_errors
+                        ),
+                        None,
+                    )
+                )
+                if failed is not None:
+                    raise _rpc_error(failed)
+                if not self._busy and self._phase == "error" and self._last_error:
                     raise _rpc_error(self._last_error)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -754,6 +871,17 @@ def _safe_last_run_path(layout: EngineLayout) -> Path | None:
     except OSError:
         return None
     return tmp_dir / "workspace-last-run.json"
+
+
+def _dirty_of_plan(plan: Plan) -> Dirty:
+    dirty = Dirty()
+    for kind in plan.kinds:
+        item = dirty.touch(kind)
+        if plan.mode == "all":
+            item.all = True
+        else:
+            item.paths.update(plan.files.get(kind, ()))
+    return dirty
 
 
 def _dirty_key(

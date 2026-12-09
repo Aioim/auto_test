@@ -154,6 +154,10 @@ export interface WorkspaceState {
   git: GitProjection | null
   runs: RunsProjection | null
   error: WorkspaceFailure | null
+  /** 后台 cases 加载失败；用于区分“还在收集”和“已失败”。 */
+  casesError: WorkspaceFailure | null
+  /** 后台 Git 加载失败；与 casesError 分开，避免两个后台任务互相清错。 */
+  gitError: WorkspaceFailure | null
   /** 最近一次收到推送/提交的时间（ms）；0 表示还没有。 */
   lastEventAt: number
   /** 最近一次成功加载的时间（ms）。 */
@@ -190,6 +194,7 @@ export interface WorkspaceManifest {
   }[]
   watching: boolean
   built: string[]
+  complete?: string[]
   phase: WorkspacePhase
   generatedAt: string | null
 }

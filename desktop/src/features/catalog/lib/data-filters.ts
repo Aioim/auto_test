@@ -19,7 +19,7 @@ export function isBound(group: DataGroup): boolean {
 }
 
 export function hasIssue(group: DataGroup): boolean {
-  return group.issues.length > 0
+  return group.issuesReady && group.issues.length > 0
 }
 
 export function countsOf(groups: DataGroup[], env: DataSourceFilter): DataCounts {
@@ -283,8 +283,9 @@ export function rowsOf(groups: DataGroup[]): number {
   return groups.reduce((sum, group) => sum + group.rows.length, 0)
 }
 
-/** 状态徽章文案：通过 / N 个告警 / N 个错误。 */
+/** 状态徽章文案：校验中 / 通过 / N 个告警 / N 个错误。 */
 export function checkLabel(group: DataGroup): string {
+  if (!group.issuesReady) return "校验中"
   const level = issueLevelOf(group)
   if (!level) return "通过"
   const count = group.issues.length

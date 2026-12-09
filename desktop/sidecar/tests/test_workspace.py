@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import unittest
 
@@ -159,6 +160,103 @@ class WorkspaceTests(unittest.TestCase):
             return []
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
+    def test_open_builds_data_baseline_only(self) -> None:
+        invoke(self.context, "workspace.open")
+        # The data page is the first screen: cases/junit/Git must not delay it.
+        data = invoke(self.context, "semantic.data")
+        self.assertEqual(data["groups"][0]["group"], "demo")
+        status = invoke(self.context, "workspace.status")
+        self.assertEqual(status["phase"], "ready")
+        self.assertIn("data", status["builtKinds"])
+        self.assertIn("dataMeta", status["builtKinds"])
+        self.assertEqual(status["completeKinds"], ["data", "dataMeta"])
+        self.assertNotIn("cases", status["builtKinds"])
+        self.assertNotIn("git", status["builtKinds"])
+
+        # The first lazy read builds cases; junit is queued separately so the
+        # case list does not wait for the report join.
+        cases = invoke(self.context, "semantic.cases")
+        self.assertIn("tests/test_ok.py", cases["files"])
+        status = invoke(self.context, "workspace.status")
+        self.assertIn("cases", status["builtKinds"])
+        # junit is independent and may finish just after the cases response.
+        wait_until(lambda: "junit" in invoke(self.context, "workspace.status")["builtKinds"])
+        calls = self._calls()
+        self.assertTrue(
+            any(call["mode"] == "all" and call["kinds"] == ["cases"] for call in calls),
+            calls,
+        )
+        self.assertTrue(
+            any(call["mode"] == "all" and call["kinds"] == ["junit"] for call in calls),
+            calls,
+        )
+        self.assertFalse(
+            any({"cases", "junit", "git"} <= set(call["kinds"]) for call in calls),
+            calls,
+        )
+
+        # Git is independent and lazy too.
+        git = invoke(self.context, "semantic.git")
+        self.assertIn("repo", git)
+        status = invoke(self.context, "workspace.status")
+        self.assertIn("git", status["builtKinds"])
+
+    def test_data_request_reuses_bootstrap_plan(self) -> None:
+        invoke(self.context, "workspace.open")
+        invoke(self.context, "semantic.data")
+        calls = self._calls()
+        data_calls = [call for call in calls if call["mode"] == "all" and "data" in call["kinds"]]
+        self.assertEqual(len(data_calls), 1, calls)
+
+    def test_git_failure_does_not_fail_the_case_list(self) -> None:
+        invoke(self.context, "workspace.open")
+        invoke(self.context, "semantic.data")
+        failing_git = WORKER.replace(
+            "units = []",
+            'if "git" in kinds:\n    raise SystemExit(2)\n\nunits = []',
+        )
+        write_script(self.engine, "scripts/semantic_worker.py", failing_git)
+
+        results: dict[str, object] = {}
+
+        def call(name: str) -> None:
+            try:
+                results[name] = invoke(self.context, "semantic." + name)
+            except RpcError as exc:
+                results[name] = exc
+
+        threads = [
+            threading.Thread(target=call, args=(name,))
+            for name in ("cases", "git")
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertIsInstance(results["cases"], dict)
+        self.assertIn("tests/test_ok.py", results["cases"]["files"])
+        self.assertIsInstance(results["git"], RpcError)
+        # A failed Git provider must not make an unrelated refresh fail.
+        refreshed = invoke(self.context, "workspace.refresh", {"kinds": ["cases"]})
+        self.assertIn("cases", refreshed["kinds"])
+
+    def test_file_batch_cases_do_not_satisfy_full_read(self) -> None:
+        invoke(self.context, "workspace.open")
+        invoke(self.context, "semantic.data")
+        (self.engine / "tests" / "test_late.py").write_text(
+            "def test_late():\n    assert True\n",
+            encoding="utf-8",
+        )
+        wait_until(
+            lambda: "cases" in invoke(self.context, "workspace.status")["builtKinds"]
+        )
+        cases = invoke(self.context, "semantic.cases")
+        self.assertIn("tests/test_ok.py", cases["files"])
+        self.assertIn("tests/test_late.py", cases["files"])
+        self.assertEqual(cases["full"], True)
+        self.assertIn("cases", invoke(self.context, "workspace.status")["completeKinds"])
+
     def test_open_builds_and_rpc_reads(self) -> None:
         manifest = invoke(self.context, "workspace.open")
         self.assertIn(manifest["phase"], ("building", "ready"))
@@ -208,7 +306,13 @@ class WorkspaceTests(unittest.TestCase):
         file_calls = [call for call in calls if call["mode"] == "files"]
         self.assertTrue(file_calls, calls)
         self.assertIn("tests/test_ok.py", file_calls[-1]["files"]["cases"])
-        changed = wait_until(lambda: [payload for kind, payload in self.events if kind == "workspace.changed"])
+        changed = wait_until(
+            lambda: [
+                payload
+                for kind, payload in self.events
+                if kind == "workspace.changed" and "cases" in payload.get("kinds", {})
+            ]
+        )
         self.assertTrue(changed)
         case_delta = changed[-1]["kinds"]["cases"]
         self.assertEqual(list(case_delta["files"]), ["tests/test_ok.py"])

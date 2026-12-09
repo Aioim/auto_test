@@ -38,7 +38,7 @@ export interface RawBinding {
   fixtures: string[]
 }
 
-/** 一个 YAML group 的原始事实；`issues` 由 TS 侧 `analyzeGroup()` 计算。 */
+/** 一个 YAML group 的原始事实；`issues` 由 TS 侧 `analyzeGroup()` 增量计算。 */
 export interface RawDataGroup {
   file: string
   group: string
@@ -99,6 +99,8 @@ export interface DataGroup {
   fields: string[]
   bindings: TestBinding[]
   issues: DataIssue[]
+  /** `false` 表示静态校验还在后台排队；此时 issues 为空不代表“通过”。 */
+  issuesReady: boolean
   sources: DataSourceKey[]
   /** 所在 YAML 文件的 Git 状态；null 表示未收录或本地草稿。 */
   git: GitFileState | null

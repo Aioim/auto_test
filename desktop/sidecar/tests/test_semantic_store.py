@@ -197,15 +197,18 @@ class SemanticStoreTests(unittest.TestCase):
         self.assertIn("all", modes)
         file_plan = next(plan for plan in plans if plan.mode == "files")
         self.assertEqual(file_plan.files, {"cases": ["tests/unit/test_a.py"]})
-        all_plan = next(plan for plan in plans if plan.mode == "all")
-        self.assertIn("git", all_plan.kinds)
+        all_plans = [plan for plan in plans if plan.mode == "all"]
+        self.assertTrue(any("git" in plan.kinds for plan in all_plans))
 
         global_dirty = self.store.invalidate([("engine", "tests/conftest.py")])
         plans = self.store.plan(global_dirty)
-        self.assertEqual([plan.mode for plan in plans], ["all"])
-        self.assertIn("cases", plans[0].kinds)
+        # Independent projections are separate worker requests: cases must not
+        # wait for Git, and one provider failure must not fail the whole batch.
+        self.assertTrue(plans)
+        self.assertEqual({plan.mode for plan in plans}, {"all"})
+        self.assertIn("cases", {kind for plan in plans for kind in plan.kinds})
 
-    def test_plan_groups_workspace_providers(self) -> None:
+    def test_plan_splits_workspace_providers(self) -> None:
         self._seed()
         dirty = self.store.invalidate(
             [
@@ -215,16 +218,28 @@ class SemanticStoreTests(unittest.TestCase):
             ]
         )
         plans = self.store.plan(dirty)
-        self.assertEqual(len(plans), 1)
-        self.assertEqual(plans[0].mode, "all")
-        self.assertEqual(set(plans[0].kinds), {"git", "runs", "dataMeta"})
+        self.assertEqual(len(plans), 3)
+        self.assertEqual({plan.mode for plan in plans}, {"all"})
+        self.assertEqual(
+            {kind for plan in plans for kind in plan.kinds},
+            {"git", "runs", "dataMeta"},
+        )
+        self.assertTrue(all(len(plan.kinds) == 1 for plan in plans))
 
     def test_truncated_invalidates_everything(self) -> None:
         dirty = self.store.invalidate([], truncated=True)
         plans = self.store.plan(dirty)
-        self.assertEqual(len(plans), 1)
-        self.assertEqual(plans[0].mode, "all")
-        self.assertEqual(len(plans[0].kinds), 6)
+        self.assertTrue(plans)
+        self.assertEqual({plan.mode for plan in plans}, {"all"})
+        self.assertEqual(
+            {kind for plan in plans for kind in plan.kinds},
+            {"cases", "data", "dataMeta", "junit", "git", "runs"},
+        )
+        # data + dataMeta stay together; every other provider is isolated.
+        self.assertEqual(
+            sorted(len(plan.kinds) for plan in plans),
+            [1, 1, 1, 1, 2],
+        )
 
     def test_delta_contains_only_changed_case_files(self) -> None:
         self._seed()

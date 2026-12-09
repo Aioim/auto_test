@@ -14,6 +14,8 @@ import {
   reduceDelta,
   selectRows,
   versionsOf,
+  withCases,
+  withGit,
 } from "../src/features/workspace/store-core.ts"
 import type {
   CaseFileUnit,
@@ -105,25 +107,66 @@ function gitProjection(version = "git-v1"): GitProjection {
 }
 
 function bootstrapState() {
-  return reduceBootstrap(initialWorkspaceState(), {
+  const dataFirst = reduceBootstrap(initialWorkspaceState(), {
     workspaceId: "ws-1",
     workspaceVersion: "workspace-v1",
-    cases: casesProjection({
+    data: dataProjection(),
+  })
+  const withCasesLoaded = withCases(
+    dataFirst,
+    casesProjection({
       "tests/a.py": caseUnit("tests/a.py", "a1", ["tests/a.py::test_a"]),
       "tests/b.py": caseUnit("tests/b.py", "b1", ["tests/b.py::test_b"]),
-    }),
-    data: dataProjection(),
-    git: gitProjection(),
-  })
+    })
+  )
+  return withGit(withCasesLoaded, gitProjection())
 }
+
+test("data-first bootstrap becomes ready before cases and Git", () => {
+  const state = reduceBootstrap(initialWorkspaceState(), {
+    workspaceId: "ws-1",
+    workspaceVersion: "workspace-v1",
+    data: dataProjection(),
+  })
+  assert.equal(state.phase, "ready")
+  assert.equal(state.source, "runtime")
+  assert.equal(state.workspaceId, "ws-1")
+  assert.deepEqual(state.versions, { data: "data-v1" })
+  assert.equal(state.cases, null)
+  assert.equal(state.git, null)
+  assert.deepEqual(versionsOf(state), { data: "data-v1" })
+  assert.equal(selectRows(state).length, 0)
+})
+
+test("background cases/git merge without touching the data projection", () => {
+  const dataFirst = reduceBootstrap(initialWorkspaceState(), {
+    workspaceId: "ws-1",
+    workspaceVersion: "workspace-v1",
+    data: dataProjection(),
+  })
+  const cases = casesProjection({
+    "tests/a.py": caseUnit("tests/a.py", "a1", ["tests/a.py::test_a"]),
+  })
+  const withCaseData = withCases(dataFirst, cases)
+  const withGitData = withGit(withCaseData, gitProjection())
+  assert.equal(withGitData.data?.version, "data-v1")
+  assert.equal(withGitData.cases?.version, "cases-v1")
+  assert.equal(withGitData.git?.version, "git-v1")
+  assert.deepEqual(withGitData.versions, {
+    data: "data-v1",
+    cases: "cases-v1",
+    git: "git-v1",
+  })
+  assert.equal(selectRows(withGitData).length, 1)
+})
 
 test("bootstrap fills versions and ready state", () => {
   const state = bootstrapState()
   assert.equal(state.phase, "ready")
   assert.equal(state.source, "runtime")
   assert.equal(state.workspaceId, "ws-1")
-  assert.deepEqual(state.versions, { cases: "cases-v1", data: "data-v1", git: "git-v1" })
-  assert.deepEqual(versionsOf(state), { cases: "cases-v1", data: "data-v1", git: "git-v1" })
+  assert.deepEqual(state.versions, { data: "data-v1", cases: "cases-v1", git: "git-v1" })
+  assert.deepEqual(versionsOf(state), { data: "data-v1", cases: "cases-v1", git: "git-v1" })
   assert.equal(selectRows(state).length, 2)
 })
 
@@ -200,6 +243,30 @@ test("full cases delta replaces removed files instead of merging", () => {
   assert.deepEqual(Object.keys(next.cases?.files ?? {}), ["tests/c.py"])
 })
 
+test("cases delta before the data baseline does not mount an empty data page", () => {
+  const connecting = {
+    ...initialWorkspaceState(),
+    phase: "building" as const,
+    workspaceId: "ws-1",
+  }
+  const next = reduceDelta(connecting, {
+    workspaceId: "ws-1",
+    workspaceVersion: "workspace-v1",
+    ts: "",
+    reason: "watch",
+    versions: { cases: "cases-v1" },
+    kinds: {
+      cases: casesProjection({
+        "tests/a.py": caseUnit("tests/a.py", "a1", ["tests/a.py::test_a"]),
+      }),
+    },
+    warnings: [],
+  })
+  assert.equal(next.phase, "building")
+  assert.equal(next.data, null)
+  assert.equal(next.cases?.version, "cases-v1")
+})
+
 test("delta from another workspace is ignored", () => {
   const state = bootstrapState()
   const next = reduceDelta(state, {
@@ -214,7 +281,7 @@ test("delta from another workspace is ignored", () => {
   assert.equal(next, state)
 })
 
-test("a successful delta clears a stale error", () => {
+test("a successful data delta clears a stale error", () => {
   const state = {
     ...bootstrapState(),
     error: {
@@ -229,11 +296,93 @@ test("a successful delta clears a stale error", () => {
     workspaceVersion: "workspace-v2",
     ts: "",
     reason: "watch",
-    versions: {},
-    kinds: {},
+    versions: { data: "data-v2" },
+    kinds: { data: dataProjection("data-v2") },
     warnings: [],
   })
   assert.equal(next.error, null)
+})
+
+test("a partial cases delta before the baseline is ignored", () => {
+  const state = {
+    ...initialWorkspaceState(),
+    phase: "building" as const,
+    workspaceId: "ws-1",
+  }
+  const partial = {
+    ...casesProjection({
+      "tests/a.py": caseUnit("tests/a.py", "a1", ["tests/a.py::test_a"]),
+    }),
+    full: false,
+  }
+  const next = reduceDelta(state, {
+    workspaceId: "ws-1",
+    workspaceVersion: "workspace-v1",
+    ts: "",
+    reason: "watch",
+    versions: { cases: "cases-v1" },
+    kinds: { cases: partial },
+    warnings: [],
+  })
+  assert.equal(next.cases, null)
+
+  const failure = {
+    code: "E_IO" as const,
+    stage: "semantic",
+    message: "cases failed",
+    detail: null,
+  }
+  const nextWithError = reduceDelta(
+    { ...state, error: failure, casesError: failure },
+    {
+      workspaceId: "ws-1",
+      workspaceVersion: "workspace-v1",
+      ts: "",
+      reason: "watch",
+      versions: { cases: "cases-v1" },
+      kinds: { cases: partial },
+      warnings: [],
+    }
+  )
+  assert.equal(nextWithError.cases, null)
+  assert.equal(nextWithError.casesError, failure)
+  assert.equal(nextWithError.error, failure)
+})
+
+test("background loads only clear their own global error", () => {
+  const failure = {
+    code: "E_IO" as const,
+    stage: "semantic",
+    message: "cases failed",
+    detail: null,
+  }
+  const state = {
+    ...bootstrapState(),
+    error: failure,
+    casesError: failure,
+  }
+  const gitLoaded = withGit(state, gitProjection("git-v2"))
+  assert.equal(gitLoaded.error, failure)
+  assert.equal(gitLoaded.casesError, failure)
+  const casesLoaded = withCases(state, casesProjection({}, "cases-v2"))
+  assert.equal(casesLoaded.error, null)
+  assert.equal(casesLoaded.casesError, null)
+
+  const gitFailure = { ...failure, message: "git failed" }
+  const gitFailedState = {
+    ...bootstrapState(),
+    error: gitFailure,
+    gitError: gitFailure,
+  }
+  const casesAfterGitFailure = withCases(
+    gitFailedState,
+    casesProjection({}, "cases-v2")
+  )
+  assert.equal(casesAfterGitFailure.error, gitFailure)
+  assert.equal(casesAfterGitFailure.gitError, gitFailure)
+  const gitLoadedAgain = withGit(gitFailedState, gitProjection("git-v2"))
+  assert.equal(gitLoadedAgain.error, null)
+  assert.equal(gitLoadedAgain.gitError, null)
 })
 
 test("data/git/runs deltas replace the whole domain", () => {

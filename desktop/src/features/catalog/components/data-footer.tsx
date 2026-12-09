@@ -6,6 +6,8 @@ export type DataFooterProps = {
   visibleCount: number
   visibleRows: number
   filtered: boolean
+  /** 还有多少 group 的静态校验在后台排队。 */
+  validationPending?: number
   onExport: () => void
 }
 
@@ -16,6 +18,7 @@ export function DataFooter({
   visibleCount,
   visibleRows,
   filtered,
+  validationPending = 0,
   onExport,
 }: DataFooterProps) {
   return (
@@ -34,6 +37,11 @@ export function DataFooter({
             {rows} 条参数
           </>
         )}
+        {validationPending > 0 ? (
+          <span className="ml-1.5 text-muted-foreground/60">
+            · 校验中 {validationPending}
+          </span>
+        ) : null}
       </span>
       <button
         type="button"

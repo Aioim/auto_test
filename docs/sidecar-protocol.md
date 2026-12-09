@@ -143,7 +143,7 @@
 
 #### `workspace.open`
 
-无参数。要求当前项目已打开。启动文件监听并后台构建基线（cases/data/dataMeta/git/junit；runs 懒加载）。返回 manifest：
+无参数。要求当前项目已打开。启动文件监听并后台构建首屏基线 `data + dataMeta`；`cases`、`junit`、`git`、`runs` 都由第一次 `semantic.*` 调用懒构建。每个 provider 使用独立的 worker plan：cases 不等待 junit/Git，Git 失败也不会让 cases 请求失败。返回 manifest：
 
 ```json
 {
@@ -154,14 +154,17 @@
   "providers": [{"kind":"cases","granularity":"file","include":["tests/**/*.py"],"globalInputs":["conftest.py"],"provides":["cases","data"],"version":1}],
   "watching": true,
   "built": [],
+  "complete": [],
   "phase": "building",
   "generatedAt": "..."
 }
 ```
 
+`built` 记录构建过 unit 的 kind；`complete` 只记录已经由全量 plan 覆盖的 kind。watcher 构建单文件 cases 后 `built` 包含 cases，但 `complete` 不包含，直到首次 `semantic.cases` 触发全量收集。
+
 #### `workspace.status`
 
-返回 `{workspace, phase, versions, builtKinds, watching, watch, counts, lastError, lastEventAt}`。
+返回 `{workspace, phase, versions, builtKinds, completeKinds, watching, watch, counts, lastError, lastEventAt}`。
 
 #### `workspace.refresh`（params: `kinds?`）
 
@@ -182,7 +185,7 @@ git:   {version, generatedAt, repo, files, warnings, full:true}
 runs:  {version, generatedAt, index:RunIndex, warnings, full:true}
 ```
 
-`semantic.runs` 首次调用时才构建，成功后进入推送。
+首次调用会触发对应 provider 构建：`semantic.cases` 同时排队 `junit`，但两者在独立 plan 中执行，cases 不等待 junit 返回，`lastRun` 随后通过推送补齐；`semantic.data` 等待 `dataMeta`，避免默认环境过滤把 group 全部隐藏；`semantic.git` / `semantic.runs` 独立懒构建。成功后进入推送。只有全量 plan 会把 kind 标记为 complete；单文件 watcher 增量不会被当作基线。
 
 #### `semantic.delta`（positional/params: `since`）
 
@@ -226,7 +229,7 @@ runs:  {version, generatedAt, index:RunIndex, warnings, full:true}
 | --- | --- | --- |
 | `fs.changed` | `workspaceId, seq, files[], truncated` | watcher 批量交付 |
 | `workspace.changed` | `workspaceId, workspaceVersion, ts, reason, versions, kinds, warnings` | 重算成功且内容变化 |
-| `workspace.error` | `workspaceId, code, stage, message, detail, ts` | 重算失败（旧投影保留） |
+| `workspace.error` | `workspaceId, kinds, code, stage, message, detail, ts` | 重算失败（旧投影保留；`kinds` 标记失败的 provider） |
 | `workspace.closed` | `workspaceId` | 工作区关闭/项目切换 |
 | `run.started` | `jobId, command, cwd` | 进程启动后 |
 | `run.log` | `jobId, stream:"stdout", line` | 每行输出 |
@@ -266,7 +269,7 @@ stdin ──▶ 读循环 ──▶ 解析/校验 ──▶ ThreadPool(4) ──
 
 1. `ping` / `doctor` 在无项目时可用；
 2. `project.open` 能发现 `<root>/engine`，缺失时 `healthy:false` 而不是崩溃；
-3. `workspace.open` 后 `semantic.cases/data/git` 返回基线，`workspace.status.phase` 变为 `ready`；
+3. `workspace.open` 后 `semantic.data` 返回基线且 `phase=ready`；`semantic.cases/git` 首次调用触发懒构建并返回完整基线（单文件 watcher 增量不算完整基线）；
 4. 改一个测试文件 → 收到 `workspace.changed`，`kinds.cases.files` 只含该文件；筛选状态不丢；
 5. 改 YAML / 删 group → data 投影与 `unknown-group` 同步；
 6. `semantic.runs` 首次构建运行记录；`run.finished` 后自动更新；

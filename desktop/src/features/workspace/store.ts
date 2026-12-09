@@ -10,7 +10,7 @@ import * as React from "react"
 
 import { onSidecarEvent, onSidecarStatus } from "@/lib/rpc"
 import { setActiveCaseRows } from "../cases/lib/case-lookup"
-import { setActiveGitIndex } from "../git/lib/git-assets"
+import { markGitUnavailable, resetActiveGitIndex, setActiveGitIndex } from "../git/lib/git-assets"
 import {
   closeWorkspace,
   hasWorkspaceChannel,
@@ -31,6 +31,8 @@ import {
   reduceDelta,
   selectRows,
   versionsOf,
+  withCases,
+  withGit,
   withRuns,
 } from "./store-core"
 import type {
@@ -77,6 +79,12 @@ let unlistenStatus: (() => void) | null = null
 let lastFocusSync = 0
 let activeRoot: string | null = null
 let runsLoading = false
+let casesLoading = false
+let gitLoading = false
+// Incremented whenever a valid workspace is opened or reset. A lazy cases/Git
+// request from the previous project must not clear the loading flag of the new
+// one.
+let workspaceEpoch = 0
 let derivedCases: CasesProjection | null | undefined
 let derivedGit: GitProjection | null | undefined
 
@@ -152,6 +160,9 @@ function installEvents(): void {
       if (event.type === "workspace.changed") {
         const delta = event as unknown as WorkspaceDelta
         setState((current) => reduceDelta(current, delta))
+        // A file-level cases delta before the full baseline is ignored by the
+        // reducer. Kick off the full read instead of leaving the case page empty.
+        if (delta.kinds?.cases && !state.cases) void ensureCases()
         return
       }
       if (event.type === "workspace.error") {
@@ -163,7 +174,23 @@ function installEvents(): void {
           message: typeof event.message === "string" ? event.message : "语义扫描失败",
           detail: typeof event.detail === "string" ? event.detail : null,
         }
-        setState((current) => markError(current, failure))
+        const rawKinds = (event as unknown as { kinds?: unknown }).kinds
+        const kinds = Array.isArray(rawKinds)
+          ? rawKinds.filter((kind): kind is string => typeof kind === "string")
+          : []
+        const casesOnly =
+          kinds.length > 0 && kinds.every((kind) => kind === "cases")
+        const gitOnly = kinds.length > 0 && kinds.every((kind) => kind === "git")
+        // A failed refresh keeps the previous projection. Only clear the Git
+        // index when there was nothing to keep; otherwise the chip would lie
+        // about a repository the page still has data for.
+        if (gitOnly && !state.git) markGitUnavailable(failure.message)
+        setState((current) => {
+          const next = markError(current, failure)
+          if (casesOnly) return { ...next, casesError: failure }
+          if (gitOnly) return { ...next, gitError: failure }
+          return next
+        })
         return
       }
       if (event.type === "workspace.closed") {
@@ -272,6 +299,10 @@ async function runBootstrap(root: string | null, seq: number): Promise<void> {
   }
 
   if (seq !== bootstrapSeq) return
+  workspaceEpoch += 1
+  casesLoading = false
+  gitLoading = false
+  resetActiveGitIndex()
   installEvents()
   setState({ ...initialWorkspaceState(), phase: "connecting" })
   try {
@@ -285,25 +316,111 @@ async function runBootstrap(root: string | null, seq: number): Promise<void> {
       workspaceVersion: manifest.workspaceVersion,
       phase: "building",
     }))
-    const [cases, data, git] = await Promise.all([
-      withRetries(() => semantic("cases") as Promise<CasesProjection>),
-      withRetries(() => semantic("data") as Promise<DataProjection>),
-      withRetries(() => semantic("git") as Promise<GitProjection>),
-    ])
+    // The data list is the default screen. Wait only for data + dataMeta so a
+    // slow pytest collection / Git scan cannot hold up the first useful paint.
+    const data = await withRetries(() => semantic("data") as Promise<DataProjection>)
     if (seq !== bootstrapSeq) return
     setState((current) =>
       reduceBootstrap(current, {
         workspaceId: manifest.workspaceId,
         workspaceVersion: manifest.workspaceVersion,
-        cases,
         data,
-        git,
       })
     )
+    // Fill the remaining projections in the background. `ensureCases` also
+    // asks the sidecar for junit (lastRun) without blocking the case list.
+    void ensureCases()
+    void ensureGit()
   } catch (error) {
     if (seq !== bootstrapSeq) return
     const failure = toWorkspaceFailure(error)
     setState(failureState(failure, failure.code === "E_NO_PROVIDER" ? "unavailable" : "error"))
+  }
+}
+
+/**
+ * Load the case index after the data-first bootstrap. Safe to call repeatedly:
+ * while one request is running, or after a complete projection is present, it
+ * is a no-op. The backend queues junit separately, so this request returns as
+ * soon as the case list is ready.
+ */
+export async function ensureCases(force = false): Promise<void> {
+  if (!state.workspaceId || casesLoading) return
+  const current = state.cases
+  // A projection without `full` came from a partial push delta and is not a
+  // usable baseline. Keep requesting until a full response replaces it.
+  if (current && current.full !== false && !force) return
+  const workspaceId = state.workspaceId
+  const epoch = workspaceEpoch
+  const since = force || current?.full === false ? null : (current?.version ?? null)
+  const startVersion = current?.version ?? null
+  casesLoading = true
+  try {
+    const cases = await withRetries(() => semantic("cases", since))
+    if (state.workspaceId !== workspaceId || workspaceEpoch !== epoch) return
+    const currentVersion = state.cases?.version ?? null
+    if (currentVersion !== startVersion && state.cases?.full !== false) {
+      // A watcher push landed while the request was in flight. Its projection
+      // is newer than this response unless we still only have a partial view.
+      return
+    }
+    if (cases.unchanged && state.cases) {
+      const existing = state.cases
+      if (existing.full !== false) {
+        // The projection is already current, but a successful retry still
+        // clears the previous cases error.
+        setState((current) => withCases(current, existing))
+        return
+      }
+    }
+    setState((current) => withCases(current, cases))
+  } catch (error) {
+    if (state.workspaceId !== workspaceId || workspaceEpoch !== epoch) return
+    const currentVersion = state.cases?.version ?? null
+    if (currentVersion !== startVersion && state.cases?.full !== false) return
+    const failure = toWorkspaceFailure(error)
+    setState((current) => ({ ...markError(current, failure), casesError: failure }))
+  } finally {
+    if (workspaceEpoch === epoch) casesLoading = false
+  }
+}
+
+/**
+ * Load Git after the data-first bootstrap. Git is only used for badges and
+ * history panels; a failure leaves the rest of the page usable.
+ */
+export async function ensureGit(force = false): Promise<void> {
+  if (!state.workspaceId || gitLoading) return
+  if (state.git && !force) return
+  const workspaceId = state.workspaceId
+  const epoch = workspaceEpoch
+  const startVersion = state.git?.version ?? null
+  gitLoading = true
+  try {
+    const since = force ? null : startVersion
+    const git = await withRetries(() => semantic("git", since))
+    if (state.workspaceId !== workspaceId || workspaceEpoch !== epoch) return
+    const currentVersion = state.git?.version ?? null
+    if (currentVersion !== startVersion) return
+    if (git.unchanged && state.git) {
+      const existing = state.git
+      setState((current) => withGit(current, existing))
+      return
+    }
+    setState((current) => withGit(current, git))
+  } catch (error) {
+    if (state.workspaceId !== workspaceId || workspaceEpoch !== epoch) return
+    const currentVersion = state.git?.version ?? null
+    if (currentVersion !== startVersion) {
+      // A Git push already produced a newer projection; an older failed
+      // request must not wipe it.
+      return
+    }
+    const failure = toWorkspaceFailure(error)
+    if (!state.git) markGitUnavailable(failure.message)
+    setState((current) => ({ ...markError(current, failure), gitError: failure }))
+  } finally {
+    if (workspaceEpoch === epoch) gitLoading = false
   }
 }
 
@@ -394,6 +511,9 @@ export async function closeAndResetWorkspace(): Promise<void> {
   inflightBootstrap = null
   inflightRoot = undefined
   runsLoading = false
+  workspaceEpoch += 1
+  casesLoading = false
+  gitLoading = false
   if (hasWorkspaceChannel() && state.workspaceId) {
     try {
       await closeWorkspace()

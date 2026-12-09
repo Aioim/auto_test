@@ -20,6 +20,7 @@ import {
   GIT_REPO,
   formatGitDate,
   formatGitRelative,
+  gitIndexLoading,
   gitRemoteLabel,
   isGitSnapshotStale,
 } from "../lib/git-assets"
@@ -112,6 +113,26 @@ export function GitRepoChip({
   const onlyUnsubmitted =
     activeGit.length === 1 && activeGit[0] === "unsubmitted"
   const popoverAlign = compact ? "start" : "end"
+
+  // Git is a background projection: show a neutral loading chip instead of
+  // claiming the repository is unavailable while the first scan is running.
+  if (gitIndexLoading()) {
+    return (
+      <div
+        className={cn(
+          "inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 text-xs whitespace-nowrap text-muted-foreground shadow-xs",
+          compact && "w-full min-w-0 gap-1 px-1.5"
+        )}
+        title="Git 状态正在后台读取；数据列表可以先使用"
+      >
+        <GitBranchIcon
+          className="size-3.5 shrink-0 animate-pulse"
+          aria-hidden="true"
+        />
+        <span className="truncate">Git 加载中</span>
+      </div>
+    )
+  }
 
   if (!GIT_REPO.available) {
     return (
