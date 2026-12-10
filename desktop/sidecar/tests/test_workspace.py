@@ -225,10 +225,7 @@ class WorkspaceTests(unittest.TestCase):
             except RpcError as exc:
                 results[name] = exc
 
-        threads = [
-            threading.Thread(target=call, args=(name,))
-            for name in ("cases", "git")
-        ]
+        threads = [threading.Thread(target=call, args=(name,)) for name in ("cases", "git")]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -248,9 +245,7 @@ class WorkspaceTests(unittest.TestCase):
             "def test_late():\n    assert True\n",
             encoding="utf-8",
         )
-        wait_until(
-            lambda: "cases" in invoke(self.context, "workspace.status")["builtKinds"]
-        )
+        wait_until(lambda: "cases" in invoke(self.context, "workspace.status")["builtKinds"])
         cases = invoke(self.context, "semantic.cases")
         self.assertIn("tests/test_ok.py", cases["files"])
         self.assertIn("tests/test_late.py", cases["files"])

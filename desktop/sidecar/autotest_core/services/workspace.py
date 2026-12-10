@@ -769,11 +769,7 @@ class WorkspaceService:
             # ``_built_kinds`` is not enough: a watcher file batch can build a
             # single unit before the first full read. ``_complete_kinds`` is the
             # only state that satisfies a full projection request.
-            missing = [
-                item
-                for item in request
-                if item not in self._complete_kinds and item not in pending
-            ]
+            missing = [item for item in request if item not in self._complete_kinds and item not in pending]
             if missing:
                 if "runs" in missing:
                     self._runs_requested = True
@@ -793,9 +789,7 @@ class WorkspaceService:
                         (
                             self._kind_errors[item]
                             for item in wait_for
-                            if item not in self._complete_kinds
-                            and item not in pending
-                            and item in self._kind_errors
+                            if item not in self._complete_kinds and item not in pending and item in self._kind_errors
                         ),
                         None,
                     )

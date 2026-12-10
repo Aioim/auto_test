@@ -121,6 +121,9 @@ addopts = "-ra --strict-markers --strict-config"
 line-length = 120
 target-version = "py311"
 exclude = [".venv", "output", "logs", "browser-extension", "docs", "**/*.md", "**/pytest-cache-files-*"]
+# 源码根：框架包在 src/ 下，pages/tests/scripts 在仓库目录下。
+# 不显式声明时 ruff 0.16 与 0.17 的自动探测结论不同（见上方 isort 说明）。
+src = ["src", "."]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
@@ -132,6 +135,25 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # 测试里允许 assert False 这类占位写法（S101 未启用，不要写无效规则）
 "tests/**" = ["B011"]
+
+[tool.ruff.lint.isort]
+# 显式声明一等公民包：ruff 0.16 与 0.17 的自动探测结论不同，不写死会让同一份
+# 代码在两个版本里要求不同的 import 分组（pre-commit 锁 0.17.6、本机旧 venv 是
+# 0.16.x，CI 用 lock 版本）。以"src 下的框架包 + pages/tests/scripts 都是一等公民"为准。
+known-first-party = [
+    "config",
+    "logger",
+    "data",
+    "core",
+    "utils",
+    "security",
+    "monitoring",
+    "auth",
+    "api_client",
+    "pages",
+    "scripts",
+    "tests",
+]
 
 # ============================================================================
 # mypy
