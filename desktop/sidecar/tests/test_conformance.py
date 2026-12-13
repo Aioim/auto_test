@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from autotest_core.analysis.client import (
     AnalyzerCrash,
     AnalyzerProcess,

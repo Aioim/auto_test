@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 
 import pytest
-
 from autotest_core.errors import RpcError
 from autotest_core.protocol.frames import (
     FrameError,

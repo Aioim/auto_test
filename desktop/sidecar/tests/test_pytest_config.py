@@ -10,6 +10,7 @@ from autotest_core.services.pytest_config import (
     junitxml_conflict,
     read_pytest_config,
 )
+
 from tests.helpers import make_context, new_temp_dir, write_script
 
 

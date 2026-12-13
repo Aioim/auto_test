@@ -17,7 +17,6 @@ Seed policy (unchanged from the app start-up path):
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .manifest import ManifestError, load_manifest

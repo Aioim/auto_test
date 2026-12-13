@@ -13,12 +13,12 @@ import time
 from pathlib import Path
 
 import pytest
-
 from autotest_core.engines.builtin import BUILTIN_PYTEST_ID
 from autotest_core.engines.registry import builtin_root
 from autotest_core.methods import build_registry
 from autotest_core.services.project import open_project
 from autotest_core.services.scan import detect_pytest, scan_tree
+
 from tests.helpers import ENGINE_FILE, make_context, new_temp_dir, write_script
 
 requires_bundled = pytest.mark.skipif(
