@@ -367,6 +367,7 @@ export function RunCases({
                           <CaseDetail
                             item={item}
                             dir={run.source.dir}
+                            runId={run.id}
                             onCopy={onCopy}
                           />
                         </td>

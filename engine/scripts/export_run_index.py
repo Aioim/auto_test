@@ -23,8 +23,8 @@ Allure 没有 run_id。按「结果文件开始时间」排序后，相邻两条
 
 产物
 ----
-不再生成编译期快照；``--json-out`` 写一份 JSON 供排查，运行时数据由
-``scripts/semantic/runs.py`` 直接复用 :func:`build_index`。
+不再生成编译期快照；``--json-out`` 写一份 JSON 供排查。本脚本是自包含的
+（自带 ``build_index()``），运行时数据由 sidecar 账本产出。
 """
 
 from __future__ import annotations

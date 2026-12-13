@@ -7,7 +7,6 @@ import type {
   CaseSuite,
   CaseTab,
   SkipKind,
-  SortKey,
 } from "../types"
 
 export const SUITE_LABEL: Record<CaseSuite, string> = {
@@ -118,22 +117,6 @@ export const QUICK_META: {
     hint: "跳过 + 失败 + 未运行",
     tone: "warn",
   },
-]
-
-export const SORT_LABEL: Record<SortKey, string> = {
-  order: "文件顺序",
-  title: "名称 A–Z",
-  file: "文件:行",
-  duration: "耗时从长到短",
-  commit: "最近提交",
-}
-
-export const SORT_ORDER: SortKey[] = [
-  "order",
-  "title",
-  "file",
-  "duration",
-  "commit",
 ]
 
 export const BOUND_LABEL: Record<"any" | "bound" | "unbound", string> = {

@@ -12,7 +12,6 @@ import json
 import os
 import threading
 import time
-import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -219,7 +218,7 @@ class SidecarServer:
         )
         try:
             result = self.registry.invoke(request.method, self.context, request.params)
-        except RpcError:
+        except RpcError as error:
             duration = int((time.monotonic() - started) * 1000)
             logger.warning(
                 "rpc error",
@@ -227,6 +226,11 @@ class SidecarServer:
                     "method": request.method,
                     "requestId": request.id,
                     "durationMs": duration,
+                    "code": (
+                        error.data.get("code")
+                        if isinstance(error.data, dict)
+                        else None
+                    ),
                 },
             )
             raise
@@ -288,13 +292,19 @@ class SidecarServer:
 
 
 def _internal_error(exc: Exception) -> RpcError:
-    data: dict[str, Any] = {
-        "type": type(exc).__name__,
-        "detail": str(exc) or repr(exc),
-    }
-    if os.environ.get("AUTOTEST_SIDECAR_DEBUG"):
-        data["traceback"] = traceback.format_exc()
-    return RpcError(INTERNAL_ERROR, "INTERNAL_ERROR", data)
+    # Details (exception text, absolute paths, traceback) stay in the log; the
+    # client gets one stable token so a bug cannot leak the user's filesystem.
+    logger.exception("unhandled rpc exception", exc_info=exc)
+    return RpcError(
+        INTERNAL_ERROR,
+        "INTERNAL_ERROR",
+        {
+            "code": "E_INTERNAL",
+            "stage": "internal",
+            "message": "内部错误",
+            "detail": None,
+        },
+    )
 
 
 def _parse_error(message: str) -> RpcError:

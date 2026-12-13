@@ -1,17 +1,20 @@
 /** 运行详情外壳：状态头、关键数字、三个页签（概览 / 用例 / 套件）。 */
 
 import * as React from "react"
+import { toast } from "sonner"
 import {
   CopyIcon,
   GitCommitHorizontalIcon,
   ListChecksIcon,
   PackageIcon,
   PlayIcon,
+  SquareIcon,
   TimerIcon,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { cn } from "cn"
+import { cancelRun } from "@/features/workspace/client"
 import type { CaseFilters } from "../lib/run-filters"
 import {
   formatBytes,
@@ -20,17 +23,27 @@ import {
   rerunCommand,
 } from "../lib/run-format"
 import type { Run, RunIndex } from "../types"
+import { RunArtifacts } from "./run-artifacts"
 import { RunCases } from "./run-cases"
+import { RunLog } from "./run-log"
 import { RunOverview } from "./run-overview"
 import { RunStatusChip, RunStatusIcon } from "./run-status"
 import { RunSuites } from "./run-suites"
 
-export type RunDetailTab = "overview" | "cases" | "suites"
+export type RunDetailTab = "overview" | "cases" | "suites" | "log"
 
 const TAB_LABEL: Record<RunDetailTab, string> = {
   overview: "概览",
   cases: "用例",
   suites: "套件",
+  log: "日志",
+}
+
+const MODE_LABEL: Record<string, string> = {
+  command: "命令",
+  adapter: "Executor",
+  none: "仅结果",
+  import: "导入",
 }
 
 function Stat({
@@ -111,7 +124,21 @@ export function RunDetail({
   onOpenSuites,
 }: RunDetailProps) {
   const command = rerunCommand(run)
-  const total = run.totals.total || 1
+  const total = run.counts.total || 1
+  const [canceling, setCanceling] = React.useState(false)
+
+  const cancel = async () => {
+    if (canceling) return
+    setCanceling(true)
+    try {
+      await cancelRun(run.id)
+      toast.success("已请求取消运行")
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : "取消失败")
+    } finally {
+      setCanceling(false)
+    }
+  }
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
@@ -140,18 +167,29 @@ export function RunDetail({
             <div className="mt-1.5 flex flex-wrap items-center gap-1">
               <MetaChip
                 icon={<PlayIcon className="size-3" aria-hidden="true" />}
-                muted
-                title="Allure 不保存执行命令；概览里有按目录重建的等价命令。"
+                muted={!run.command}
+                title={
+                  run.command
+                    ? run.command
+                    : "这次运行没有记录命令（导入或 Executor 模式）。"
+                }
               >
-                命令未记录
+                {run.command ? "已记录命令" : "命令未记录"}
+              </MetaChip>
+              <MetaChip
+                icon={<PlayIcon className="size-3" aria-hidden="true" />}
+                muted={!run.mode}
+                title="执行方式：命令 / Executor / 仅结果 / 导入"
+              >
+                执行 {run.mode ? (MODE_LABEL[run.mode] ?? run.mode) : "未记录"}
               </MetaChip>
               <MetaChip
                 icon={<ListChecksIcon className="size-3" aria-hidden="true" />}
                 muted={!run.env}
                 title={
                   run.env
-                    ? "来自 Allure environment.properties"
-                    : "Allure 未写 environment.properties，不根据当前 .env 推断。"
+                    ? "来自账本 env 字段"
+                    : "账本没有记录环境，不根据当前 .env 推断。"
                 }
               >
                 环境 {run.env ?? "未记录"}
@@ -164,22 +202,34 @@ export function RunDetail({
                 title={
                   run.git
                     ? "运行时的 Git 引用"
-                    : "Allure 不保存提交；侧栏 HEAD 是最近一次读取仓库时的状态。"
+                    : "账本不保存提交；侧栏 HEAD 是最近一次读取仓库时的状态。"
                 }
               >
                 Git {run.git?.commit ?? "未记录"}
               </MetaChip>
               <MetaChip
                 icon={<PackageIcon className="size-3" aria-hidden="true" />}
-                title={`Allure · ${run.source.resultFiles} 个 result.json`}
+                title={`结果来源：${run.source.kind} · ${run.source.resultFiles} 个产物`}
               >
-                Allure · {run.artifacts.text} 文本 / {run.artifacts.image} 图片 ·{" "}
-                {formatBytes(run.artifacts.bytes)}
+                {run.source.resultFiles} 个产物 · {formatBytes(run.artifacts.bytes)}
               </MetaChip>
             </div>
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {run.status === "running" ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-[28px] gap-1 px-2 text-xs"
+                disabled={canceling}
+                onClick={() => void cancel()}
+              >
+                <SquareIcon className="size-3" aria-hidden="true" />
+                {canceling ? "取消中…" : "取消"}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="outline"
@@ -203,32 +253,32 @@ export function RunDetail({
         </div>
 
         <div className="run-stat-strip">
-          <Stat label="用例" value={run.totals.total} />
-          <Stat label="通过" value={run.totals.passed} tone="ok" />
+          <Stat label="用例" value={run.counts.total} />
+          <Stat label="通过" value={run.counts.passed} tone="ok" />
           <Stat
             label="失败"
-            value={run.totals.failed}
-            tone={run.totals.failed > 0 ? "bad" : "muted"}
+            value={run.counts.failed}
+            tone={run.counts.failed > 0 ? "bad" : "muted"}
           />
           <Stat
             label="跳过"
-            value={run.totals.skipped}
-            tone={run.totals.skipped > 0 ? "warn" : "muted"}
+            value={run.counts.skipped}
+            tone={run.counts.skipped > 0 ? "warn" : "muted"}
           />
           <Stat label="通过率" value={`${run.passRate}%`} />
           <Stat label="耗时" value={formatDuration(run.durationMs)} />
           <div className="run-stat-bar" aria-hidden="true">
             <span
               className="run-stat-bar-pass"
-              style={{ width: `${(run.totals.passed / total) * 100}%` }}
+              style={{ width: `${(run.counts.passed / total) * 100}%` }}
             />
             <span
               className="run-stat-bar-fail"
-              style={{ width: `${(run.totals.failed / total) * 100}%` }}
+              style={{ width: `${(run.counts.failed / total) * 100}%` }}
             />
             <span
               className="run-stat-bar-skip"
-              style={{ width: `${(run.totals.skipped / total) * 100}%` }}
+              style={{ width: `${(run.counts.skipped / total) * 100}%` }}
             />
           </div>
         </div>
@@ -239,7 +289,7 @@ export function RunDetail({
           const active = tab === key
           const count =
             key === "cases"
-              ? run.totals.total
+              ? run.counts.total
               : key === "suites"
                 ? run.suites.length
                 : null
@@ -284,6 +334,9 @@ export function RunDetail({
               onTabChange("cases")
             }}
           />
+          {run.artifactEntries && run.artifactEntries.length > 0 ? (
+            <RunArtifacts runId={run.id} entries={run.artifactEntries} />
+          ) : null}
         </div>
       ) : null}
 
@@ -309,6 +362,8 @@ export function RunDetail({
           }}
         />
       ) : null}
+
+      {tab === "log" ? <RunLog runId={run.id} /> : null}
     </div>
   )
 }

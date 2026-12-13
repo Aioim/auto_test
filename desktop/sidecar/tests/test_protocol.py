@@ -90,7 +90,12 @@ class ProtocolTests(unittest.TestCase):
     def test_internal_error(self) -> None:
         frames = self.run_lines(['{"jsonrpc":"2.0","id":5,"method":"boom"}'])
         self.assertEqual(frames[0]["error"]["code"], INTERNAL_ERROR)
-        self.assertEqual(frames[0]["error"]["data"]["type"], "ValueError")
+        data = frames[0]["error"]["data"]
+        # One stable token; exception type/message stay in the log so they
+        # cannot leak absolute paths to the client.
+        self.assertEqual(data["code"], "E_INTERNAL")
+        self.assertEqual(data["message"], "内部错误")
+        self.assertIsNone(data["detail"])
 
     def test_non_serializable_result_becomes_internal_error(self) -> None:
         frames = self.run_lines(['{"jsonrpc":"2.0","id":6,"method":"unserializable"}'])

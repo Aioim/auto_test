@@ -77,6 +77,9 @@
 :root {
     --background: oklch(1 0 0);
     --foreground: oklch(0.145 0 0);
+    /* 编辑器（CodeMirror）与只读片段共用的等宽栈；深色/浅色不切换字体。 */
+    --editor-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", "Cascadia Mono",
+        Consolas, "Liberation Mono", monospace;
     --card: oklch(1 0 0);
     --card-foreground: oklch(0.145 0 0);
     --popover: oklch(1 0 0);

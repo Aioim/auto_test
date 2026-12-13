@@ -40,12 +40,19 @@ UNSUPPORTED = -32008
 TIMEOUT = -32009
 CANCELED = -32010
 FS_FAILED = -32011
+ENGINE_UNTRUSTED = -32012
+ENGINE_TOOLCHAIN = -32013
+ENGINE_SCHEMA = -32014
+EDIT_FAILED = -32015
+CONFLICT = -32016
+ENGINE_PROTOCOL = -32017
+ENGINE_RESULTS = -32018
+UNSUPPORTED_FILTER = -32019
+ENGINE_CRASH = -32020
 
-#: Backwards-compatible alias for modules loaded from older pickles/caches.
-SNAPSHOT_FAILED = WORKSPACE_FAILED
-
-#: Stable frontend-facing tokens. Keep in sync with
+#: Stable frontend-facing tokens shared with
 #: ``desktop/src/features/workspace/types.ts`` and `docs/sidecar-protocol.md`.
+#: ``tests/test_error_catalogue.py`` pins "every emitted literal is listed".
 ERROR_CODES = frozenset(
     {
         "E_NO_PROVIDER",
@@ -61,15 +68,35 @@ ERROR_CODES = frozenset(
         "E_TOO_LARGE",
         "E_BINARY",
         "E_INVALID_PATH",
+        "E_UNSUPPORTED",
+        "E_UNSUPPORTED_FILTER",
+        "E_RESULTS",
         "E_WORKSPACE_CLOSED",
         "E_PROJECT_NOT_FOUND",
         "E_PROJECT_INVALID",
+        "E_SCHEMA_V2_REQUIRED",
         "E_ENGINE_NOT_FOUND",
         "E_GIT_FAILED",
         "E_RUN_NOT_FOUND",
         "E_RUN_BUSY",
         "E_CANCELED",
         "E_STALE",
+        # Engine boundary (manifest / trust / runtime / protocol).
+        "E_ENGINE_SCHEMA",
+        "E_ENGINE_EXISTS",
+        "E_ENGINE_PATH",
+        "E_ENGINE_PROTOCOL",
+        "E_ENGINE_UNAVAILABLE",
+        "E_ENGINE_TIMEOUT",
+        "E_ENGINE_CRASH",
+        "E_UNTRUSTED",
+        "E_TOOLCHAIN",
+        "E_VALIDATION",
+        "E_READONLY",
+        "E_NOT_AUTHORABLE",
+        "E_CONFLICT",
+        "E_NOT_IMPLEMENTED",
+        "E_INTERNAL",
     }
 )
 
@@ -95,36 +122,6 @@ class RpcError(Exception):
         return error
 
 
-class ScriptFailure(RuntimeError):
-    """Structured failure produced by an engine script.
-
-    The semantic worker writes ``{"error": {code, stage, message, detail}}``
-    before exiting non-zero. Keeping the shape here lets the RPC layer pass it
-    through without re-classifying it.
-    """
-
-    def __init__(
-        self,
-        code: str,
-        stage: str,
-        message: str,
-        detail: str | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.stage = stage
-        self.message = message
-        self.detail = detail
-
-    def as_data(self) -> dict[str, Any]:
-        return {
-            "code": self.code,
-            "stage": self.stage,
-            "message": self.message,
-            "detail": self.detail,
-        }
-
-
 def invalid_params(method: str, field: str, detail: str) -> RpcError:
     """Build a spec-compliant ``-32602`` for a bad parameter."""
     return RpcError(
@@ -148,11 +145,6 @@ def app_error(
         code.upper(),
         {"code": code, "stage": stage, "message": message, "detail": detail},
     )
-
-
-def snapshot_failure(error: ScriptFailure) -> RpcError:
-    """Map an engine script failure to ``WORKSPACE_FAILED``."""
-    return RpcError(WORKSPACE_FAILED, "WORKSPACE_FAILED", error.as_data())
 
 
 def fs_failure(error: Any) -> RpcError:

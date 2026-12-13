@@ -1,8 +1,8 @@
 /**
  * 运行中心的类型。
  *
- * 运行时由 sidecar 的 `semantic.runs` 提供；`engine/scripts/export_run_index.py`
- * 是唯一聚合实现，页面只消费这一种结构。
+ * 运行时由 sidecar 的 `workspace.runs` 提供：宿主账本（ledger）是唯一的聚合
+ * 来源，`results/index.py` 把它投影成这份结构，页面只消费这一种形状。
  */
 
 /** 一次运行的整体状态。当前产物只能判断 passed / failed；其余留给后续运行账本。 */
@@ -72,8 +72,6 @@ export interface RunCase {
   title: string
   /** Allure 的 fullName，排查时用来对照报告。 */
   fullName: string
-  /** Allure 的 historyId；同名用例在不同运行里相同。 */
-  historyId: string | null
   file: string
   suite: string
   /** Allure 的 parentSuite / subSuite 标签，报告里的套件层级。 */
@@ -105,9 +103,6 @@ export interface RunCase {
   feature: string | null
   story: string | null
   layer: string | null
-  thread: string | null
-  /** 对应的 Allure result 文件名，排查产物时用。 */
-  fileSource: string
 }
 
 export interface RunSuite {
@@ -116,7 +111,7 @@ export interface RunSuite {
   passed: number
   failed: number
   skipped: number
-  /** 墙钟跨度（max stop - min start），不是单条耗时之和。 */
+  /** 该套件内用例耗时之和（账本没有每条用例的开始时间）。 */
   durationMs: number
   startedAt: string
 }
@@ -142,8 +137,8 @@ export interface RunGitRef {
 }
 
 export interface RunSourceRef {
-  kind: "allure"
-  /** 相对仓库根的结果目录，例如 `engine/output/allure-results`。 */
+  kind: "allure" | "ledger" | string
+  /** 结果来源目录（账本模式下是账本根）；只用于展示。 */
   dir: string
   resultFiles: number
 }
@@ -155,26 +150,34 @@ export interface Run {
   index: number
   /** 运行涉及的目录，例如 `tests/unit + tests/api`。 */
   label: string
+  /** 执行方式：命令 / Executor / 仅导入。 */
+  mode?: "command" | "adapter" | "none" | "import" | null
   status: RunStatus
   startedAt: string
   finishedAt: string
   durationMs: number
   /** Allure 的 environment.properties；多数运行没有，页面显示「未记录」。 */
   env: string | null
-  /** 执行命令；Allure 不记录，当前恒为 null。 */
+  /** 执行命令；导入或 Executor 模式的运行没有记录，为 null。 */
   command: string | null
-  /** 运行时的 Git 引用；Allure 不记录，当前恒为 null。 */
+  /** 运行时的 Git 引用；账本不记录，为 null。 */
   git: RunGitRef | null
   passRate: number
-  totals: RunTotals
+  /** 账本原生计数（total / passed / failed / skipped / broken）。 */
+  counts: RunTotals
   suites: RunSuite[]
   cases: RunCase[]
   artifacts: RunArtifacts
+  /** 账本 artifacts 的文件清单（最多 50 条，由 sidecar 截断）。 */
+  artifactEntries?: { name: string; size: number }[]
   source: RunSourceRef
+  /** 只读导入：来源目录与格式（`junit` / `allure` / `ctrf`）。 */
+  importedFrom?: string | null
+  importFormat?: string | null
 }
 
 export interface RunIndexSource {
-  kind: "allure"
+  kind: "allure" | "ledger" | string
   dir: string
   resultFiles: number
   containerFiles: number

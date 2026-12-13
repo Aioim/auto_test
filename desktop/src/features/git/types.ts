@@ -1,7 +1,8 @@
 /**
  * Git 只读快照的类型。
  *
- * 数据由 sidecar 的 `semantic.git` 从本地 Git 读取，页面只消费，不写回。粒度是
+ * 数据由 sidecar 的 `workspace.git`（宿主 `git status` 事实）读取，页面只消费，
+ * 不写回。粒度是
  * **文件**：同一文件里的多条
  * 用例、多个 YAML group 共享同一状态。
  */
@@ -30,7 +31,7 @@ export interface GitCommit {
 }
 
 export interface GitFileState {
-  /** 仓库相对路径，含 `engine/` 前缀。 */
+  /** 项目相对路径（`tests/api/test_x.py`）。 */
   path: string
   lifecycle: GitLifecycle
   tracked: boolean
@@ -66,6 +67,8 @@ export interface GitRepoMeta {
   headMerged: boolean
   /** 工作区是否有任何未提交改动（含未跟踪目录）。 */
   dirty: boolean
+  /** 变更文件超过宿主上限被截断；页面必须明示。 */
+  truncated?: boolean
   generatedAt: string
   gitVersion: string | null
 }

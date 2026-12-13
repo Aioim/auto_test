@@ -86,13 +86,14 @@
 
 /* 一行 = 一个 nodeid：勾选 / 用例标题 / 操作。
  * 文件路径、行号与说明只在详情里出现，列表保持单行，能多看到几条。
- * 操作列只放行内复制按钮（28×28），「…」菜单已移除。 */
+ * 勾选列只服务于复选框，标题列吃掉剩余宽度；行内操作只有一个图标按钮，
+ * 因此不用为批量按钮预留宽列。 */
 col.case-col-check {
-  width: 32px;
+  width: 28px;
 }
 
 col.case-col-actions {
-  width: 46px;
+  width: 34px;
 }
 
 .case-table {
@@ -148,7 +149,15 @@ col.case-col-actions {
 
 .case-table thead th:first-child,
 .case-table tbody td:first-child {
+  /* 复选框与标题之间留 12px：勾选列 28 - 左内边距 10 - 复选框 14 = 4，
+     再加上标题格自身的 8px 左内边距。 */
+  padding-right: 0;
   padding-left: 10px;
+}
+
+/* 操作格只放一个 24px 图标按钮，贴右对齐。 */
+.case-table tbody td:last-child {
+  padding-left: 0;
 }
 
 .case-table tbody td {
@@ -200,31 +209,42 @@ col.case-col-actions {
   padding-right: 8px;
 }
 
-.case-table .case-th-sort {
-  display: inline-flex;
-  flex: 1 1 auto;
-  /* 排序标签永不收缩：空间不够时让右侧「N 项已选」先省略。 */
+/* 列表容器按自身宽度取舍表头内容：导航列被拖窄时先省掉运行按钮的文字，
+ * 再省掉「项已选」后缀，按钮本身始终可点。 */
+.case-nav-list {
+  container-type: inline-size;
+}
+
+/* 表头标题是纯文本：排序入口已移除，行序固定按文件顺序。 */
+.case-th-title {
+  flex: 0 0 auto;
+  /* 标题不收缩；空间不够时让右侧「N 项已选」先省略。 */
   min-width: max-content;
-  height: 100%;
-  align-items: center;
-  gap: 3px;
   color: var(--pane-head-fg);
   font-family: inherit;
   font-size: var(--pane-title-size);
   font-weight: var(--pane-title-weight);
   letter-spacing: var(--pane-title-tracking);
-  text-align: left;
   white-space: nowrap;
 }
 
-/* 标题栏同时承载排序与批量操作：「用例」可点排序，右侧是「N 项已选」+ 清除，
- * 复制按钮落在操作列，和行内复制图标同一条竖线。没勾选时右侧整体不渲染。 */
+/* 标题栏承载三段：标题、已选组、右侧运行按钮。没勾选时后两段都不渲染。 */
 .case-th-bar {
   display: flex;
   width: 100%;
   height: 100%;
   align-items: center;
-  gap: 4px;
+}
+
+/* 「用例」与「N 项已选 + 清除」是同一组：批量条紧挨标题右侧 8px。
+ * 运行按钮不在这一组里，见 .case-th-run。 */
+.case-th-bulk {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-left: 8px;
 }
 
 .case-th-selected {
@@ -246,47 +266,52 @@ col.case-col-actions {
   color: color-mix(in oklab, var(--muted-foreground) 80%, transparent);
 }
 
+/* 清除选择：18px 的图标按钮紧挨着「N 项已选」，与运行按钮再留 6px 间距。 */
 .case-th-clear {
-  flex: none;
-  font-size: 11px;
-  color: var(--muted-foreground);
-  transition: color 120ms ease;
-}
-
-.case-th-clear:hover {
-  color: var(--foreground);
-  text-decoration: underline;
-  text-underline-offset: var(--text-button-underline-offset);
-}
-
-.case-th-clear:focus-visible,
-.case-th-copy:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
-.case-th-copy {
   display: grid;
-  width: 24px;
-  height: 24px;
-  margin-left: auto;
+  flex: 0 0 auto;
   place-items: center;
+  width: 18px;
+  height: 18px;
   border-radius: 4px;
   color: var(--muted-foreground);
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color 100ms ease,
+    color 100ms ease;
 }
 
-.case-th-copy:hover {
-  background: var(--info-soft);
-  color: var(--info);
+.case-th-clear:hover {
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  color: var(--foreground);
 }
 
-.case-table thead th[aria-sort="ascending"] .case-th-sort,
-.case-table thead th[aria-sort="descending"] .case-th-sort {
-  /* 排序状态由箭头表达，标题颜色始终与其他三个标题栏一致。 */
-  color: var(--pane-head-fg);
+/* 运行按钮在 33px 的表头内容区里上下居中；它不属于「已选」那一组，
+ * 由 margin-left:auto 贴到最右，空间不足时只留图标。 */
+.case-th-run {
+  flex: 0 0 auto;
+  margin-left: auto;
+  height: 22px;
+  padding-inline: 6px;
+}
+
+@container (max-width: 340px) {
+  /* 默认 288px 的导航列放不下「N 条在筛选外」：完整数字留在 title 里，
+   * 不在表头挤出一个省略号。列被拖宽后才显示。 */
+  .case-th-selected-hidden {
+    display: none;
+  }
+}
+
+@container (max-width: 240px) {
+  .case-th-run-label {
+    display: none;
+  }
+}
+
+@container (max-width: 190px) {
+  .case-th-selected-suffix {
+    display: none;
+  }
 }
 
 .case-sheet-monospace {
@@ -307,17 +332,7 @@ col.case-col-actions {
 }
 
 /* 代码列被拖窄时，标题栏仍然只占一行：文件名始终保留（超长截断），
- * 行数与范围切换依次让位。 */
-.case-code-lines {
-  display: none;
-}
-
-@container (min-width: 460px) {
-  .case-code-lines {
-    display: inline;
-  }
-}
-
+ * 范围切换依次让位。 */
 @container (max-width: 250px) {
   .case-code-scope {
     display: none;
@@ -367,51 +382,10 @@ col.case-col-actions {
   display: none;
 }
 
-.case-source-scroll:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
 /* 当前用例所在的函数体：整段高亮 + 左侧定位条，长函数也看得出边界。 */
 .case-source-hit {
   background: color-mix(in oklab, var(--info-soft) 72%, transparent);
   box-shadow: inset 2px 0 0 color-mix(in oklab, var(--info) 45%, transparent);
-}
-
-.tok-keyword {
-  color: var(--violet);
-  font-weight: 500;
-}
-
-.tok-decorator {
-  color: var(--info);
-}
-
-/* ---------- YAML 源码 ---------- */
-
-/* 详情「源码」用的是纯文本行，不再需要成套的 gutter/code 样式；
-   下面这些 tok-* 颜色被测试数据页的 YAML 高亮复用，保留。 */
-
-.tok-key {
-  color: var(--violet);
-}
-
-.tok-string {
-  color: var(--success);
-}
-
-.tok-number,
-.tok-bool {
-  color: var(--warning);
-}
-
-.tok-comment {
-  color: var(--muted-foreground);
-  font-style: italic;
-}
-
-.tok-punct {
-  color: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
 }
 
 /* ---------- AI 面板 ---------- */
@@ -515,10 +489,6 @@ body.case-ai-open [data-sonner-toaster] {
     width: 132px;
     max-width: 132px;
     flex-basis: 132px;
-  }
-
-  .case-root[data-ai-open="true"] .case-sort-label {
-    display: none;
   }
 }
 

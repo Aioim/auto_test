@@ -9,7 +9,7 @@
 //! startup; the first call returns `E_NO_PROVIDER` with the attempted command.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -166,7 +166,7 @@ impl SidecarState {
         }
     }
 
-    fn status(&self) -> Value {
+    pub(crate) fn status(&self) -> Value {
         let guard = match self.inner.lock() {
             Ok(guard) => guard,
             Err(_) => return json!({ "status": "down", "reason": "lock poisoned" }),
@@ -310,7 +310,16 @@ pub async fn rpc(
     let state = app.state::<SidecarState>().inner().clone();
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
     tauri::async_runtime::spawn_blocking(move || {
-        state.call(&app, &method, params.unwrap_or_else(|| json!({})), timeout)
+        let result = state.call(&app, &method, params.unwrap_or_else(|| json!({})), timeout);
+        if let Err(error) = &result {
+            // 打包后没有控制台：失败必须落盘，否则支持人员只能看到前端那一句话。
+            crate::logging::log(
+                "ERROR",
+                "rpc",
+                &format!("{method} 失败：{}（{}）", error.message, error.code),
+            );
+        }
+        result
     })
     .await
     .map_err(|error| {
@@ -351,6 +360,16 @@ struct Launch {
 
 fn spawn(app: &AppHandle) -> Result<Client, RpcError> {
     let launch = resolve_launch(app)?;
+    crate::logging::log(
+        "INFO",
+        "sidecar",
+        &format!(
+            "spawn {} {} (cwd={})",
+            launch.program,
+            launch.args.join(" "),
+            launch.cwd.display()
+        ),
+    );
     let mut command = Command::new(&launch.program);
     command
         .args(&launch.args)
@@ -374,6 +393,15 @@ fn spawn(app: &AppHandle) -> Result<Client, RpcError> {
     }
 
     let mut child = command.spawn().map_err(|error| {
+        crate::logging::log(
+            "ERROR",
+            "sidecar",
+            &format!(
+                "spawn 失败：{} (cwd={})：{error}",
+                launch.program,
+                launch.cwd.display()
+            ),
+        );
         RpcError::new(
             "E_NO_PROVIDER",
             "无法启动 autotest-core sidecar",
@@ -411,11 +439,17 @@ fn spawn(app: &AppHandle) -> Result<Client, RpcError> {
                     Ok(Some(raw)) => raw,
                     Ok(None) => break,
                     Err(error) => {
+                        crate::logging::log("ERROR", "sidecar", &format!("读取 stdout 失败：{error}"));
                         eprintln!("sidecar: 读取 stdout 失败：{error}");
                         break;
                     }
                 };
                 if raw.is_empty() {
+                    crate::logging::log(
+                        "WARN",
+                        "sidecar",
+                        &format!("stdout 行超过 {MAX_STDOUT_LINE_BYTES} 字节，已丢弃"),
+                    );
                     eprintln!(
                         "sidecar: stdout 行超过 {} 字节，已丢弃",
                         MAX_STDOUT_LINE_BYTES
@@ -440,7 +474,14 @@ fn spawn(app: &AppHandle) -> Result<Client, RpcError> {
                             let _ = reader_app.emit("rpc:event", params);
                         }
                     }
-                    Err(error) => eprintln!("sidecar: 非协议 stdout 行：{error}: {line}"),
+                    Err(error) => {
+                        crate::logging::log(
+                            "WARN",
+                            "sidecar",
+                            &format!("非协议 stdout 行：{error}: {line}"),
+                        );
+                        eprintln!("sidecar: 非协议 stdout 行：{error}: {line}");
+                    }
                 }
             }
 
@@ -468,9 +509,22 @@ fn spawn(app: &AppHandle) -> Result<Client, RpcError> {
         std::thread::Builder::new()
             .name("sidecar-stderr".into())
             .spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
-                    eprintln!("sidecar: {line}");
+                // Read bytes and decode lossily: `BufRead::lines` ends the whole
+                // loop on the first invalid UTF-8 byte, which would stop draining
+                // stderr and eventually block the sidecar on a full pipe.
+                let mut reader = BufReader::new(stderr);
+                loop {
+                    let mut raw = Vec::new();
+                    match reader.read_until(b'\n', &mut raw) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let line = String::from_utf8_lossy(&raw);
+                    let line = line.trim_end_matches(['\r', '\n']);
+                    if !line.is_empty() {
+                        crate::logging::log(level_of_sidecar_line(line), "sidecar", line);
+                        eprintln!("sidecar: {line}");
+                    }
                 }
             })
             .ok();
@@ -486,6 +540,30 @@ fn spawn(app: &AppHandle) -> Result<Client, RpcError> {
         pending,
         alive,
     })
+}
+
+/// sidecar 的 stderr 是「一行一个 JSON 对象」（见 `autotest_core/log.py`）。
+/// 宿主日志里单独留一列级别，`grep " ERROR "` 就能捞出失败，不用解析 JSON。
+fn level_of_sidecar_line(line: &str) -> &'static str {
+    if line.contains("\"level\": \"ERROR\"") || line.contains("\"level\":\"ERROR\"") {
+        "ERROR"
+    } else if line.contains("\"level\": \"WARNING\"") || line.contains("\"level\":\"WARNING\"") {
+        "WARN"
+    } else if line.contains("\"level\": \"DEBUG\"") || line.contains("\"level\":\"DEBUG\"") {
+        "DEBUG"
+    } else {
+        "INFO"
+    }
+}
+
+/// 诊断包要显示的启动命令。取不到时返回 `None`（例如打包态路径已失效）。
+pub(crate) fn launch_description(app: &AppHandle) -> Option<Value> {
+    let launch = resolve_launch(app).ok()?;
+    Some(json!({
+        "program": launch.program,
+        "args": launch.args,
+        "cwd": launch.cwd.display().to_string(),
+    }))
 }
 
 /// Resolve the command used to launch the sidecar.
@@ -505,6 +583,20 @@ fn resolve_launch(app: &AppHandle) -> Result<Launch, RpcError> {
         ("PYTHONUTF8".to_string(), "1".to_string()),
         ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
     ];
+    // Packaged builds ship the builtin engine as a resource; point the sidecar
+    // at it so it can register and trust it on start. Development keeps the
+    // repository layout (the sidecar finds `engine/` by walking up).
+    if std::env::var_os("AUTOTEST_BUILTIN_ENGINE").is_none() {
+        if let Ok(resources) = app.path().resource_dir() {
+            let packaged = resources.join("engines").join("builtin-pytest");
+            if packaged.join("autotest.engine.yaml").is_file() {
+                envs.push((
+                    "AUTOTEST_BUILTIN_ENGINE".to_string(),
+                    packaged.display().to_string(),
+                ));
+            }
+        }
+    }
 
     if let Ok(raw) = std::env::var("AUTOTEST_CORE_CMD") {
         let mut parts = split_command_line(&raw);

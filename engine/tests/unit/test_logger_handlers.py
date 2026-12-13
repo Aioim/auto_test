@@ -291,3 +291,12 @@ def test_cleanup_force_still_closes_everything(isolated_factory):
 
     assert id(handler) not in handlers_mod.HandlerFactory._handlers
     assert cast(Any, handler)._closed is True
+
+
+def test_console_stream_avoids_stdout_in_adapter_mode(monkeypatch):
+    """分析器模式下 stdout 是 NDJSON 协议通道：控制台日志必须让到 stderr。"""
+    monkeypatch.delenv("AUTOTEST_ENGINE", raising=False)
+    assert handlers_mod.console_stream() is sys.stdout
+
+    monkeypatch.setenv("AUTOTEST_ENGINE", "1")
+    assert handlers_mod.console_stream() is sys.stderr

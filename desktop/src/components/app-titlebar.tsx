@@ -1,4 +1,4 @@
-import { BellIcon, SparklesIcon } from "lucide-react"
+import { SparklesIcon } from "lucide-react"
 
 import { BrandMark } from "@/components/brand-mark"
 import {
@@ -6,6 +6,7 @@ import {
   type TitleBarAction,
 } from "@/components/window-title-bar"
 import { ProjectSwitcher } from "@/features/projects/components/project-switcher"
+import type { RecentProject } from "@/features/workspace/client"
 
 export type AppTitlebarProps = {
   /** 当前可见页面的 AI 面板 id；项目配置页 / 运行中心没有面板，传 undefined 隐藏入口。 */
@@ -14,7 +15,11 @@ export type AppTitlebarProps = {
   onToggleAi?: () => void
   /** 打开项目配置页（项目下拉里的“管理项目配置”）。 */
   onOpenProjects: () => void
-  onNotify: () => void
+  /** 最近项目列表；读取与打开都在 App，标题栏只负责展示与回调。 */
+  projects: RecentProject[]
+  currentProject: string | null
+  onSelectProject: (path: string, name: string) => void
+  onAddProject: () => void
 }
 
 /**
@@ -29,17 +34,13 @@ export function AppTitlebar({
   aiOpen,
   onToggleAi,
   onOpenProjects,
-  onNotify,
+  projects,
+  currentProject,
+  onSelectProject,
+  onAddProject,
 }: AppTitlebarProps) {
-  const actions: TitleBarAction[] = [
-    {
-      id: "notifications",
-      label: "通知",
-      icon: BellIcon,
-      onSelect: onNotify,
-      indicator: true,
-    },
-  ]
+  // 没有通知中心：标题栏只保留 AI 面板入口，不摆一个永远亮着的铃铛。
+  const actions: TitleBarAction[] = []
 
   if (onToggleAi && aiPanelId) {
     actions.push({
@@ -68,7 +69,13 @@ export function AppTitlebar({
             BETA
           </span>
           <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
-          <ProjectSwitcher onOpenProjects={onOpenProjects} />
+          <ProjectSwitcher
+            recent={projects}
+            current={currentProject}
+            onSelectProject={onSelectProject}
+            onAddProject={onAddProject}
+            onOpenProjects={onOpenProjects}
+          />
         </div>
       }
     />

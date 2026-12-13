@@ -25,7 +25,7 @@ class CliTests(unittest.TestCase):
         completed = run_cli(["--version"], state=self.state)
         self.assertEqual(completed.returncode, 0)
         self.assertIn("autotest-core", completed.stdout)
-        self.assertIn("protocol 2", completed.stdout)
+        self.assertIn("protocol 1", completed.stdout)
 
     def test_script_entrypoint(self) -> None:
         """PyInstaller executes the file directly, without package context."""
@@ -47,14 +47,30 @@ class CliTests(unittest.TestCase):
         methods = json.loads(completed.stdout)
         names = {method["name"] for method in methods}
         self.assertTrue(
-            {"ping", "project.open", "workspace.open", "semantic.cases", "fs.readText", "run.start"} <= names
+            {
+                "ping",
+                "project.open",
+                "project.config.set",
+                "project.roots",
+                "project.scan",
+                "project.paths",
+                "engine.list",
+                "engine.register",
+                "engine.trust",
+                "workspace.open",
+                "workspace.get",
+                "fs.readText",
+                "run.start",
+            }
+            <= names
         )
 
     def test_call_once(self) -> None:
         completed = run_cli(["--call", "ping"], state=self.state)
         self.assertEqual(completed.returncode, 0)
         payload = json.loads(completed.stdout)
-        self.assertEqual(payload["result"]["protocolVersion"], 2)
+        self.assertEqual(payload["result"]["protocolVersion"], 1)
+        self.assertIn("appData", payload["result"])
 
     def test_call_unknown_method(self) -> None:
         completed = run_cli(["--call", "nope"], state=self.state)
@@ -118,7 +134,10 @@ class StdioServerTests(unittest.TestCase):
 
     def test_overlong_line_is_rejected_with_a_protocol_error(self) -> None:
         fake_stdin = SimpleNamespace(buffer=io.BytesIO(b"01234567890\n"))
-        with patch.object(sys, "stdin", fake_stdin), patch("autotest_core.app.MAX_LINE_BYTES", 10):
+        with (
+            patch.object(sys, "stdin", fake_stdin),
+            patch("autotest_core.app.MAX_LINE_BYTES", 10),
+        ):
             self.assertEqual(_read_stdin_line(), OVERLONG_LINE)
 
     def test_invalid_json_only_line(self) -> None:

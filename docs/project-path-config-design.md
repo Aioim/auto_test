@@ -1,5 +1,10 @@
 # 项目路径配置设计
 
+> **已被取代（2026-12）**：本文描述的是「localStorage 项目配置 + Rust 路径自动扫描」模型。
+> 当前实现改为「项目内 `autotest.project.yaml` 声明根 + 引擎注册表解析」，`path_inspect.rs`
+> 已删除；请以 [`sidecar-protocol.md`](sidecar-protocol.md)、[`engine-plugin-solution.md`](engine-plugin-solution.md)
+> 与 [`repository-layout.md`](repository-layout.md) 为准。本文仅保留作历史背景。
+>
 > 实现位置：`desktop/src/features/projects/`
 > 自动识别：`desktop/src-tauri/src/path_inspect.rs`
 > 规则单测：`desktop/tests/project-path-rules.test.ts`、`desktop/tests/project-store.test.ts`

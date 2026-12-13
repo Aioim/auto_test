@@ -1,5 +1,11 @@
 # 运行中心页面
 
+> **历史文档（v1，已废弃）**：v1 的 Allure 结果目录聚合、`semantic/runs.py` 包装与
+> `run-index` 生成脚本都已删除。现行运行中心读宿主运行账本：
+> `workspace.runs` / `run.history`（生产者 `desktop/sidecar/autotest_core/results/index.py`），
+> 结果来自引擎的 junit 解析 + join，契约见 `docs/sidecar-protocol.md` §4.6。
+> 本文仅保留当时的聚合口径与 UI 决策作为背景，不要再按它实现。
+
 > 目标：把 `engine/output/allure-results` 里真实存在的结果聚合成「一次运行」，
 > 回答「这次跑了多少、哪里失败、为什么跳过、慢在哪、怎么重跑」，不做假运行记录。
 

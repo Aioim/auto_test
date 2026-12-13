@@ -1,23 +1,23 @@
 /**
- * 附件按需读取。
+ * 按需读取运行附件。
  *
- * 快照里只放附件元信息与文本内容：e2e 截图可能有几 MB，base64 内联会让每次
- * IPC 都跟着膨胀。图片在用户点开时才通过 sidecar 的 `run.attachment` 读原
- * 文件；非 Tauri 环境（单测、纯 Vite 预览）返回 null，调用方显示「无法预览」。
+ * 账本里只存附件元信息；图片/二进制在用户点开时才通过 `run.attachment` 读原
+ * 文件（`reference` 模式由 sidecar 按账本记录的目录回落）。没有 runId 的旧运行
+ * 无法读取，调用方显示「无法预览」。
  */
 
-import { readAttachment, type AttachmentData } from "@/features/workspace/client"
+import { runAttachment, type AttachmentData } from "@/features/workspace/client"
 
 export type { AttachmentData }
 
-/** 读取结果目录下的一个附件；失败或没有数据通道时返回 null。 */
-export async function loadAttachmentData(
-  dir: string,
+/** 读取一次运行的附件；失败或没有数据通道时返回 null。 */
+export async function loadRunAttachment(
+  runId: string | null,
   source: string
 ): Promise<AttachmentData | null> {
-  if (!dir || !source) return null
+  if (!runId || !source) return null
   try {
-    const payload = await readAttachment(dir, source)
+    const payload = await runAttachment(runId, source)
     return payload?.base64 ? payload : null
   } catch {
     return null
@@ -27,4 +27,11 @@ export async function loadAttachmentData(
 export function attachmentDataUrl(data: AttachmentData): string {
   const mime = data.mime || "application/octet-stream"
   return `data:${mime};base64,${data.base64}`
+}
+
+/** 把 base64 附件解码成文本；二进制内容按 UTF-8 尽力解码。 */
+export function decodeAttachmentText(data: AttachmentData): string {
+  const binary = atob(data.base64)
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+  return new TextDecoder().decode(bytes)
 }

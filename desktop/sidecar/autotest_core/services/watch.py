@@ -41,6 +41,9 @@ DEFAULT_EXCLUDE_DIRS = frozenset(
         ".git",
         "node_modules",
         ".browser_cache",
+        ".tmp",
+        # 项目配置的生成物与编辑备份都在这里：不是测试数据。
+        ".autotest",
     }
 )
 
@@ -55,6 +58,9 @@ class WatchSpec:
     include_names: tuple[str, ...] = ()
     exact_files: tuple[str, ...] = ()
     include_prefixes: tuple[str, ...] = ()
+    #: Walk only these subdirectories of ``root`` instead of the whole tree.
+    #: Paths stay relative to ``root`` so invalidation is unchanged.
+    subdirs: tuple[str, ...] = ()
     exclude_dirs: frozenset[str] = DEFAULT_EXCLUDE_DIRS
     max_entries: int = DEFAULT_MAX_ENTRIES
 
@@ -66,6 +72,7 @@ class WatchSpec:
             "includeNames": list(self.include_names),
             "exactFiles": list(self.exact_files),
             "includePrefixes": list(self.include_prefixes),
+            "subdirs": list(self.subdirs),
         }
 
 
@@ -272,13 +279,13 @@ class PollingWatcher:
         files: dict[str, tuple[int, int]] = {}
         truncated = False
 
-        def add(relative: str) -> bool:
+        def add(relative: str, info: os.stat_result | None = None) -> bool:
             nonlocal truncated
-            target = spec.root / relative
-            try:
-                info = target.stat()
-            except OSError:
-                return True
+            if info is None:
+                try:
+                    info = (spec.root / relative).stat()
+                except OSError:
+                    return True
             if not stat_module.S_ISREG(info.st_mode):
                 return True
             files[relative] = (info.st_mtime_ns, info.st_size)
@@ -290,16 +297,21 @@ class PollingWatcher:
         for relative in spec.exact_files:
             add(relative)
         for prefix in spec.include_prefixes:
-            self._walk(spec, spec.root / prefix, files, add)
-            if len(files) > spec.max_entries:
+            if self._walk(spec, spec.root / prefix, files, add):
+                truncated = True
+                break
+        for subdir in spec.subdirs:
+            if self._walk(spec, spec.root / subdir, files, add):
                 truncated = True
                 break
 
-        walk_root = bool((spec.extensions or spec.include_names or not spec.exact_files) and not spec.include_prefixes)
+        walk_root = bool(
+            (spec.extensions or spec.include_names or not spec.exact_files)
+            and not spec.include_prefixes
+            and not spec.subdirs
+        )
         if walk_root and not truncated:
-            self._walk(spec, spec.root, files, add)
-            if len(files) > spec.max_entries:
-                truncated = True
+            truncated = self._walk(spec, spec.root, files, add)
         return files, truncated
 
     def _walk(
@@ -308,28 +320,47 @@ class PollingWatcher:
         base: Path,
         files: dict[str, tuple[int, int]],
         add: Callable[[str], bool],
-    ) -> None:
+    ) -> bool:
+        """Walk ``base`` and record ``(relative, (mtime_ns, size))``; True = truncated.
+
+        The hot loop avoids ``pathlib`` on purpose: at 10k files the per-file
+        ``Path`` construction + ``relative_to`` + fresh extension tuple cost
+        more than the ``stat`` itself, and the watcher pays it every poll.
+        """
         if not base.exists():
-            return
+            return False
         if base.is_file():
             relative = base.relative_to(spec.root).as_posix()
             if self._matches(spec, relative):
                 add(relative)
-            return
-        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
-            if len(files) > spec.max_entries:
-                return
+            return False
+        root = os.path.abspath(str(spec.root))
+        walk_base = os.path.abspath(str(base))
+        extensions = tuple(ext.lower() for ext in spec.extensions)
+        patterns = spec.include_names
+        for dirpath, dirnames, filenames in os.walk(walk_base, followlinks=False):
             dirnames[:] = [name for name in dirnames if name not in spec.exclude_dirs and not name.startswith("~$")]
+            prefix = dirpath[len(root) :].replace("\\", "/").strip("/")
             for name in filenames:
-                path = Path(dirpath) / name
+                relative = f"{prefix}/{name}" if prefix else name
+                if patterns:
+                    if not any(fnmatch.fnmatch(name, pattern) for pattern in patterns):
+                        continue
+                elif extensions and not relative.lower().endswith(extensions):
+                    # No extension filter means "every file" (used by the
+                    # results-directory prefix spec); the old unconditional
+                    # ``endswith(())`` check made that spec match nothing.
+                    continue
                 try:
-                    relative = path.relative_to(spec.root).as_posix()
-                except ValueError:
+                    info = os.stat(os.path.join(dirpath, name))
+                except OSError:
                     continue
-                if not self._matches(spec, relative):
+                if not stat_module.S_ISREG(info.st_mode):
                     continue
-                if not add(relative):
-                    return
+                files[relative] = (info.st_mtime_ns, info.st_size)
+                if len(files) > spec.max_entries:
+                    return True
+        return False
 
     @staticmethod
     def _matches(spec: WatchSpec, relative: str) -> bool:

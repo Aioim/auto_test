@@ -20,8 +20,6 @@ import {
 } from "lucide-react"
 
 import { GitStateBadge } from "../../git/components/git-badge"
-import { buildGroupYaml } from "../lib/yaml-source"
-import { secretFields } from "../lib/data-issues"
 import type { DataGroup, DataSourceFilter, DetailTab } from "../types"
 import {
   FormTag,
@@ -97,6 +95,8 @@ export type DataDetailPanelProps = {
   onNext: () => void
   reveal: boolean
   onCopy: (text: string, message: string) => void
+  /** Copies the group YAML; rows are lazy-loaded by the page. */
+  onCopyYaml: (group: DataGroup, reveal: boolean) => void
   /** 从「引用测试」卡片跳到用例管理里的该条用例；不传则卡片不可点。 */
   onOpenCase?: (caseId: string) => void
 }
@@ -114,6 +114,7 @@ export function DataDetailPanel({
   onNext,
   reveal,
   onCopy,
+  onCopyYaml,
   onOpenCase,
 }: DataDetailPanelProps) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
@@ -133,7 +134,8 @@ export function DataDetailPanel({
 
   const countOf = (key: DetailTab): number | null => {
     if (!group) return null
-    if (key === "bindings") return group.bindings.length
+    // 引用关系由引擎提供时才显示计数；否则 0 会被读成「没有测试引用」。
+    if (key === "bindings") return group.bindingsKnown ? group.bindings.length : null
     if (key === "history") return group.git?.history.length ?? 0
     return null
   }
@@ -187,8 +189,8 @@ export function DataDetailPanel({
               )}
               <FormTag form={group.form} />
               <SourceChips sources={group.sources} active={env} />
-              {secretFields(group).length ? <SecretTag /> : null}
-              {group.bindings.length ? null : <OrphanTag />}
+              {group.secretPaths.length ? <SecretTag /> : null}
+              {group.bindingsKnown && !group.bindings.length ? <OrphanTag /> : null}
             </div>
 
             <div className="mt-1.5 mb-1 flex min-w-0 items-center gap-1">
@@ -202,14 +204,7 @@ export function DataDetailPanel({
                 type="button"
                 aria-label="复制 YAML 片段"
                 title={reveal ? "复制 YAML（含凭据原文）" : "复制 YAML（凭据已遮罩）"}
-                onClick={() =>
-                  onCopy(
-                    buildGroupYaml(group, { reveal }),
-                    reveal
-                      ? "已复制 YAML（含凭据原文）"
-                      : "已复制 YAML（凭据已遮罩）"
-                  )
-                }
+                onClick={() => onCopyYaml(group, reveal)}
                 className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
               >
                 <FileTextIcon className="size-3" aria-hidden="true" />

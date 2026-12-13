@@ -3,7 +3,7 @@ import type { DataSourceFilter, DataSourceKey } from "../types"
 /**
  * 数据来源环境。
  *
- * 值来自 `engine/environments/*.yaml`（base 是共享基础配置，不是运行目标）。
+ * 值来自项目根下的 `environments/*.yaml`（base 是共享基础配置，不是运行目标）。
  * 真实业务里同一份 YAML 可能只在某个库里有对应数据，所以页面把环境保留为
  * 「数据来源」维度：切换环境 = 看该环境可取的测试数据，而不是伪造版本/基线。
  */
@@ -25,7 +25,7 @@ export const DATA_SOURCES: DataSourceMeta[] = [
     label: "beta",
     name: "测试环境",
     host: "api-dev.example.com",
-    config: "engine/environments/beta.yaml",
+    config: "environments/beta.yaml",
     write: true,
     note: "可写 · 新建数据默认落在这里",
   },
@@ -34,7 +34,7 @@ export const DATA_SOURCES: DataSourceMeta[] = [
     label: "alpha",
     name: "预发环境",
     host: "api-staging.example.com",
-    config: "engine/environments/alpha.yaml",
+    config: "environments/alpha.yaml",
     write: true,
     note: "可写 · 接近生产的回归数据",
   },
@@ -43,7 +43,7 @@ export const DATA_SOURCES: DataSourceMeta[] = [
     label: "prod",
     name: "生产环境",
     host: "api.example.com",
-    config: "engine/environments/prod.yaml",
+    config: "environments/prod.yaml",
     write: false,
     note: "只读 · 禁止 UI 自动化，仅限读取接口数据",
   },

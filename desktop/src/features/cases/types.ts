@@ -2,7 +2,7 @@
  * 用例管理页的领域类型。
  *
  * 一行 = 一个 pytest nodeid。数据不是手写的演示值，而是 sidecar 的
- * `semantic.cases` 投影：pytest 收集的事实按文件缓存，并合并最近一次运行结果。
+ * `workspace.get(cases)` 投影：pytest 收集的事实按文件缓存，并合并最近一次运行结果。
  *
  * Git 状态不写进 case 行：同一文件的多条用例共享文件级状态，运行时按文件查
  * `features/git` 的注册表即可。
@@ -40,7 +40,6 @@ export type CaseQuick =
 /** 可作为按钮/筛选展示的 quick，不含 none。 */
 export type CaseQuickFilter = Exclude<CaseQuick, "none">
 
-export type SortKey = "order" | "title" | "file" | "duration" | "commit"
 /** 右侧常驻详情面板的页签；源码由左侧代码面板承担，数据 / 执行 / Git 各自独立。 */
 export type DetailTab = "data" | "run" | "history"
 export type BoundFilter = "any" | "bound" | "unbound"
@@ -63,7 +62,7 @@ export interface CaseRun {
   message: string | null
 }
 
-/** 用例行；字段与 sidecar `semantic.cases` 的行一致。 */
+/** 用例行；字段与 sidecar `workspace.get(cases)` 还原出的行一致。 */
 export interface CaseRow {
   id: string
   /** 相对 `engine/` 的路径，例如 `tests/unit/test_cache_utils.py`。 */
@@ -84,6 +83,8 @@ export interface CaseRow {
   severity: string | null
   /** 仅静态可判定的跳过条件。 */
   skip: CaseSkip | null
+  /** 引擎 `run.start` 的目标；null 表示用 `id` 本身作为目标。 */
+  runTarget: string | null
   data: CaseDataBinding | null
   fixtures: string[]
   decorators: string[]
@@ -127,7 +128,6 @@ export interface CaseFilters {
   skipKinds: SkipKind[]
   bound: BoundFilter
   git: GitFilter[]
-  sort: SortKey
 }
 
 export interface CaseCounts {
@@ -159,15 +159,10 @@ export interface TreeDirNode {
   files: TreeFileNode[]
 }
 
-/** 索引元信息：页头的"来源"与生成命令都来自这里。 */
+/** 索引元信息：只保留 v2 投影真实提供的计数。 */
 export interface CaseIndexMeta {
-  generatedAt: string
-  env: string
   fileCount: number
   caseCount: number
-  pytest: string
-  command: string
-  hasRun: boolean
 }
 
 /** AI 消息中的行内富文本；避免 dangerouslySetInnerHTML。 */

@@ -112,6 +112,9 @@ export function PaneResizer({
     )
   }
 
+  // 分隔条不进 Tab 序：它只有 6px 宽、没有可见的控件外观，Tab 停在这里
+  // 用户看不到任何「切了控件」的反馈，只会觉得 Tab 没响应、还得多按一次。
+  // 鼠标按下仍会聚焦（见 onPointerDown），聚焦后 ←/→ 照样能调宽。
   return (
     <div
       role="separator"
@@ -119,7 +122,7 @@ export function PaneResizer({
       aria-label={label}
       aria-valuemin={min}
       aria-valuenow={value}
-      tabIndex={0}
+      tabIndex={-1}
       title="拖动调整宽度，双击恢复默认"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

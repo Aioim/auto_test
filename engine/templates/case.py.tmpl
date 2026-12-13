@@ -1,0 +1,25 @@
+"""Template used by ``cases.create`` for the builtin pytest engine.
+
+Placeholders are substituted from the manifest's ``authoring.create[].fields``
+plus the derived ``name``/``title``. Keep it valid Python (``cases.create``
+validates the rendered text before writing).
+"""
+
+from __future__ import annotations
+
+import allure
+import pytest
+
+
+@allure.feature("{module}")
+@allure.title("{title}")
+def test_{name}() -> None:
+    """{title}"""
+    with allure.step("准备"):
+        pass
+
+    with allure.step("执行"):
+        pytest.skip("TODO: 实现用例")
+
+    with allure.step("校验"):
+        pass

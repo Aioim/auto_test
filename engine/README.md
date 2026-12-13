@@ -340,10 +340,9 @@ python scripts/log_monitor.py --log-dir ./logs
 | 脚本 | 输出 | 用途 |
 |------|------|------|
 | `scripts/semantic_worker.py` | JSON（`--request` / `--out`） | 语义 provider worker：`cases` / `data` / `dataMeta` / `junit` / `git` / `runs` 单元 |
-| `scripts/export_run_index.py` | `RunIndex`（JSON 调试） | Allure 聚合；sidecar 的 `semantic.runs` 直接复用 `build_index()` |
+| `scripts/export_run_index.py` | `RunIndex`（JSON 调试） | Allure 聚合；脚本自包含（自带 `build_index()`），运行中心的数据由 sidecar 账本产出 |
 | `scripts/semantic/cases.py` | units | pytest 收集 + AST 行号/绑定，一个测试文件一条 unit |
 | `scripts/semantic/data.py` | units | YAML group + group-meta 解析 |
-| `scripts/semantic/git.py` | unit | 本地 Git 文件状态 |
 | `scripts/semantic/junit.py` | unit | 最近 junit → `lastRun` |
 
 ```bash
@@ -361,6 +360,9 @@ cd engine
 - 失败时同一文件写 `{error: {code, stage, message, detail}}` 并以非 0 退出。
 - 源的单一实现：用例/数据/Git/运行聚合都在 `scripts/semantic` 与 `export_run_index.py`，sidecar 只做缓存与增量。
 - 扫描跳过 `*副本*.yaml|yml`、去除 BOM；`yaml_data` 标记可打在类或函数上。
+- 分析器的 YAML 后端：项目环境有 PyYAML 就用它（可选 libyaml），只有 pytest 时退回
+  `scripts/semantic/yaml_min.py` 的标准库子集解析器；块标量/锚点会按文件报错，不会让
+  `hello` 之前的导入失败。
 - 数据组的 `desc` / `sources` 是人工判断，放在 `test_data/group-meta.yaml`，键为 `相对 test_cases 的路径#group`；缺失条目只降级，不报错。
 - 刷新不执行用例，`lastRun` 优先取 junit，其次继承 `engine/.tmp/snapshot-last-run.json`。
 - 桌面端的 sidecar（`desktop/sidecar`）通过子进程调用上述脚本；协议与方法表见

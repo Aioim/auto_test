@@ -208,7 +208,7 @@ export function CaseAiPanel({
           <span className="truncate">{contextLabel}</span>
         </span>
         <span className="inline-flex h-5 items-center rounded-full bg-muted px-1.5 font-mono text-xs text-muted-foreground">
-          {facts.env}
+          v2 · {facts.total}
         </span>
       </div>
 

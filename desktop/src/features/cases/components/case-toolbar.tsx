@@ -1,8 +1,10 @@
 /**
- * 用例工具栏：搜索、标记、跳过原因、数据绑定、排序。
+ * 用例工具栏：搜索、标记、跳过原因、数据绑定。
  *
  * 资产 tab（全部 / 业务标签 / 示例 / 框架自测）已移除：它们的计数与用例总数在
  * 左侧导航和表格里都能看到，留在标题行只会挤掉搜索与筛选。
+ *
+ * 排序入口已全部移除：行序固定按文件顺序，表头「用例」只是标题、不可点排。
  *
  * 工具栏不再自己占一行：它被塞进页头，与「用例管理」标题同排。
  * 已生效的筛选项单独由 `CaseFacetBar` 画在标题行下面，只有存在筛选时才占高度。
@@ -11,7 +13,6 @@
 import * as React from "react"
 import { cn } from "cn"
 import {
-  ArrowUpDownIcon,
   ChevronDownIcon,
   FilterIcon,
   SearchIcon,
@@ -25,13 +26,11 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 
-import { BOUND_LABEL, QUICK_META, SORT_LABEL, SORT_ORDER } from "../data/case-labels"
+import { BOUND_LABEL, QUICK_META } from "../data/case-labels"
 import {
   GIT_FILTER_LABEL,
   GIT_FILTER_ORDER,
@@ -47,7 +46,6 @@ import type {
   CaseFilters,
   CaseQuick,
   SkipKind,
-  SortKey,
 } from "../types"
 
 const toolbarButton =
@@ -77,8 +75,7 @@ export type CaseToolbarProps = {
   onToggleGit: (filter: GitFilter) => void
   onBoundChange: (bound: BoundFilter) => void
   onClearFacets: () => void
-  onSortChange: (sort: SortKey) => void
-  /** 工具栏最右的额外入口（刷新按钮），与数据页保持同一位置。 */
+  /** 工具栏最右的额外入口（新建 / 停止运行），与数据页保持同一位置。 */
   trailing?: React.ReactNode
 }
 
@@ -96,7 +93,6 @@ export function CaseToolbar({
   onToggleGit,
   onBoundChange,
   onClearFacets,
-  onSortChange,
   trailing,
 }: CaseToolbarProps) {
   const [filterOpen, setFilterOpen] = React.useState(false)
@@ -313,41 +309,6 @@ export function CaseToolbar({
           </div>
         </PopoverContent>
       </Popover>
-
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button type="button" className={toolbarButton}>
-            <ArrowUpDownIcon
-              className="size-3.5 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <span className="case-sort-label max-w-[62px] truncate">
-              {SORT_LABEL[filters.sort]}
-            </span>
-            <ChevronDownIcon
-              className="size-3 text-muted-foreground/60"
-              aria-hidden="true"
-            />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-44">
-          <DropdownMenuLabel>排序方式</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={filters.sort}
-            onValueChange={(value) => onSortChange(value as SortKey)}
-          >
-            {SORT_ORDER.map((sort) => (
-              <DropdownMenuRadioItem
-                key={sort}
-                value={sort}
-                className="h-7 text-xs"
-              >
-                {SORT_LABEL[sort]}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
 
       {trailing}
     </div>

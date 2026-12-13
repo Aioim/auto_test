@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autotest.local/schemas/v2/case.schema.json",
+  "title": "AutoTest Case v2",
+  "description": "One test case as analyzed by an engine. key is unique across an analysis; resultKeys feed the result join.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["key", "title"],
+  "properties": {
+    "key": { "type": "string", "minLength": 1, "maxLength": 1024 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "locator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uri"],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^(?!/)(?!.*\\\\)(?!.*(^|/)\\.\\.(/|$)).+$"
+        },
+        "line": { "type": "integer", "minimum": 0 },
+        "endLine": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "resultKeys": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Candidate ids from result files: junit:<classname>#<name>, allure:<fullName>, ctrf:<suite>#<name>."
+    },
+    "runTarget": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Engine-defined target used when execution.targets.mode is case."
+    },
+    "traits": {
+      "type": "object",
+      "description": "Open engine-defined attributes (framework, suite, tags, params, owner, ...)."
+    }
+  }
+}

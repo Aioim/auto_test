@@ -67,11 +67,17 @@ class PollingWatcherTests(unittest.TestCase):
 
         path = self._write("tests/unit/test_a.py", "a-longer")
         changed = watcher.poll_once()
-        self.assertEqual([(change.path, change.kind) for change in changed], [("tests/unit/test_a.py", "changed")])
+        self.assertEqual(
+            [(change.path, change.kind) for change in changed],
+            [("tests/unit/test_a.py", "changed")],
+        )
 
         path.unlink()
         deleted = watcher.poll_once()
-        self.assertEqual([(change.path, change.kind) for change in deleted], [("tests/unit/test_a.py", "deleted")])
+        self.assertEqual(
+            [(change.path, change.kind) for change in deleted],
+            [("tests/unit/test_a.py", "deleted")],
+        )
 
     def test_ignored_directories_and_extensions(self) -> None:
         watcher = self._watcher([self._spec()])
@@ -130,6 +136,16 @@ class PollingWatcherTests(unittest.TestCase):
         self.assertEqual(sorted(change.path for change in changes), ["a.py", "b.py"])
         self.assertEqual(watcher.status()["seq"], 1)
         self.assertEqual(watcher.drain(), ([], False))
+
+    def test_subdir_spec_walks_only_that_subtree(self) -> None:
+        watcher = self._watcher([self._spec(subdirs=("tests",))])
+        self._write("tests/unit/test_ok.py", "ok")
+        self._write("tests/unit/notes.txt", "ignored")
+        self._write("src/test_outside.py", "outside")
+
+        changes = watcher.poll_once()
+
+        self.assertEqual([change.path for change in changes], ["tests/unit/test_ok.py"])
 
     def test_pending_truncation(self) -> None:
         watcher = self._watcher([self._spec()], max_pending=2)

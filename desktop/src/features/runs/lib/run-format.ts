@@ -82,7 +82,7 @@ export type Tone = "ok" | "bad" | "warn" | "info" | "muted"
 export function runTone(run: Run): Tone {
   if (run.status === "failed") return "bad"
   if (run.status === "running") return "info"
-  if (run.status === "passed") return run.totals.failed > 0 ? "bad" : "ok"
+  if (run.status === "passed") return run.counts.failed > 0 ? "bad" : "ok"
   return "muted"
 }
 
@@ -107,7 +107,7 @@ export function skipReason(message: string | null): string {
   return message.replace(/^Skipped:\s*/i, "").trim()
 }
 
-/** 失败信息取第一段：Allure 的 trace 是整段调用栈，列表只需要结论。 */
+/** 失败信息取第一段：账本 trace 是整段调用栈，列表只需要结论。 */
 export function shortMessage(message: string | null, limit = 120): string {
   if (!message) return ""
   const line = message.split("\n").find((item) => item.trim()) ?? ""
@@ -131,15 +131,13 @@ export function rootsOf(run: Run): string[] {
 }
 
 /**
- * 等价重跑命令。
+ * 重跑命令。
  *
- * Allure 不记录原始命令，这里按本次涉及的目录重建一条；页面会明确标注
- * 「等价命令」而不是「原始命令」，不把推断说成事实。
+ * 账本记录了引擎真实执行的 argv（`run.command`），直接用它；导入或 Executor
+ * 模式的运行没有 argv，返回空串，由页面显示「未记录」而不是编造一条命令。
  */
 export function rerunCommand(run: Run): string {
-  const roots = rootsOf(run)
-  const target = roots.length ? roots.join(" ") : "tests"
-  return `cd engine; .venv\\Scripts\\python -m pytest ${target} --alluredir=output/allure-results`
+  return run.command ?? ""
 }
 
 /** 按跳过原因聚合，页面「需要关注」用它。 */
@@ -169,5 +167,5 @@ export function countSteps(steps: RunStep[]): number {
 
 /** `519 / 536 通过`，侧栏最近运行用。 */
 export function runSummaryLine(run: Run): string {
-  return `${run.totals.passed}/${run.totals.total} 通过 · ${formatDuration(run.durationMs)}`
+  return `${run.counts.passed}/${run.counts.total} 通过 · ${formatDuration(run.durationMs)}`
 }

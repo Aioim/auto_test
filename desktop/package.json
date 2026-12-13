@@ -2,27 +2,35 @@
   "name": "autotest-desktop",
   "private": true,
   "version": "0.1.0",
-  "description": "AutoTest Desktop — Tauri + React + shadcn/ui client",
+  "description": "AutoTest Desktop 鈥?Tauri + React + shadcn/ui client",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --noEmit",
     "lint": "oxlint",
-    "test:projects": "node --experimental-strip-types tests/project-path-rules.test.ts && node --experimental-strip-types tests/project-store.test.ts",
     "test:runs": "node --experimental-strip-types tests/run-center.test.ts",
-    "test:workspace": "node --experimental-strip-types tests/workspace-store.test.ts && node --experimental-strip-types tests/file-source.test.ts",
-    "test:catalog": "node --experimental-strip-types tests/data-validation.test.ts",
-    "check": "npm run typecheck && npm run lint && npm run test:projects && npm run test:runs && npm run test:workspace && npm run test:catalog && npm run build",
+    "test:workspace": "node --experimental-strip-types tests/workspace-store.test.ts && node --experimental-strip-types tests/file-source.test.ts && node --experimental-strip-types tests/v2-projection.test.ts",
+    "test:editing": "node --experimental-strip-types tests/edit-state.test.ts && node --experimental-strip-types tests/save-queue.test.ts && node --experimental-strip-types tests/session.test.ts && node --experimental-strip-types tests/editor-setup.test.ts && node --experimental-strip-types tests/flush-registry.test.ts",
+    "test:catalog": "node --experimental-strip-types tests/data-validation.test.ts && node --experimental-strip-types tests/data-index.test.ts && node --experimental-strip-types tests/tree-rows.test.ts && node --experimental-strip-types tests/case-tree-rows.test.ts && node --experimental-strip-types tests/create-form.test.ts && node --experimental-strip-types tests/case-empty.test.ts && node --experimental-strip-types tests/yaml-source.test.ts && node --experimental-strip-types tests/active-group.test.ts",
+    "test:projects": "node --experimental-strip-types tests/project-view.test.ts && node --experimental-strip-types tests/add-project.test.ts",
+    "check": "npm run typecheck && npm run lint && npm run test:runs && npm run test:workspace && npm run test:editing && npm run test:catalog && npm run test:projects && npm run build",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev --config .tauri-dev-config.json",
     "tauri:build": "tauri build"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-yaml": "^6.1.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
     "@fontsource-variable/geist": "^5.3.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/plugin-dialog": "2.8.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "lucide-react": "^1.88.0",
@@ -42,6 +50,6 @@
     "@vitejs/plugin-react": "^6.3.0",
     "oxlint": "^1.94.0",
     "typescript": "~7.0.2",
-    "vite": "^8.4.0"
+    "vite": "^8.4.2"
   }
 }

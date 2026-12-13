@@ -1,0 +1,52 @@
+schemaVersion: 2
+id: "java-junit5"
+name: "JUnit 5"
+version: "1.0.0"
+kind: "project"
+protocol: "2.1"
+
+language:
+  id: "java"
+  extensions: [".java"]
+  testPatterns: ["**/src/test/**/*.java"]
+  dataPatterns: ["**/src/test/resources/**"]
+
+runtime:
+  kind: "java"
+  tools:
+    - { name: "java", probe: ["java", "-version"], minVersion: "17" }
+
+execution:
+  mode: "command"
+  cwd: "."
+  argv: ["mvn", "-q", "test"]
+  targets:
+    mode: "case"
+    argv: ["-Dtest={targets}"]
+    join: ","
+    default: []
+  results:
+    format: "junit"
+    dir: "target/surefire-reports"
+    clean: "run"
+    artifacts: "copy"
+    join: ["key", "resultKeys", "title"]
+
+analysis:
+  adapter:
+    command: ["python", "analyzer.py"]
+    cwd: "."
+  provides: ["cases"]
+  schema: 1
+  globalInputs: ["pom.xml", "build.gradle", "build.gradle.kts", "**/src/test/**/Base*.java"]
+  extensions: [".java"]
+
+authoring:
+  roots:
+    - { rootKind: "testCase", include: ["**/src/test/**/*.java"] }
+  validate: { level: "syntax", timeoutSec: 10 }
+  create: []
+
+watch:
+  extensions: [".java"]
+  ignore: ["**/target/**", "**/build/**", "**/.gradle/**"]

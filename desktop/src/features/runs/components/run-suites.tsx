@@ -39,10 +39,10 @@ export function RunSuites({
       <div className="flex flex-none flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-[11px] text-muted-foreground/70">
         <span>
           共 <b className="font-medium text-foreground/80">{suites.length}</b> 个套件 ·{" "}
-          {run.totals.total} 条用例
+          {run.counts.total} 条用例
         </span>
         <span className="text-muted-foreground/40">·</span>
-        <span>套件耗时取墙钟跨度（max stop − min start）</span>
+        <span>套件耗时是该文件内用例耗时之和</span>
         <div className="ml-auto flex items-center gap-0.5 rounded-md border border-border bg-muted/40 p-0.5">
           {(
             [

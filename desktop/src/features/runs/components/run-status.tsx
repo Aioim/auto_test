@@ -85,7 +85,7 @@ export function RunStatusChip({
   run: Run
   className?: string
 }) {
-  const tone = run.status === "failed" || run.totals.failed > 0 ? "bad" : run.status === "passed" ? "ok" : run.status === "running" ? "info" : "muted"
+  const tone = run.status === "failed" || run.counts.failed > 0 ? "bad" : run.status === "passed" ? "ok" : run.status === "running" ? "info" : "muted"
   return (
     <span
       className={cn(
@@ -96,8 +96,8 @@ export function RunStatusChip({
     >
       <RunStatusIcon status={run.status} className="size-3" />
       {RUN_STATUS_LABEL[run.status]}
-      {run.totals.skipped > 0 && run.status === "passed"
-        ? ` · ${run.totals.skipped} 跳过`
+      {run.counts.skipped > 0 && run.status === "passed"
+        ? ` · ${run.counts.skipped} 跳过`
         : ""}
     </span>
   )

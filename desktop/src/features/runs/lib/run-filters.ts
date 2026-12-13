@@ -27,8 +27,8 @@ export const RUN_SORT_LABEL: Record<RunSort, string> = {
 
 export function matchesRunTab(run: Run, tab: RunTab): boolean {
   if (tab === "all") return true
-  if (tab === "passed") return run.status === "passed" && run.totals.failed === 0
-  if (tab === "failed") return run.status === "failed" || run.totals.failed > 0
+  if (tab === "passed") return run.status === "passed" && run.counts.failed === 0
+  if (tab === "failed") return run.status === "failed" || run.counts.failed > 0
   return run.status === "running"
 }
 
@@ -36,8 +36,8 @@ export function runTabCounts(runs: Run[]): Record<RunTab, number> {
   const counts: Record<RunTab, number> = { all: runs.length, passed: 0, failed: 0, running: 0 }
   for (const run of runs) {
     if (run.status === "running") counts.running += 1
-    if (run.status === "failed" || run.totals.failed > 0) counts.failed += 1
-    if (run.status === "passed" && run.totals.failed === 0) counts.passed += 1
+    if (run.status === "failed" || run.counts.failed > 0) counts.failed += 1
+    if (run.status === "passed" && run.counts.failed === 0) counts.passed += 1
   }
   return counts
 }
@@ -67,7 +67,7 @@ export function sortRuns(runs: Run[], sort: RunSort): Run[] {
     return ordered
   }
   if (sort === "failures") {
-    ordered.sort((left, right) => right.totals.failed - left.totals.failed)
+    ordered.sort((left, right) => right.counts.failed - left.counts.failed)
     return ordered
   }
   ordered.sort((left, right) => right.startedAt.localeCompare(left.startedAt))

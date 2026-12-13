@@ -95,29 +95,29 @@ export function RunList({
 
                   <div className="mt-1.5 flex min-w-0 items-center gap-2 text-[11px] tabular-nums">
                     <span className="inline-flex items-center gap-0.5 text-success">
-                      ✓ {run.totals.passed}
+                      ✓ {run.counts.passed}
                     </span>
                     <span
                       className={cn(
                         "inline-flex items-center gap-0.5",
-                        run.totals.failed > 0
+                        run.counts.failed > 0
                           ? "text-critical"
                           : "text-muted-foreground/50"
                       )}
                     >
                       <CircleXIcon className="size-2.5" aria-hidden="true" />
-                      {run.totals.failed}
+                      {run.counts.failed}
                     </span>
                     <span
                       className={cn(
                         "inline-flex items-center gap-0.5",
-                        run.totals.skipped > 0
+                        run.counts.skipped > 0
                           ? "text-warning"
                           : "text-muted-foreground/50"
                       )}
                     >
                       <CircleMinusIcon className="size-2.5" aria-hidden="true" />
-                      {run.totals.skipped}
+                      {run.counts.skipped}
                     </span>
                     <span className="ml-auto shrink-0 text-muted-foreground/50">
                       第 {run.index} 次 · {RUN_STATUS_LABEL[run.status]}
@@ -127,19 +127,19 @@ export function RunList({
                   <div
                     className="run-card-bar"
                     role="img"
-                    aria-label={`${run.totals.passed} 通过 / ${run.totals.failed} 失败 / ${run.totals.skipped} 跳过`}
+                    aria-label={`${run.counts.passed} 通过 / ${run.counts.failed} 失败 / ${run.counts.skipped} 跳过`}
                   >
                     <span
                       className="run-card-bar-pass"
-                      style={{ width: segmentWidth(run.totals.passed, run.totals.total) }}
+                      style={{ width: segmentWidth(run.counts.passed, run.counts.total) }}
                     />
                     <span
                       className="run-card-bar-fail"
-                      style={{ width: segmentWidth(run.totals.failed, run.totals.total) }}
+                      style={{ width: segmentWidth(run.counts.failed, run.counts.total) }}
                     />
                     <span
                       className="run-card-bar-skip"
-                      style={{ width: segmentWidth(run.totals.skipped, run.totals.total) }}
+                      style={{ width: segmentWidth(run.counts.skipped, run.counts.total) }}
                     />
                   </div>
                 </button>

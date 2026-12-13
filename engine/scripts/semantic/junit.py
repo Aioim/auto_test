@@ -4,6 +4,8 @@ The unit exposes ``{results: {key: {state, durationMs, message}}, source}``.
 The sidecar merges it into cached case rows by the ``junitKeys`` the case
 provider emits, so a finished pytest run updates ``lastRun`` without running
 pytest collection again.
+
+Every path is project-relative: the engine package is never a data root.
 """
 
 from __future__ import annotations
@@ -26,24 +28,15 @@ JUNIT_CANDIDATES = (
 MESSAGE_LIMIT = 400
 
 
-def latest_junit(
-    engine_root: Path,
-    repo_root: Path,
-    explicit: str | Path | None = None,
-) -> Path | None:
-    """Resolve the junit report; ``explicit`` is relative to the engine root."""
+def latest_junit(project_root: Path, explicit: str | Path | None = None) -> Path | None:
+    """Resolve the junit report; ``explicit`` is relative to the project root."""
     if explicit:
         path = Path(explicit)
         if not path.is_absolute():
-            path = engine_root / path
+            path = project_root / path
         return path if path.is_file() else None
 
-    candidates: list[Path] = [
-        repo_root / ".tmp" / "pytest-temp" / "junit.xml",
-        engine_root / ".tmp" / "sidecar-junit.xml",
-        engine_root / "output" / "junit.xml",
-        engine_root / "junit.xml",
-    ]
+    candidates = [project_root / relative for relative in JUNIT_CANDIDATES]
     existing = [path for path in candidates if path.is_file()]
     if not existing:
         return None
@@ -78,6 +71,8 @@ def parse(path: Path) -> tuple[dict[str, dict[str, Any]], list[dict[str, str]]]:
             message = (error.get("message") or "").strip() or None
         try:
             duration = float(case.get("time") or 0) * 1000
+            if duration != duration or duration in (float("inf"), float("-inf")):
+                duration = 0
         except ValueError:
             duration = 0
         results[key] = {
@@ -88,25 +83,22 @@ def parse(path: Path) -> tuple[dict[str, dict[str, Any]], list[dict[str, str]]]:
     return results, warnings
 
 
-def _source_of(path: Path | None, engine_root: Path, repo_root: Path) -> str | None:
+def _source_of(path: Path | None, project_root: Path) -> str | None:
     if path is None:
         return None
     resolved = path.resolve()
-    for base in (engine_root.resolve(), repo_root.resolve()):
-        try:
-            return resolved.relative_to(base).as_posix()
-        except ValueError:
-            continue
-    return resolved.as_posix()
+    try:
+        return resolved.relative_to(project_root.resolve()).as_posix()
+    except ValueError:
+        return resolved.as_posix()
 
 
 def compute(
-    engine_root: Path,
-    repo_root: Path,
+    project_root: Path,
     explicit: str | Path | None = None,
 ) -> tuple[Unit, list[dict[str, str]]]:
     """Build the ``$junit`` unit (empty results when no report exists)."""
-    path = latest_junit(engine_root, repo_root, explicit)
+    path = latest_junit(project_root, explicit)
     if path is None:
         payload: dict[str, Any] = {"results": {}, "source": None, "generatedAt": None}
         return make_unit("junit", "$junit", payload, inputs=()), []
@@ -114,7 +106,7 @@ def compute(
     results, warnings = parse(path)
     payload = {
         "results": results,
-        "source": _source_of(path, engine_root, repo_root),
+        "source": _source_of(path, project_root),
         "mtimeMs": path.stat().st_mtime_ns // 1_000_000,
     }
     inputs = [payload["source"]] if payload["source"] else []

@@ -21,7 +21,6 @@ import {
   repoPathOfDataFile,
 } from "../../git/lib/git-assets"
 import { nodeidCommand } from "../lib/case-command"
-import { formatGeneratedAt } from "../lib/case-health"
 import type { CaseItem } from "../types"
 import { Chip, RunSummary, SectionHead } from "./case-detail-sections"
 
@@ -95,14 +94,14 @@ export function DataTab({
   )
 }
 
-export function RunTab({ item, snapshotAt }: { item: CaseItem; snapshotAt: string }) {
+export function RunTab({ item }: { item: CaseItem }) {
   return (
     <div className="space-y-3">
       <SectionHead
         title="当前数据中的结果"
         note={
           <span className="text-[11px] font-normal text-muted-foreground/60">
-            更新 {formatGeneratedAt(snapshotAt)}
+            {item.lastRun ? "来自账本最近一次运行" : "账本里还没有这条用例的结果"}
           </span>
         }
       />

@@ -1,4 +1,4 @@
-"""Shared test helpers: fake engines, in-memory servers and CLI runner."""
+"""Shared test helpers: v2 project fixtures, in-memory servers and CLI runner."""
 
 from __future__ import annotations
 
@@ -24,6 +24,58 @@ from . import TEST_TMP
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
 
+ENGINE_FILE = "autotest.engine.yaml"
+PROJECT_DIR = ".autotest"
+PROJECT_FILE = "autotest.project.yaml"
+#: Where the generated descriptor lives (project-relative POSIX form).
+PROJECT_RELATIVE = f"{PROJECT_DIR}/{PROJECT_FILE}"
+
+
+def write_project_file(root: Path, text: str) -> Path:
+    """Write the generated descriptor where the sidecar expects it.
+
+    Tests (and therefore the app) never hand-place a descriptor at the project
+    root: that location is the ignored legacy one.
+    """
+    target = root / PROJECT_DIR / PROJECT_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return target
+
+#: A ``schemaVersion: 2`` project bound to a local engine package.
+PROJECT_V2 = """schemaVersion: 2
+engine: { id: "__ENGINE_ID__" }
+roots:
+  - { id: "cases", kind: "testCase", path: "tests" }
+  - { id: "data", kind: "testData", path: "test_data" }
+"""
+
+#: A v2 engine package that may author testCase/testData roots and create cases.
+ENGINE_V2 = """schemaVersion: 2
+id: "__ENGINE_ID__"
+name: "Test engine"
+version: "1.0.0"
+kind: "project"
+protocol: "2.1"
+language: { id: "python", extensions: [".py"] }
+runtime: { kind: "python" }
+authoring:
+  roots:
+    - { rootKind: "testCase" }
+    - { rootKind: "testData" }
+  validate: { level: "syntax" }
+  create:
+    - id: "test-case"
+      name: "Test case"
+      template: "templates/case.py.tmpl"
+      target: "{module}/test_{name}.py"
+      rootKind: "testCase"
+      fields:
+        - { name: "module", type: "string", required: true }
+        - { name: "name", type: "string", required: true }
+        - { name: "title", type: "string", default: "未命名" }
+"""
+
 
 def new_temp_dir() -> Path:
     """A unique directory under the workspace; never deleted on exit.
@@ -36,72 +88,51 @@ def new_temp_dir() -> Path:
     return path
 
 
-def make_engine(
-    root: Path,
-    *,
-    worker_script: bool = True,
-    test_files: dict[str, str] | None = None,
-    worker_source: str | None = None,
-) -> Path:
-    """Create a minimal fake engine layout under ``root/engine``."""
-    engine = root / "engine"
-    (engine / "tests").mkdir(parents=True, exist_ok=True)
-    (engine / "test_data" / "test_cases").mkdir(parents=True, exist_ok=True)
-    (engine / "scripts").mkdir(parents=True, exist_ok=True)
-    (engine / ".tmp").mkdir(parents=True, exist_ok=True)
-    (engine / "pyproject.toml").write_text(
-        '[project]\nname = "fake-engine"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
-    (engine / "test_data" / "test_cases" / "demo.yaml").write_text(
-        "demo:\n  - name: alpha\n    value: 1\n",
-        encoding="utf-8",
-    )
-    for relative, source in (test_files or {"tests/test_ok.py": "def test_ok():\n    assert True\n"}).items():
-        target = engine / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(source, encoding="utf-8")
-    if worker_script:
-        write_script(engine, "scripts/semantic_worker.py", worker_source or EMPTY_WORKER)
-    return engine
-
-
-def write_script(engine: Path, relative: str, source: str) -> Path:
-    path = engine / relative
+def write_script(root: Path, relative: str, source: str) -> Path:
+    path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
     return path
 
 
-#: Default fake worker: returns no units. Tests that need units write their own.
-EMPTY_WORKER = """\
-import argparse, json
-from pathlib import Path
+def make_v2_project(
+    root: Path,
+    *,
+    engine_id: str = "test-engine",
+    engine_text: str | None = None,
+    project_text: str | None = None,
+) -> Path:
+    """Create a ``schemaVersion: 2`` project plus its local engine package.
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--request", required=True)
-parser.add_argument("--out", required=True)
-args = parser.parse_args()
-request = json.loads(Path(args.request).read_text(encoding="utf-8"))
-kinds = request.get("kinds") or []
-units = []
-if "git" in kinds:
-    units.append({
-        "kind": "git",
-        "uri": "$git",
-        "version": "git-v1",
-        "inputs": [],
-        "payload": {"repo": {"available": False, "error": "fake"}, "files": {}},
-        "warnings": [],
-    })
-if "dataMeta" in kinds:
-    units.append({"kind": "dataMeta", "uri": "$data-meta", "version": "meta-v1", "inputs": [], "payload": {"meta": {}}, "warnings": []})
-if "junit" in kinds:
-    units.append({"kind": "junit", "uri": "$junit", "version": "junit-v1", "inputs": [], "payload": {"results": {}, "source": None}, "warnings": []})
-if "runs" in kinds:
-    units.append({"kind": "runs", "uri": "$runs", "version": "runs-v1", "inputs": [], "payload": {"generatedAt": "2026-01-01T00:00:00+08:00", "source": {"resultFiles": 0}, "repo": None, "runs": [], "notes": []}, "warnings": []})
-Path(args.out).write_text(json.dumps({"schemaVersion": 1, "generatedAt": "2026-01-01T00:00:00+08:00", "units": units, "meta": {"pytest": "test", "env": "beta"}, "warnings": [], "stale": []}), encoding="utf-8")
-"""
+    The engine declares authoring roots (``tests``/``test_data``) and one
+    ``authoring.create`` template, so the write paths of the sidecar are
+    exercised against the same file the app reads.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ENGINE_FILE).write_text(
+        (engine_text or ENGINE_V2).replace("__ENGINE_ID__", engine_id),
+        encoding="utf-8",
+    )
+    write_project_file(
+        root, (project_text or PROJECT_V2).replace("__ENGINE_ID__", engine_id)
+    )
+    for name in ("tests", "test_data", "templates"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    write_script(
+        root,
+        "templates/case.py.tmpl",
+        'def test_{name}():\n    """{title}"""\n    assert True\n',
+    )
+    return root
+
+
+def trust_engine(context: Context) -> None:
+    """Confirm trust for the open project's engine the way ``engine.trust`` does."""
+    workspace = context.workspace_v2
+    assert workspace is not None and workspace.manifest is not None
+    build_registry().invoke(
+        "engine.trust", context, {"engineId": workspace.manifest.id}
+    )
 
 
 def make_context(tmp: Path) -> Context:

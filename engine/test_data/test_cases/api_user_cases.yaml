@@ -8,7 +8,7 @@
 #   * null 表示「该断言不启用」，与测试里的 `if expected_fields:` 判断对应
 # ============================================================
 
-create_user:
+create_user:大
   - desc: "创建用户成功（最小必填字段）"
     request_data:
       username: "yaml_user_001"

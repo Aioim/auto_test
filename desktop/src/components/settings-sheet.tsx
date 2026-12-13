@@ -286,12 +286,12 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
                 >
                   {engineDetail}
                 </p>
-                {engine.phase === "ready" && engine.ping?.engineRoot ? (
+                {engine.phase === "ready" && engine.ping?.project?.engineRoot ? (
                   <p
                     className="truncate font-mono text-[11px] text-muted-foreground/60"
-                    title={engine.ping.engineRoot}
+                    title={engine.ping.project.engineRoot}
                   >
-                    {engine.ping.engineRoot}
+                    {engine.ping.project.engineRoot}
                   </p>
                 ) : null}
               </div>
@@ -348,7 +348,9 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
             <dl className="space-y-1.5 text-sm">
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">版本</dt>
-                <dd className="font-mono text-xs">0.1.0</dd>
+                <dd className="font-mono text-xs">
+                  {engine.ping?.appVersion ?? "—"}
+                </dd>
               </div>
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">技术栈</dt>
@@ -356,7 +358,7 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
               </div>
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">引擎</dt>
-                <dd className="text-xs">Python 侧车（调用 engine/scripts）</dd>
+                <dd className="text-xs">Python 侧车 · v2 分析器协议</dd>
               </div>
             </dl>
           </Section>

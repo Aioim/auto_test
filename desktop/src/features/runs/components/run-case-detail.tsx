@@ -1,9 +1,9 @@
 /**
- * 用例展开行：Allure 报告里的用例详情。
+ * 用例展开行：运行账本里一条用例的完整结果。
  *
- * 数据全部来自 `run-index`（result.json + container.json + 附件文件），因此
- * 描述 / 步骤 / 前后置 / 参数 / 链接 / 错误信息 / stdout / 附件都能在页面里看，
- * 不需要再 `allure open`。图片附件按需经 sidecar `run.attachment` 读原文件。
+ * 数据全部来自 `workspace.runs` / `run.history`（`results/index.py` 组装的账本
+ * 文档），因此错误信息 / stdout / 步骤 / 附件都能在页面里看。图片附件按需经
+ * sidecar `run.attachment` 读原文件。
  */
 
 import * as React from "react"
@@ -23,7 +23,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { cn } from "cn"
-import { attachmentDataUrl, loadAttachmentData } from "../lib/attachment"
+import {
+  attachmentDataUrl,
+  decodeAttachmentText,
+  loadRunAttachment,
+  type AttachmentData,
+} from "../lib/attachment"
 import { formatBytes, formatDuration, skipReason, countSteps } from "../lib/run-format"
 import type {
   RunAttachment,
@@ -56,39 +61,53 @@ function ParamChips({ params }: { params: RunParam[] }) {
 function AttachmentPreview({
   attachment,
   dir,
+  runId,
   onClose,
 }: {
   attachment: RunAttachment | null
   dir: string
+  runId: string | null
   onClose: () => void
 }) {
   const [loaded, setLoaded] = React.useState<{
     source: string
-    url: string | null
+    data: AttachmentData | null
   } | null>(null)
 
+  // 图片要读字节做 data URL；文本/JSON 只在快照没内联时才按需读。
+  const needsBytes = Boolean(
+    attachment &&
+      attachment.source &&
+      (attachment.kind === "image" ||
+        (attachment.text == null && attachment.kind !== "binary"))
+  )
+
   React.useEffect(() => {
-    if (!attachment || attachment.kind !== "image" || !attachment.source) return
+    if (!attachment || !attachment.source || !needsBytes) return
     let alive = true
-    void loadAttachmentData(dir, attachment.source).then((data) => {
+    void loadRunAttachment(runId, attachment.source).then((data) => {
       if (!alive) return
-      setLoaded({
-        source: attachment.source,
-        url: data ? attachmentDataUrl(data) : null,
-      })
+      setLoaded({ source: attachment.source, data })
     })
     return () => {
       alive = false
     }
-  }, [attachment, dir])
+  }, [attachment, dir, runId, needsBytes])
 
   // 用「已加载的是哪一张」判断状态，而不是在 effect 里同步 setState：
   // 换附件时旧结果自动失效，不需要额外的 loading/failed 布尔值。
   const isImage = attachment?.kind === "image"
-  const current = isImage && loaded?.source === attachment?.source ? loaded : null
-  const loading = Boolean(isImage) && current === null
-  const image = current?.url ?? null
-  const failed = Boolean(isImage) && !loading && image === null
+  const current =
+    loaded && attachment && loaded.source === attachment.source ? loaded : null
+  const loading = needsBytes && current === null
+  const data = current?.data ?? null
+  const image = isImage && data ? attachmentDataUrl(data) : null
+  const failed = isImage && !loading && image === null
+  const loadedText =
+    !isImage && data && attachment?.text == null
+      ? decodeAttachmentText(data)
+      : null
+  const text = attachment?.text ?? loadedText
 
   const open = attachment !== null
   return (
@@ -135,10 +154,15 @@ function AttachmentPreview({
               />
             </div>
           )
-        ) : attachment?.text !== null && attachment?.text !== undefined ? (
+        ) : text !== null && text !== undefined ? (
           <pre className="run-pre max-h-[64vh] overflow-auto">
-            {attachment.text || "（空文件）"}
+            {text || "（空文件）"}
           </pre>
+        ) : loading ? (
+          <div className="flex h-40 items-center justify-center gap-2 text-xs text-muted-foreground">
+            <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
+            正在读取附件…
+          </div>
         ) : (
           <div className="flex h-40 flex-col items-center justify-center gap-1 text-xs text-muted-foreground">
             <FileTextIcon className="size-6 text-muted-foreground/40" />
@@ -160,9 +184,11 @@ function AttachmentPreview({
 function AttachmentChips({
   attachments,
   dir,
+  runId,
 }: {
   attachments: RunAttachment[]
   dir: string
+  runId: string | null
 }) {
   const [active, setActive] = React.useState<RunAttachment | null>(null)
   if (!attachments.length) return null
@@ -205,6 +231,7 @@ function AttachmentChips({
       <AttachmentPreview
         attachment={active}
         dir={dir}
+        runId={runId}
         onClose={() => setActive(null)}
       />
     </>
@@ -214,10 +241,12 @@ function AttachmentChips({
 function StepList({
   steps,
   dir,
+  runId,
   level = 0,
 }: {
   steps: RunStep[]
   dir: string
+  runId: string | null
   level?: number
 }) {
   return (
@@ -250,12 +279,21 @@ function StepList({
           ) : null}
           {step.attachments.length ? (
             <div className="mt-1 pl-5">
-              <AttachmentChips attachments={step.attachments} dir={dir} />
+              <AttachmentChips
+                attachments={step.attachments}
+                dir={dir}
+                runId={runId}
+              />
             </div>
           ) : null}
           {step.steps.length ? (
             <div className="ml-5">
-              <StepList steps={step.steps} dir={dir} level={level + 1} />
+              <StepList
+                steps={step.steps}
+                dir={dir}
+                runId={runId}
+                level={level + 1}
+              />
             </div>
           ) : null}
         </li>
@@ -268,10 +306,12 @@ function FixtureGroup({
   kind,
   fixtures,
   dir,
+  runId,
 }: {
   kind: "before" | "after"
   fixtures: RunFixture[]
   dir: string
+  runId: string | null
 }) {
   const items = fixtures.filter((fixture) => fixture.kind === kind)
   if (!items.length) return null
@@ -299,12 +339,16 @@ function FixtureGroup({
             ) : null}
             {fixture.attachments.length ? (
               <div className="mt-1 pl-5">
-                <AttachmentChips attachments={fixture.attachments} dir={dir} />
+                <AttachmentChips
+                  attachments={fixture.attachments}
+                  dir={dir}
+                  runId={runId}
+                />
               </div>
             ) : null}
             {fixture.steps.length ? (
               <div className="ml-5">
-                <StepList steps={fixture.steps} dir={dir} />
+                <StepList steps={fixture.steps} dir={dir} runId={runId} />
               </div>
             ) : null}
           </li>
@@ -317,10 +361,13 @@ function FixtureGroup({
 export function CaseDetail({
   item,
   dir,
+  runId,
   onCopy,
 }: {
   item: RunCase
   dir: string
+  /** v2 运行：附件与日志都在账本里，按 runId 读。 */
+  runId: string | null
   onCopy: (text: string, message: string) => void
 }) {
   const stepCount = countSteps(item.steps)
@@ -434,11 +481,23 @@ export function CaseDetail({
                 .join(" · ")}
             </span>
           </div>
-          {stepCount ? <StepList steps={item.steps} dir={dir} /> : null}
+          {stepCount ? (
+            <StepList steps={item.steps} dir={dir} runId={runId} />
+          ) : null}
           {fixtureCount ? (
             <>
-              <FixtureGroup kind="before" fixtures={item.fixtures} dir={dir} />
-              <FixtureGroup kind="after" fixtures={item.fixtures} dir={dir} />
+              <FixtureGroup
+                kind="before"
+                fixtures={item.fixtures}
+                dir={dir}
+                runId={runId}
+              />
+              <FixtureGroup
+                kind="after"
+                fixtures={item.fixtures}
+                dir={dir}
+                runId={runId}
+              />
             </>
           ) : null}
         </div>
@@ -493,13 +552,16 @@ export function CaseDetail({
           <div className="mb-1 text-[11px] font-medium text-muted-foreground/70">
             附件（{item.attachments.length}）
           </div>
-          <AttachmentChips attachments={item.attachments} dir={dir} />
+          <AttachmentChips
+            attachments={item.attachments}
+            dir={dir}
+            runId={runId}
+          />
         </div>
       ) : null}
 
       <div className="mt-2 text-[10px] text-muted-foreground/45">
-        Allure 结果文件 · {item.fileSource || "—"} · 线程 {item.thread || "—"}
-        {item.historyId ? ` · historyId ${item.historyId}` : ""}
+        运行账本记录 · {item.file || "—"}
       </div>
     </div>
   )

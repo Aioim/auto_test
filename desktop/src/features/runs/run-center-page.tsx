@@ -1,8 +1,8 @@
 /**
  * 运行中心页面。
  *
- * 数据来自 workspace 的 `semantic.runs` 投影：sidecar 聚合 Allure 结果，文件监听
- * 与 `run.finished` 驱动更新。页面只做筛选、对比与查看，不执行用例、不写产物。
+ * 数据来自 workspace 的 `workspace.runs` 投影（宿主账本）：`run.finished` 与
+ * 手动刷新驱动更新。页面只做筛选、对比与查看，不执行用例、不写产物。
  */
 
 import * as React from "react"
@@ -23,6 +23,7 @@ import { RunDetail, type RunDetailTab } from "./components/run-detail"
 import { RunEmpty } from "./components/run-empty"
 import { RunList } from "./components/run-list"
 import { RunPageHead, RunSourceChip } from "./components/run-page-head"
+import { RunImport } from "./components/run-import"
 import { RunToolbar } from "./components/run-toolbar"
 import {
   filterRuns,
@@ -152,6 +153,15 @@ export default function RunCenterPage({
     notify(`已重新加载 · ${next.runs?.index.runs.length ?? 0} 次运行`)
   }, [notify])
 
+  // 导入只写账本，随后重扫 runs 域把新记录读回来。
+  const handleImported = React.useCallback(
+    (_runId: string, message: string) => {
+      notify(message)
+      void refreshAll()
+    },
+    [notify, refreshAll]
+  )
+
   // 侧栏计数只消费页面数据，避免导航里再写死一份。
   React.useEffect(() => {
     onCountChange(runs.length)
@@ -163,7 +173,7 @@ export default function RunCenterPage({
         id: run.id,
         title: run.label,
         meta: `${runSummaryLine(run)} · ${formatRunTime(run.startedAt)}`,
-        tone: run.status === "failed" || run.totals.failed > 0 ? "bad" : "ok",
+        tone: run.status === "failed" || run.counts.failed > 0 ? "bad" : "ok",
       })),
     [runs]
   )
@@ -313,15 +323,22 @@ export default function RunCenterPage({
               onSortChange={(sort) => applyFilters({ sort })}
               onClearFacets={clearFilters}
               trailing={
-                <WorkspaceRefreshButton
-                  refreshing={workspaceState.refreshing}
-                  onRefresh={() => void refreshAll()}
-                />
+                <div className="flex items-center gap-1.5">
+                  <RunImport onImported={handleImported} />
+                  <WorkspaceRefreshButton
+                    refreshing={workspaceState.refreshing}
+                    onRefresh={() => void refreshAll()}
+                  />
+                </div>
               }
             />
           </RunPageHead>
 
-          {runs.length === 0 ? (
+          {workspaceState.runs === null ? (
+            <div className="flex flex-1 items-center justify-center text-[12px] text-muted-foreground/70">
+              正在读取运行账本…
+            </div>
+          ) : runs.length === 0 ? (
             <RunEmpty index={index} onCopy={copy} />
           ) : (
             <div className="flex min-h-0 flex-1">

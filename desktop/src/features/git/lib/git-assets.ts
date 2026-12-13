@@ -1,7 +1,7 @@
 /**
  * Git 快照的派生层。
  *
- * 运行时数据由 workspace store 从 sidecar 的 `semantic.git` 投影写入；页面
+ * 运行时数据由 workspace store 从 sidecar 的 `workspace.git` 写入；页面
  * 不保留第二份状态。标签、颜色、筛选归类、路径映射都在这里，保证用例页与
  * 测试数据页用的是同一套判定。
  */
@@ -124,48 +124,46 @@ function normalize(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.?\//, "")
 }
 
-/** 用例文件（相对 engine/）→ 仓库相对路径。 */
+/**
+ * Project-relative data root, fed from the data projection meta.
+ *
+ * Git keys, case URIs and data group paths are all project-relative now, so
+ * this is the only prefix the UI needs to build a file path. It is runtime
+ * state (like ``GIT_FILES``) because the pages render leaf helpers.
+ */
+let activeDataRoot = "test_data/test_cases"
+
+export function setActiveDataRoot(root: string | null | undefined): void {
+  activeDataRoot = normalize(root ?? "") || "test_data/test_cases"
+}
+
+export function activeDataRootPath(): string {
+  return activeDataRoot
+}
+
+/** Git 投影的 key 已经是项目相对路径；这里只做分隔符归一。 */
 export function repoPathOfCase(file: string): string {
   return repoPathOfTestFile(file)
 }
 
-/** 测试文件（相对 engine/）→ 仓库相对路径。 */
 export function repoPathOfTestFile(file: string): string {
-  const path = normalize(file)
-  return path.startsWith("engine/") ? path : `engine/${path}`
+  return normalize(file)
 }
 
-/** yaml_data 的 file（相对 test_data/test_cases/）→ 仓库相对路径。 */
+/** yaml_data 的 file（相对数据根）→ 项目相对路径。 */
 export function repoPathOfDataFile(file: string): string {
   const path = normalize(file)
-  if (path.startsWith("engine/")) return path
-  if (path.startsWith("test_data/")) return `engine/${path}`
-  if (path.startsWith("test_cases/")) return `engine/test_data/${path}`
-  return `engine/test_data/test_cases/${path}`
+  if (path.startsWith(`${activeDataRoot}/`)) return path
+  if (path.startsWith("test_data/")) return path
+  return `${activeDataRoot}/${path}`
 }
 
-/** DataGroup.path 已经是仓库相对路径；这里兼容旧值。 */
-export function repoPathOfDataGroup(path: string): string {
-  return repoPathOfDataFile(path)
-}
-
-/** 按仓库路径查 Git 状态；兼容带/不带 engine 前缀的两种写法。 */
+/** 按项目相对路径查 Git 状态。 */
 export function gitStateOf(
   path: string,
   files: Record<string, GitFileState> = GIT_FILES
 ): GitFileState | null {
-  const normalized = normalize(path)
-  const candidates = [normalized]
-  if (normalized.startsWith("engine/")) {
-    candidates.push(normalized.slice("engine/".length))
-  } else {
-    candidates.push(`engine/${normalized}`)
-  }
-  for (const candidate of candidates) {
-    const found = files[candidate]
-    if (found) return found
-  }
-  return null
+  return files[normalize(path)] ?? null
 }
 
 export function isUnsubmitted(state: GitFileState | null): boolean {
@@ -303,7 +301,9 @@ export function gitStateTooltip(state: GitFileState | null): string {
     return GIT_REPO.error ?? "Git 不可用；确认项目在仓库内后刷新"
   }
   if (!state) {
-    return "Git 状态未收录该文件；刷新或提交后再看"
+    return GIT_REPO.truncated
+      ? "Git 状态未收录该文件；宿主只读了前 N 个变更，更早的文件可能被截断"
+      : "Git 状态未收录该文件；文件干净或宿主未读取"
   }
 
   const lines: string[] = [GIT_LIFECYCLE_LABEL[state.lifecycle]]

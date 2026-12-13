@@ -38,7 +38,6 @@ function makeCase(overrides: Partial<RunCase> & { id: string }): RunCase {
     name: overrides.name ?? overrides.id,
     title: overrides.title ?? overrides.id,
     fullName: overrides.fullName ?? overrides.id,
-    historyId: overrides.historyId ?? null,
     file: overrides.file ?? "tests/unit/test_demo.py",
     suite: overrides.suite ?? "test_demo",
     parentSuite: overrides.parentSuite ?? null,
@@ -65,8 +64,6 @@ function makeCase(overrides: Partial<RunCase> & { id: string }): RunCase {
     feature: overrides.feature ?? null,
     story: overrides.story ?? null,
     layer: overrides.layer ?? null,
-    thread: overrides.thread ?? null,
-    fileSource: overrides.fileSource ?? "x-result.json",
   }
 }
 
@@ -83,8 +80,8 @@ function makeRun(overrides: Partial<Run> = {}): Run {
     command: overrides.command ?? null,
     git: overrides.git ?? null,
     passRate: overrides.passRate ?? 100,
-    totals:
-      overrides.totals ?? { total: 3, passed: 3, failed: 0, skipped: 0, unknown: 0 },
+    counts:
+      overrides.counts ?? { total: 3, passed: 3, failed: 0, skipped: 0, unknown: 0 },
     suites: overrides.suites ?? [],
     cases: overrides.cases ?? [],
     artifacts: overrides.artifacts ?? { text: 2, image: 0, other: 0, bytes: 100 },
@@ -122,7 +119,7 @@ test("运行筛选按状态、搜索与排序工作", () => {
       startedAt: "2026-12-07T10:00:00+08:00",
       status: "failed",
       durationMs: 900,
-      totals: { total: 3, passed: 2, failed: 1, skipped: 0, unknown: 0 },
+      counts: { total: 3, passed: 2, failed: 1, skipped: 0, unknown: 0 },
     }),
   ]
 
@@ -186,7 +183,7 @@ test("时长 / 字节 / 时间格式化", () => {
 
 test("跳过原因分组与慢用例排序", () => {
   const run = makeRun({
-    totals: { total: 3, passed: 1, failed: 0, skipped: 2, unknown: 0 },
+    counts: { total: 3, passed: 1, failed: 0, skipped: 2, unknown: 0 },
     cases: [
       PASSED,
       SKIPPED,
@@ -204,13 +201,15 @@ test("跳过原因分组与慢用例排序", () => {
   assert.equal(runSummaryLine(run), "1/3 通过 · 18.6s")
 })
 
-test("等价重跑命令按本次涉及的目录重建", () => {
-  const run = makeRun({ cases: [PASSED, SKIPPED] })
-  const command = rerunCommand(run)
-  assert.match(command, /^cd engine; \.venv\\Scripts\\python -m pytest /)
-  assert.match(command, /tests\/unit/)
-  assert.match(command, /tests\/api/)
-  assert.match(command, /--alluredir=output\/allure-results/)
+test("重跑命令直接使用账本记录的 argv", () => {
+  const recorded = "E:\\Code\\auto_test\\.venv\\Scripts\\python.exe -m pytest tests/unit"
+  const run = makeRun({ cases: [PASSED, SKIPPED], command: recorded })
+  assert.equal(rerunCommand(run), recorded)
+})
+
+test("没有记录命令时返回空串，页面显示未记录", () => {
+  const run = makeRun({ cases: [PASSED], command: null })
+  assert.equal(rerunCommand(run), "")
 })
 
 test("步骤计数包含嵌套步骤", () => {

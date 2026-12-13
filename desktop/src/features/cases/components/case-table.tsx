@@ -5,52 +5,42 @@
  * 文件路径 / 行号 / 说明。资产、标签、数据与执行结果都在右侧详情面板里看，
  * 因此这里只有勾选、用例与操作三列，行高按单行收紧。
  *
- * 批量操作的「N 项已选」与复制按钮放在表头（标题栏）：页脚只留给范围与翻页，
- * 选中信息紧贴列表标题，不用每次滑到底部才能看到。没勾选时不渲染 0 项已选。
+ * 批量操作的「N 项已选」「清除选择」与「运行所选用例」放在表头（标题栏）：
+ * 页脚只留范围与翻页，选中信息紧贴列表标题，不用每次滑到底部才能看到。
+ * 没勾选时右侧整体不渲染，也不显示 0 项已选。
+ *
+ * 表头不再为批量操作单独占一列：标题格横跨「用例 + 操作」两列，批量按钮因此
+ * 不会把每行的标题挤窄。行内操作只有「运行用例」，其余入口在右侧详情。
  */
 
 import * as React from "react"
 import { cn } from "cn"
 import {
-  ArrowDownIcon,
-  ArrowUpIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  LoaderCircleIcon,
   PlayIcon,
   SearchIcon,
-  SquareTerminalIcon,
+  XIcon,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { OverlayScroll } from "@/components/overlay-scroll"
-import type { CaseItem, SortKey } from "../types"
+import type { CaseItem } from "../types"
 import { SelectionCheckbox } from "./case-badges"
-
-function SortArrow({ active, direction }: { active: boolean; direction: "up" | "down" }) {
-  const Icon = direction === "up" ? ArrowUpIcon : ArrowDownIcon
-  return (
-    <Icon
-      className={cn(
-        "size-2.5 shrink-0 text-muted-foreground/50 transition-opacity",
-        active ? "text-foreground opacity-100" : "opacity-0 group-hover:opacity-70"
-      )}
-      aria-hidden="true"
-    />
-  )
-}
 
 export type CaseTableProps = {
   rows: CaseItem[]
   checked: ReadonlySet<string>
   activeId: string | null
-  sort: SortKey
   onRowClick: (id: string) => void
   onToggleChecked: (id: string) => void
   onToggleAll: () => void
-  /** 复制单条用例的运行命令；行内只有这一个操作，其余入口在右侧详情。 */
-  onCopyCommand: (id: string) => void
-  onSort: (sort: SortKey) => void
+  /** 运行单条用例（走 sidecar `run.start`）；行内只有这一个操作。 */
+  onRunCase: (id: string) => void
   onClearFilters: () => void
+  /** 清空已勾选的用例（含当前筛选外的）。 */
+  onClearSelection: () => void
   rangeText: string
   pageLabel: string
   canPrev: boolean
@@ -59,8 +49,10 @@ export type CaseTableProps = {
   onNextPage: () => void
   selectionCount: number
   hiddenCount: number
-  onClearSelection: () => void
-  onCopySelectionCommand: () => void
+  /** 运行所选用例（走 sidecar `run.start`）；不传则隐藏运行入口。 */
+  onRunSelection?: () => void
+  /** 已有一个运行在跑：按钮转圈并禁用。 */
+  runBusy?: boolean
   /** Git 筛选为空时给出可操作的解释，而不是泛泛的“没有匹配”。 */
   emptyState?: {
     title: string
@@ -76,13 +68,12 @@ export function CaseTable({
   rows,
   checked,
   activeId,
-  sort,
   onRowClick,
   onToggleChecked,
   onToggleAll,
-  onCopyCommand,
-  onSort,
+  onRunCase,
   onClearFilters,
+  onClearSelection,
   rangeText,
   pageLabel,
   canPrev,
@@ -91,8 +82,8 @@ export function CaseTable({
   onNextPage,
   selectionCount,
   hiddenCount,
-  onClearSelection,
-  onCopySelectionCommand,
+  onRunSelection,
+  runBusy = false,
   emptyState,
   footerExtra,
 }: CaseTableProps) {
@@ -162,20 +153,16 @@ export function CaseTable({
                   onToggle={onToggleAll}
                 />
               </th>
-              <th className="group" aria-sort={sort === "title" ? "ascending" : "none"}>
+              {/* 标题格横跨「用例 + 操作」两列：已选组紧贴标题左侧读，
+                  运行按钮靠右；不单独占一列，每行的标题因此能用满列表宽度。 */}
+              <th colSpan={2}>
                 <div className="case-th-bar">
-                  <button
-                    type="button"
-                    className="case-th-sort"
-                    onClick={() => onSort("title")}
-                  >
-                    用例
-                    <SortArrow active={sort === "title"} direction="up" />
-                  </button>
+                  <span className="case-th-title">用例</span>
                   {selectionCount > 0 ? (
-                    <>
+                    <div className="case-th-bulk">
                       <span className="case-th-selected" title={selectionTitle}>
-                        <b className="tabular-nums">{selectionCount}</b> 项已选
+                        <b className="tabular-nums">{selectionCount}</b>
+                        <span className="case-th-selected-suffix"> 项已选</span>
                         {hiddenCount > 0 ? (
                           <span className="case-th-selected-hidden">
                             {" · "}
@@ -185,31 +172,44 @@ export function CaseTable({
                       </span>
                       <button
                         type="button"
-                        title="清除已选用例"
-                        aria-label="清除已选用例"
-                        onClick={onClearSelection}
                         className="case-th-clear"
+                        aria-label="清除选择"
+                        title={`清除选择（${selectionCount} 条）`}
+                        onClick={onClearSelection}
                       >
-                        清除
+                        <XIcon className="size-3" aria-hidden="true" />
                       </button>
-                    </>
+                    </div>
+                  ) : null}
+                  {/* 运行不属于「已选」这一组：贴右排，和详情里的主操作同一侧。 */}
+                  {selectionCount > 0 && onRunSelection ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      aria-label={`运行所选 ${selectionCount} 条用例`}
+                      title={
+                        runBusy
+                          ? "正在运行…"
+                          : "运行所选用例（需要引擎已信任）"
+                      }
+                      onClick={onRunSelection}
+                      disabled={runBusy}
+                      className="case-th-run text-[11px]"
+                    >
+                      {runBusy ? (
+                        <LoaderCircleIcon
+                          className="size-3 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <PlayIcon className="size-3" aria-hidden="true" />
+                      )}
+                      <span className="case-th-run-label">
+                        {runBusy ? "正在运行…" : "运行所选用例"}
+                      </span>
+                    </Button>
                   ) : null}
                 </div>
-              </th>
-              <th>
-                {selectionCount > 0 ? (
-                  <button
-                    type="button"
-                    aria-label={`复制所选 ${selectionCount} 条用例的运行命令`}
-                    title="复制所选用例的运行命令"
-                    onClick={onCopySelectionCommand}
-                    className="case-th-copy"
-                  >
-                    <SquareTerminalIcon className="size-3.5" aria-hidden="true" />
-                  </button>
-                ) : (
-                  <span className="sr-only">操作</span>
-                )}
               </th>
             </tr>
           </thead>
@@ -295,13 +295,14 @@ export function CaseTable({
                       <div className="flex items-center justify-end">
                         <button
                           type="button"
-                          aria-label={`复制 ${item.displayTitle} 的运行命令`}
-                          title="复制 pytest 命令"
+                          aria-label={`运行用例 ${item.displayTitle}`}
+                          title={runBusy ? "正在运行…" : "运行用例"}
+                          disabled={runBusy}
                           onClick={(event) => {
                             event.stopPropagation()
-                            onCopyCommand(item.id)
+                            onRunCase(item.id)
                           }}
-                          className="case-row-copy grid size-6 place-items-center rounded-md text-muted-foreground/60 opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-info-soft hover:text-info focus-visible:opacity-100"
+                          className="case-row-run grid size-6 place-items-center rounded-md text-muted-foreground/60 opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-info-soft hover:text-info focus-visible:opacity-100 disabled:cursor-progress disabled:opacity-30"
                         >
                           <PlayIcon className="size-3" aria-hidden="true" />
                         </button>

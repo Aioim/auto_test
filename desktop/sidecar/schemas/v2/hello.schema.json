@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autotest.local/schemas/v2/hello.schema.json",
+  "title": "AutoTest analyzer hello response v2",
+  "description": "Result payload of the hello method. Unknown fields are ignored by the host; the declared major must be 2.",
+  "type": "object",
+  "required": ["protocol", "engine", "capabilities"],
+  "properties": {
+    "protocol": {
+      "type": "object",
+      "required": ["major", "minor"],
+      "properties": {
+        "major": { "type": "integer", "minimum": 0 },
+        "minor": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "engine": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["analyze", "rows", "validate", "run"] }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "maxAnalyzeMs": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "features": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+      "uniqueItems": true
+    }
+  }
+}

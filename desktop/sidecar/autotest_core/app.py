@@ -18,6 +18,7 @@ from .log import configure_logging, get_logger
 from .methods import build_registry
 from .protocol import MAX_LINE_BYTES, OVERLONG_LINE
 from .server import SidecarServer
+from .services.policy import BuildPolicy
 from .services.project import open_project, open_saved_project
 from .state import StateStore
 
@@ -34,14 +35,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--call", metavar="METHOD", help="只调用一个方法后退出（调试）")
     parser.add_argument("--params", default="{}", help="--call 的 params JSON")
     parser.add_argument("--project", help="启动时打开的项目根目录")
-    parser.add_argument("--engine-root", help="显式指定 engine 目录")
-    parser.add_argument("--python", help="显式指定执行 engine 的 Python")
+    parser.add_argument("--app-data", help="应用数据目录（注册表/信任/账本/草稿/日志）")
     parser.add_argument("--state-file", help="状态文件路径（默认按平台）")
     parser.add_argument(
-        "--snapshot-timeout",
+        "--build-timeout",
         type=float,
         default=None,
-        help="快照/数据扫描超时秒数（默认 30，可用 AUTOTEST_SNAPSHOT_TIMEOUT 覆盖）",
+        help="覆盖所有 provider 的单次构建超时秒数（默认按域：data 60 / cases 300 / git 180 / runs 300；也可用 AUTOTEST_BUILD_TIMEOUTS）",
     )
     parser.add_argument("--max-workers", type=int, default=4, help="RPC 并发 worker 数")
     parser.add_argument("--log-level", default=os.environ.get("AUTOTEST_SIDECAR_LOG_LEVEL", "INFO"))
@@ -50,12 +50,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 def create_context(args: argparse.Namespace) -> Context:
     state = StateStore(Path(args.state_file).expanduser() if args.state_file else None)
-    context = Context.create(state=state, snapshot_timeout=args.snapshot_timeout)
-    if args.engine_root:
-        context.explicit_engine = Path(args.engine_root).expanduser()
-    if args.python:
-        os.environ["AUTOTEST_PYTHON"] = args.python
+    policy = BuildPolicy.from_env(all_timeout=args.build_timeout)
+    app_data = Path(args.app_data).expanduser() if getattr(args, "app_data", None) else None
+    context = Context.create(state=state, build_policy=policy, app_data=app_data)
+    _seed_builtin_v2(context)
     return context
+
+
+def _seed_builtin_v2(context: Context) -> None:
+    """Register the bundled v2 engine and auto-trust only our own record.
+
+    Seeding runs on every start so an app upgrade or a moved checkout replaces
+    the stale path. The policy lives in :mod:`autotest_core.engines.builtin`
+    because the project opener needs the same rule when it binds the engine of
+    a pytest project that carries no manifest.
+    """
+    from .engines.builtin import ensure_bundled
+
+    ensure_bundled(context)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -75,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     context = create_context(args)
     if args.project:
         try:
-            open_project(context, args.project, explicit_engine=context.explicit_engine)
+            open_project(context, args.project)
         except RpcError as error:
             print(
                 json.dumps({"error": error.to_error()}, ensure_ascii=False),

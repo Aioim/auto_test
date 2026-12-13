@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autotest.local/schemas/v2/run-finished.schema.json",
+  "title": "AutoTest Executor run.finished notification",
+  "description": "Params of the run.finished notification sent by an Executor adapter.",
+  "type": "object",
+  "required": ["runId", "state", "counts"],
+  "properties": {
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "state": { "enum": ["passed", "failed", "canceled", "error"] },
+    "startedAt": { "type": "string" },
+    "durationMs": { "type": "integer", "minimum": 0 },
+    "exitCode": { "type": ["integer", "null"] },
+    "command": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "broken": { "type": "integer", "minimum": 0 },
+        "error": { "type": "integer", "minimum": 0 },
+        "unknown": { "type": "integer", "minimum": 0 },
+        "unmatched": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "status"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "title": { "type": "string" },
+          "status": {
+            "enum": ["passed", "failed", "skipped", "broken", "error", "unknown"]
+          },
+          "durationMs": { "type": "integer", "minimum": 0 },
+          "message": { "type": ["string", "null"] },
+          "stdout": { "type": ["string", "null"] },
+          "trace": { "type": ["string", "null"] },
+          "steps": { "type": "array", "items": { "type": "object" } },
+          "attachments": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    },
+    "unmatched": { "type": "array", "items": { "type": "object" } },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "path"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "mime": { "type": "string" }
+        }
+      }
+    }
+  }
+}

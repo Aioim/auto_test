@@ -1,12 +1,14 @@
 /**
- * 测试数据工具栏：搜索、环境切换、筛选 Popover、排序。
+ * 测试数据工具栏：搜索、筛选 Popover、新增。
  *
  * 原「全部 / 已绑定 / 未绑定 / 有校验问题」状态 Tab 已并入「筛选」弹层：它本来
  * 就是一种结果集筛选，单列一条 tab 栏会占掉整行高度；合并后工具栏只剩搜索 +
- * 环境 + 筛选 + 排序 + 新增。
+ * 筛选 + 新增。
  *
- * 字段契约 / 凭据 / Git / 状态统一收进「筛选」，和用例页的 facet 交互一致；
- * 表格只保留结果集，来源切换（环境）属于范围控制，紧跟在搜索框右侧。
+ * 来源环境（全部 / beta / alpha / prod）与「文件顺序」排序下拉已去掉：来源固定
+ * 为全部来源、行序固定按文件顺序，两个入口只占页头宽度，不提供新的信息。
+ *
+ * 字段契约 / 凭据 / Git / 状态统一收进「筛选」，和用例页的 facet 交互一致。
  *
  * 工具栏不再自己占一行：它被塞进页头，与「测试数据」标题同排。
  * 已生效的筛选项单独由 `DataFacetBar` 画在标题行下面，只有存在筛选时才占高度。
@@ -14,24 +16,9 @@
 
 import * as React from "react"
 import { cn } from "cn"
-import {
-  ArrowUpDownIcon,
-  ChevronDownIcon,
-  FilterIcon,
-  SearchIcon,
-  ShieldAlertIcon,
-  XIcon,
-} from "lucide-react"
+import { FilterIcon, SearchIcon, ShieldAlertIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 
 import {
@@ -39,17 +26,14 @@ import {
   GIT_FILTER_ORDER,
 } from "../../git/lib/git-assets"
 import type { GitFilter, GitFilterCounts } from "../../git/types"
-import { SORT_LABEL, TABS, TAB_LABEL } from "../data/data-meta"
+import { TABS, TAB_LABEL } from "../data/data-meta"
 import { fieldOptions } from "../lib/data-filters"
 import type {
   DataCounts,
   DataFilters,
   DataGroup,
-  DataSort,
-  DataSourceFilter,
   DataTab,
 } from "../types"
-import { DataEnvSwitch } from "./data-page-head"
 
 const toolbarButton =
   "inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs whitespace-nowrap text-foreground/80 shadow-xs transition-colors hover:border-muted-foreground/40 hover:bg-muted/60"
@@ -70,16 +54,13 @@ export type DataToolbarProps = {
   validationPending?: number
   gitCounts: GitFilterCounts
   searchRef: React.RefObject<HTMLInputElement | null>
-  env: DataSourceFilter
-  onEnvChange: (env: DataSourceFilter) => void
   onTabChange: (tab: DataTab) => void
   onSearchChange: (q: string) => void
   onToggleField: (field: string) => void
   onToggleSecrets: () => void
   onToggleGit: (filter: GitFilter) => void
-  onSortChange: (sort: DataSort) => void
   onClearFacets: () => void
-  /** 主操作（新增数据组）：跟在搜索 / 筛选 / 排序后面，换行时整组一起走。 */
+  /** 主操作（新增数据组）：跟在搜索 / 筛选后面，换行时整组一起走。 */
   trailing?: React.ReactNode
 }
 
@@ -90,14 +71,11 @@ export function DataToolbar({
   validationPending = 0,
   gitCounts,
   searchRef,
-  env,
-  onEnvChange,
   onTabChange,
   onSearchChange,
   onToggleField,
   onToggleSecrets,
   onToggleGit,
-  onSortChange,
   onClearFacets,
   trailing,
 }: DataToolbarProps) {
@@ -132,9 +110,6 @@ export function DataToolbar({
           className="h-[30px] w-full rounded-md border border-border bg-muted/40 pr-2 pl-8 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 hover:border-muted-foreground/40 hover:bg-background focus:border-muted-foreground/50 focus:bg-background focus:ring-3 focus:ring-ring/15"
         />
       </label>
-
-      {/* 环境标识：紧跟搜索框右侧，只切来源范围，不占筛选 badge。 */}
-      <DataEnvSwitch env={env} onEnvChange={onEnvChange} />
 
       <Popover open={filterOpen} onOpenChange={setFilterOpen}>
         <PopoverTrigger asChild>
@@ -303,41 +278,6 @@ export function DataToolbar({
           </div>
         </PopoverContent>
       </Popover>
-
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button type="button" className={toolbarButton}>
-            <ArrowUpDownIcon
-              className="size-3.5 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <span className="max-w-[62px] truncate">
-              {SORT_LABEL[filters.sort]}
-            </span>
-            <ChevronDownIcon
-              className="size-3 text-muted-foreground/60"
-              aria-hidden="true"
-            />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-44">
-          <DropdownMenuLabel>排序方式</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={filters.sort}
-            onValueChange={(value) => onSortChange(value as DataSort)}
-          >
-            {(Object.keys(SORT_LABEL) as DataSort[]).map((sort) => (
-              <DropdownMenuRadioItem
-                key={sort}
-                value={sort}
-                className="h-7 text-xs"
-              >
-                {SORT_LABEL[sort]}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
 
       {trailing}
     </div>

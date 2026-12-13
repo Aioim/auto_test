@@ -11,6 +11,11 @@ export default defineConfig({
     },
   },
   server: {
+    // Pin to IPv4 loopback. With `host: 'localhost'` Vite 8 binds only to the
+    // first address Node resolves, which is `::1` on Windows here, while the
+    // Tauri WebView2 loads `127.0.0.1` — the navigation then fails and the
+    // window stays blank. See docs/workspace-data-layer.md for the dev flow.
+    host: '127.0.0.1',
     port: 1420,
     strictPort: true,
   },

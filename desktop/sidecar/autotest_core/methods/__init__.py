@@ -8,11 +8,11 @@ name so clients get stable output.
 from __future__ import annotations
 
 from ..registry import Registry
-from . import fs, git, project, run, semantic, system, watch, workspace
+from . import cases, engine, fs, git, project, run, system, watch, workspace
 
 
 def register_all(registry: Registry) -> Registry:
-    for module in (system, project, fs, watch, workspace, semantic, git, run):
+    for module in (system, project, engine, fs, watch, workspace, cases, git, run):
         module.register(registry)
     return registry
 

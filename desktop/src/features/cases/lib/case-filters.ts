@@ -1,4 +1,4 @@
-/** 用例列表的过滤、计数、排序与树聚合。全部是纯函数，页面只管状态。 */
+/** 用例列表的过滤、计数与树聚合。全部是纯函数，页面只管状态。 */
 
 import { MARKER_LABEL, SKIP_KIND_LABEL, SUITE_LABEL } from "../data/case-labels"
 import { matchesGitFilter } from "../../git/lib/git-assets"
@@ -9,7 +9,6 @@ import type {
   CaseItem,
   CaseQuick,
   SkipKind,
-  SortKey,
   TreeDirNode,
 } from "../types"
 
@@ -105,37 +104,7 @@ export function applyCaseFilters(
   const query = filters.q.trim().toLowerCase()
   if (query) list = list.filter((item) => searchText(item).includes(query))
 
-  return sortCases(list, filters.sort)
-}
-
-function byOrder(a: CaseItem, b: CaseItem): number {
-  return a.order - b.order
-}
-
-export function sortCases(list: CaseItem[], sort: SortKey): CaseItem[] {
-  const next = [...list]
-  if (sort === "title") {
-    next.sort(
-      (a, b) =>
-        a.displayTitle.localeCompare(b.displayTitle, "zh-CN") || byOrder(a, b)
-    )
-  } else if (sort === "file") {
-    next.sort(
-      (a, b) => a.file.localeCompare(b.file, "en") || a.line - b.line
-    )
-  } else if (sort === "duration") {
-    next.sort(
-      (a, b) =>
-        (b.lastRun?.durationMs ?? -1) - (a.lastRun?.durationMs ?? -1) ||
-        byOrder(a, b)
-    )
-  } else if (sort === "commit") {
-    const at = (item: CaseItem) => item.git?.head?.at ?? ""
-    next.sort((a, b) => at(b).localeCompare(at(a)) || byOrder(a, b))
-  } else {
-    next.sort(byOrder)
-  }
-  return next
+  return [...list].sort((a, b) => a.order - b.order)
 }
 
 /** 每个 tab / 智能视图独立计数；计数重叠是有意为之。 */

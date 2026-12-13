@@ -11,11 +11,12 @@ protocol frames only; diagnostics go to stderr.
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
-#: Version of the JSON-RPC contract exposed by this sidecar. Bumped when a
-#: method is removed or its result shape changes incompatibly.
-PROTOCOL_VERSION = 2
+#: Version of the JSON-RPC contract exposed by this sidecar. The engine rewrite
+#: starts over at 1 (see ``docs/engine-plugin-solution.md`` §3): old clients and
+#: old project configs are rejected, not migrated.
+PROTOCOL_VERSION = 1
 
 #: Name used in logging and in ``ping`` responses.
 APP_NAME = "autotest-core"

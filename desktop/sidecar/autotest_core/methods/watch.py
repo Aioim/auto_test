@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..errors import WORKSPACE_FAILED, RpcError
 from ..params import Params
 from ..registry import Registry
 
@@ -26,15 +27,35 @@ def register(registry: Registry) -> None:
 
 
 def _start(context: Any, params: Params) -> dict[str, Any]:
-    return context.require_workspace().start_watching()
+    watcher = context.watcher_v2
+    if watcher is None:
+        raise RpcError(
+            WORKSPACE_FAILED,
+            "WORKSPACE_FAILED",
+            {
+                "code": "E_NO_PROVIDER",
+                "stage": "resolve",
+                "message": "工作区尚未打开",
+                "detail": None,
+            },
+        )
+    watcher.start()
+    return watcher.status()
 
 
 def _stop(context: Any, params: Params) -> dict[str, Any]:
-    return context.require_workspace().stop_watching()
+    watcher = context.watcher_v2
+    if watcher is None:
+        return {"watching": False}
+    watcher.stop()
+    return watcher.status()
 
 
 def _status(context: Any, params: Params) -> dict[str, Any]:
-    return context.require_workspace().watch_status()
+    watcher = context.watcher_v2
+    if watcher is None:
+        return {"watching": False}
+    return watcher.status()
 
 
 __all__ = ["register"]

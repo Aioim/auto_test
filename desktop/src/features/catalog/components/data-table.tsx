@@ -4,6 +4,9 @@
  * 列表只负责「选中哪组数据」：group 名、参数条数、绑定与凭据标记。
  * 校验状态、Git 状态、字段契约、来源都在右侧常驻详情里看，因此表格保持单行，
  * 行尾不再重复放状态圆点（一份状态只出现一次）。
+ *
+ * 大目录只渲染视口内的行（固定 39px 行高 + 上下占位行）；键盘上下移动按
+ * 索引滚动后聚焦，不依赖目标行已经在 DOM 里。
  */
 
 import * as React from "react"
@@ -18,7 +21,6 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { OverlayScroll } from "@/components/overlay-scroll"
-import { secretFields } from "../lib/data-issues"
 import type { DataGroup } from "../types"
 
 export type DataTableProps = {
@@ -37,6 +39,138 @@ export type DataTableProps = {
   }
 }
 
+type DataTableRowProps = {
+  group: DataGroup
+  index: number
+  active: boolean
+  tabStop: boolean
+  onRowClick: (id: string) => void
+  onCopyYaml: (group: DataGroup) => void
+  onFocusRow: (id: string) => void
+  onRowKeyDown: (
+    event: React.KeyboardEvent<HTMLTableRowElement>,
+    id: string
+  ) => void
+}
+
+const DataTableRow = React.memo(function DataTableRow({
+  group,
+  index,
+  active,
+  tabStop,
+  onRowClick,
+  onCopyYaml,
+  onFocusRow,
+  onRowKeyDown,
+}: DataTableRowProps) {
+  const binding = group.bindings[0]
+  // Validation already reports plaintext credentials. Do not rescan every row
+  // here; the table may contain thousands of groups and rerenders on selection.
+  const masked =
+    group.issuesReady &&
+    group.issues.some((issue) => issue.code === "plaintext-secret")
+
+  return (
+    <tr
+      data-group-id={group.id}
+      tabIndex={tabStop ? 0 : -1}
+      aria-current={active ? "true" : undefined}
+      onFocus={() => onFocusRow(group.id)}
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest("button")) return
+        onRowClick(group.id)
+      }}
+      onKeyDown={(event) => onRowKeyDown(event, group.id)}
+      className={cn(
+        "group",
+        index % 2 === 1 && "cat-data-row-alt",
+        active && "cat-data-row-selected"
+      )}
+    >
+      <td className="min-w-0">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span
+            className="cat-mono min-w-0 truncate text-xs font-medium text-foreground"
+            title={`${group.id}\n${group.fields.length} 个字段\n${
+              group.desc || "未填写说明"
+            }`}
+          >
+            {group.group}
+          </span>
+          {group.draft ? (
+            <span className="inline-flex h-4 shrink-0 items-center rounded border border-violet-border bg-violet-soft px-1 text-[10px] leading-none font-medium text-violet">
+              草稿
+            </span>
+          ) : null}
+          <span
+            className="shrink-0 rounded border border-border bg-muted/40 px-1 text-[10px] tabular-nums text-muted-foreground"
+            title={`${group.rowCount} 条参数`}
+          >
+            {group.rowCount} 行
+          </span>
+          {binding ? (
+            <span
+              role="img"
+              aria-label={`${group.bindings.length} 处测试引用`}
+              title={`${binding.testFile}::${binding.className}::${binding.testName}`}
+              className="inline-flex shrink-0"
+            >
+              <LinkIcon className="size-3 text-info" aria-hidden="true" />
+            </span>
+          ) : group.bindingsKnown ? (
+            <span
+              role="img"
+              aria-label="没有测试引用"
+              title="未绑定测试"
+              className="inline-flex shrink-0"
+            >
+              <Link2OffIcon
+                className="size-3 text-muted-foreground/50"
+                aria-hidden="true"
+              />
+            </span>
+          ) : null}
+          {masked ? (
+            <span
+              role="img"
+              aria-label="含明文凭据"
+              title="含明文凭据，详情默认遮罩"
+              className="inline-flex shrink-0"
+            >
+              <ShieldAlertIcon
+                className="size-3 text-critical"
+                aria-hidden="true"
+              />
+            </span>
+          ) : null}
+        </div>
+      </td>
+      <td>
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            aria-label={`复制 ${group.group} 的 YAML 片段`}
+            title="复制 YAML 片段（凭据已遮罩）"
+            onClick={(event) => {
+              event.stopPropagation()
+              onCopyYaml(group)
+            }}
+            className="grid size-6 place-items-center rounded-md text-muted-foreground/60 opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-info-soft hover:text-info focus-visible:opacity-100"
+          >
+            <CopyIcon className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  )
+})
+
+/** Fallback until the first row is measured; CSS may change the real height. */
+const DEFAULT_ROW_HEIGHT = 39
+const OVERSCAN = 8
+
+type Viewport = { top: number; height: number }
+
 export function DataTable({
   groups,
   activeId,
@@ -49,40 +183,153 @@ export function DataTable({
   // 两张 table 共用一份 colgroup 就天然对齐；行分隔线也能铺到面板右边缘。
   // 整张表只保留一个 Tab 停靠点：键盘停留的行 → 当前选中行 → 首行。
   const [focusedId, setFocusedId] = React.useState<string | null>(null)
-  const ids = groups.map((group) => group.id)
+  const [pendingFocusId, setPendingFocusId] = React.useState<string | null>(null)
+  const [viewport, setViewport] = React.useState<Viewport>({ top: 0, height: 0 })
+  const [rowHeight, setRowHeight] = React.useState(DEFAULT_ROW_HEIGHT)
+  const listRef = React.useRef<HTMLDivElement>(null)
+  const scrollerRef = React.useRef<HTMLDivElement | null>(null)
+
+  const commitViewport = React.useCallback((scroller: HTMLDivElement) => {
+    setViewport((previous) =>
+      previous.top === scroller.scrollTop &&
+      previous.height === scroller.clientHeight
+        ? previous
+        : { top: scroller.scrollTop, height: scroller.clientHeight }
+    )
+  }, [])
+
+  React.useEffect(() => {
+    const scroller =
+      listRef.current?.querySelector<HTMLDivElement>(".cat-data-scroll") ?? null
+    scrollerRef.current = scroller
+    if (!scroller) return
+    let frame = 0
+    const sync = () => {
+      frame = 0
+      commitViewport(scroller)
+      // Measure the real row height once a row is rendered: CSS box-sizing /
+      // border changes must not desynchronize the spacer heights.
+      const row = scroller.querySelector<HTMLElement>("tr[data-group-id]")
+      const measured = row?.getBoundingClientRect().height ?? 0
+      if (measured > 1) {
+        setRowHeight((previous) =>
+          Math.abs(previous - measured) > 0.5 ? measured : previous
+        )
+      }
+    }
+    frame = window.requestAnimationFrame(sync)
+    const onScroll = () => {
+      if (frame) return
+      frame = window.requestAnimationFrame(sync)
+    }
+    scroller.addEventListener("scroll", onScroll, { passive: true })
+    const observer = new ResizeObserver(sync)
+    observer.observe(scroller)
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame)
+      scroller.removeEventListener("scroll", onScroll)
+      observer.disconnect()
+      scrollerRef.current = null
+    }
+  }, [commitViewport])
+
+  const total = groups.length
+  const viewportRows = Math.max(1, Math.ceil(viewport.height / rowHeight))
+  let start = Math.max(0, Math.floor(viewport.top / rowHeight) - OVERSCAN)
+  // Filters can shrink the list while the scroller still sits at an old
+  // offset; clamp so the window never starts past the end.
+  start = Math.min(start, Math.max(0, total - 1))
+  let end = Math.min(total, start + viewportRows + OVERSCAN * 2)
+  // Keep the row we are about to focus mounted even when it is outside the
+  // current window; the spacer heights still describe the full list.
+  const pendingIndex = pendingFocusId
+    ? groups.findIndex((group) => group.id === pendingFocusId)
+    : -1
+  if (pendingIndex >= 0 && (pendingIndex < start || pendingIndex >= end)) {
+    start = Math.max(0, pendingIndex - 1)
+    end = Math.min(total, pendingIndex + 2)
+  }
+  const shown = groups.slice(start, end)
+
+  const renderedIds = new Set(shown.map((group) => group.id))
   const tabStopId =
-    focusedId && ids.includes(focusedId)
+    focusedId && renderedIds.has(focusedId)
       ? focusedId
-      : ids.includes(activeId ?? "")
+      : activeId && renderedIds.has(activeId)
         ? activeId
-        : (ids[0] ?? null)
+        : (shown[0]?.id ?? null)
 
-  const onRowKeyDown = (
-    event: React.KeyboardEvent<HTMLTableRowElement>,
-    id: string
-  ) => {
-    if ((event.target as HTMLElement).closest("button")) return
+  const scrollToIndex = React.useCallback(
+    (index: number) => {
+      const scroller = scrollerRef.current
+      if (!scroller || index < 0) return
+      const top = index * rowHeight
+      const bottom = top + rowHeight
+      if (top < scroller.scrollTop) {
+        scroller.scrollTop = top
+      } else if (bottom > scroller.scrollTop + scroller.clientHeight) {
+        scroller.scrollTop = bottom - scroller.clientHeight
+      }
+    },
+    [rowHeight]
+  )
 
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault()
-      const nodes = Array.from(
-        event.currentTarget.parentElement?.querySelectorAll<HTMLTableRowElement>(
-          "tr[data-group-id]"
-        ) ?? []
-      )
-      const index = nodes.indexOf(event.currentTarget)
-      nodes[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus()
+  const focusIndex = React.useCallback(
+    (index: number) => {
+      if (index < 0 || index >= groups.length) return
+      scrollToIndex(index)
+      setPendingFocusId(groups[index].id)
+    },
+    [groups, scrollToIndex]
+  )
+
+  const onRowKeyDown = React.useCallback(
+    (event: React.KeyboardEvent<HTMLTableRowElement>, id: string) => {
+      if ((event.target as HTMLElement).closest("button")) return
+
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault()
+        const index = groups.findIndex((group) => group.id === id)
+        focusIndex(index + (event.key === "ArrowDown" ? 1 : -1))
+        return
+      }
+
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault()
+        onRowClick(id)
+      }
+    },
+    [focusIndex, groups, onRowClick]
+  )
+  const onFocusRow = React.useCallback((id: string) => setFocusedId(id), [])
+
+  React.useEffect(() => {
+    if (!pendingFocusId) return
+    const row = listRef.current?.querySelector<HTMLElement>(
+      `tr[data-group-id="${CSS.escape(pendingFocusId)}"]`
+    )
+    if (!row) return
+    row.focus()
+    queueMicrotask(() => setPendingFocusId(null))
+  }, [end, pendingFocusId, start])
+
+  // 选中项变化（点击/上一个/下一个/页面跳转）时把它滚进视口；虚拟滚动下
+  // 不能靠 DOM 行是否存在来判断。只在 activeId 变化时滚动：后台投影更新
+  // （Git/校验）不应该把正在浏览的用户拽回选中行。
+  const lastActiveRef = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (!activeId) {
+      lastActiveRef.current = null
       return
     }
-
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault()
-      onRowClick(id)
-    }
-  }
+    if (lastActiveRef.current === activeId) return
+    lastActiveRef.current = activeId
+    const index = groups.findIndex((group) => group.id === activeId)
+    if (index >= 0) scrollToIndex(index)
+  }, [activeId, groups, scrollToIndex])
 
   return (
-    <div className="cat-data-list flex min-h-0 flex-1 flex-col">
+    <div ref={listRef} className="cat-data-list flex min-h-0 flex-1 flex-col">
       {/* 表头独立于滚动区：滚动条不再压住「数据组」那一条。 */}
       <div className="cat-data-head">
         <table className="cat-data-table">
@@ -134,110 +381,36 @@ export function DataTable({
                 </td>
               </tr>
             ) : (
-              groups.map((group, index) => {
-                const masked = secretFields(group).length > 0
-                const binding = group.bindings[0]
-                const isActive = activeId === group.id
-                return (
-                  <tr
-                    key={group.id}
-                    data-group-id={group.id}
-                    tabIndex={group.id === tabStopId ? 0 : -1}
-                    aria-current={isActive ? "true" : undefined}
-                    onFocus={() => setFocusedId(group.id)}
-                    onClick={(event) => {
-                      if ((event.target as HTMLElement).closest("button")) return
-                      onRowClick(group.id)
-                    }}
-                    onKeyDown={(event) => onRowKeyDown(event, group.id)}
-                    className={cn(
-                      "group",
-                      index % 2 === 1 && "cat-data-row-alt",
-                      isActive && "cat-data-row-selected"
-                    )}
-                  >
-                    <td className="min-w-0">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className="cat-mono min-w-0 truncate text-xs font-medium text-foreground"
-                          title={`${group.id}\n${group.fields.length} 个字段\n${
-                            group.desc || "未填写说明"
-                          }`}
-                        >
-                          {group.group}
-                        </span>
-                        {group.draft ? (
-                          <span className="inline-flex h-4 shrink-0 items-center rounded border border-violet-border bg-violet-soft px-1 text-[10px] leading-none font-medium text-violet">
-                            草稿
-                          </span>
-                        ) : null}
-                        <span
-                          className="shrink-0 rounded border border-border bg-muted/40 px-1 text-[10px] tabular-nums text-muted-foreground"
-                          title={`${group.rows.length} 条参数`}
-                        >
-                          {group.rows.length} 行
-                        </span>
-                        {binding ? (
-                          <span
-                            role="img"
-                            aria-label={`${group.bindings.length} 处测试引用`}
-                            title={`${binding.testFile}::${binding.className}::${binding.testName}`}
-                            className="inline-flex shrink-0"
-                          >
-                            <LinkIcon
-                              className="size-3 text-info"
-                              aria-hidden="true"
-                            />
-                          </span>
-                        ) : (
-                          <span
-                            role="img"
-                            aria-label="没有测试引用"
-                            title="未绑定测试"
-                            className="inline-flex shrink-0"
-                          >
-                            <Link2OffIcon
-                              className="size-3 text-muted-foreground/50"
-                              aria-hidden="true"
-                            />
-                          </span>
-                        )}
-                        {masked ? (
-                          <span
-                            role="img"
-                            aria-label="含明文凭据"
-                            title="含明文凭据，详情默认遮罩"
-                            className="inline-flex shrink-0"
-                          >
-                            <ShieldAlertIcon
-                              className="size-3 text-critical"
-                              aria-hidden="true"
-                            />
-                          </span>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td>
-                      <div className="flex items-center justify-end">
-                        <button
-                          type="button"
-                          aria-label={`复制 ${group.group} 的 YAML 片段`}
-                          title="复制 YAML 片段（凭据已遮罩）"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            onCopyYaml(group)
-                          }}
-                          className="grid size-6 place-items-center rounded-md text-muted-foreground/60 opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-info-soft hover:text-info focus-visible:opacity-100"
-                        >
-                          <CopyIcon className="size-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
+              <>
+                {start > 0 ? (
+                  <tr className="cat-data-spacer" aria-hidden="true">
+                    <td colSpan={2} style={{ height: start * rowHeight }} />
                   </tr>
-                )
-              })
+                ) : null}
+                {shown.map((group, offset) => (
+                  <DataTableRow
+                    key={group.id}
+                    group={group}
+                    index={start + offset}
+                    active={activeId === group.id}
+                    tabStop={group.id === tabStopId}
+                    onRowClick={onRowClick}
+                    onCopyYaml={onCopyYaml}
+                    onFocusRow={onFocusRow}
+                    onRowKeyDown={onRowKeyDown}
+                  />
+                ))}
+                {end < total ? (
+                  <tr className="cat-data-spacer" aria-hidden="true">
+                    <td
+                      colSpan={2}
+                      style={{ height: (total - end) * rowHeight }}
+                    />
+                  </tr>
+                ) : null}
+              </>
             )}
-        </tbody>
+          </tbody>
         </table>
       </OverlayScroll>
     </div>

@@ -21,10 +21,22 @@ import threading
 from contextlib import suppress
 from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TextIO, cast
 
 from .formatters import JSONFormatter, SecurityFormatter
 from .live_config import LogConfig
+
+
+def console_stream() -> "TextIO":
+    """控制台日志该写哪个流。
+
+    分析器（`scripts/adapter_v2`）的 stdout 是 NDJSON 协议通道：用户项目的
+    conftest 一执行就可能触发引擎日志，哪怕 adapter 用 `redirect_stdout`
+    包住了 pytest，handler 绑定的仍是重定向前那个真实 stdout，帧就会被日志
+    冲掉（宿主侧表现为「适配器输出了非 JSON 行」）。引擎清单在启动适配器时
+    注入 `AUTOTEST_ENGINE=1`，就按它把控制台日志让到 stderr。
+    """
+    return sys.stderr if os.environ.get("AUTOTEST_ENGINE") else sys.stdout
 
 INITIALIZED_FLAG = "__logger_initialized__"
 
@@ -229,7 +241,7 @@ class HandlerFactory:
                 delay=False,
             )
         elif handler_type == "console":
-            handler = logging.StreamHandler(sys.stdout)
+            handler = logging.StreamHandler(console_stream())
         else:
             raise ValueError(f"Unknown handler type: {handler_type}")
 

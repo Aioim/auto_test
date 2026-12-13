@@ -1,29 +1,31 @@
 /**
  * 用例管理页。
  *
- * 数据来自 workspace 的 `semantic.cases` 投影（pytest 收集 + 最近一次运行结果）；
+ * 数据来自 workspace 的 `workspace.get(cases)` 投影（pytest 收集 + 最近一次运行结果）；
  * 页面只负责
  * 过滤、选择、详情与复制命令。没有模拟执行、没有假分页、没有写文件的入口。
  */
 
 import * as React from "react"
-import { LoaderCircleIcon, TriangleAlertIcon } from "lucide-react"
+import { TriangleAlertIcon, FilePlus2Icon } from "lucide-react"
 import { toast as sonnerToast } from "sonner"
 
 import { CaseAiPanel } from "./components/case-ai-panel"
 import { CaseCodePanel } from "./components/case-code-panel"
+import { CreateCaseDialog } from "./components/create-case-dialog"
+import { CasesGate } from "./components/cases-gate"
 import { CaseModuleTree } from "./components/case-module-tree"
+import { caseTemplates } from "../editing/client"
+import type { CreateTemplate } from "../editing/client"
 import { CaseDetailPanel } from "./components/case-navigation-panel"
 import { CasePageHead, CaseSnapshotChip } from "./components/case-page-head"
 import { CaseTable } from "./components/case-table"
 import { CaseFacetBar, CaseToolbar } from "./components/case-toolbar"
 import { PaneResizer } from "@/components/pane-resizer"
-import { Button } from "@/components/ui/button"
 import { buildFacts } from "./data/case-ai"
 import { countGitFilters } from "../git/lib/git-assets"
 import { GitRepoChip } from "../git/components/git-repo-chip"
 import type { GitFilter } from "../git/types"
-import { WorkspaceRefreshButton } from "../workspace/components/workspace-controls"
 import {
   ensureCases,
   getWorkspaceState,
@@ -31,14 +33,17 @@ import {
   useWorkspaceState,
 } from "../workspace/store"
 import { selectCaseMeta, selectRows } from "../workspace/store-core"
+import { caseGateNotice, caseListEmpty } from "./lib/case-empty"
 import { copyText } from "./lib/clipboard"
-import { MAX_BATCH_CASES, nodeidCommand, pytestCommand } from "./lib/case-command"
+import {
+  useRunController,
+  type RunFailure,
+} from "@/features/runs/lib/use-run-controller"
 import {
   applyCaseFilters,
   countsOf,
   markerOptions,
   skipKindOptions,
-  sortCases,
   treeOf,
 } from "./lib/case-filters"
 import { createCaseIndex } from "./lib/case-health"
@@ -47,7 +52,6 @@ import type {
   CaseFilters,
   CaseQuick,
   SkipKind,
-  SortKey,
 } from "./types"
 import "./case-page.css"
 
@@ -122,7 +126,6 @@ const INITIAL_FILTERS: CaseFilters = {
   skipKinds: [],
   bound: "any",
   git: [],
-  sort: "order",
 }
 
 export type CaseManagementPageProps = {
@@ -138,6 +141,8 @@ export type CaseManagementPageProps = {
   onNavStatusChange: (node: React.ReactNode) => void
   /** 跳到测试数据页，可选定位到某个 YAML group。 */
   onOpenCatalog?: (target?: { file: string; group: string }) => void
+  /** 空态出口：去「项目配置」核对根与解释器。 */
+  onOpenProjects?: () => void
   /** 从数据页「引用测试」卡片跳过来的定位目标（用例 id）。 */
   focus?: { caseId: string } | null
 }
@@ -151,16 +156,74 @@ export default function CaseManagementPage({
   onCountChange,
   onNavStatusChange,
   onOpenCatalog,
+  onOpenProjects,
   focus,
 }: CaseManagementPageProps) {
-  // 用例行来自 workspace 的 cases 投影；每个文件一条 unit，增量只替换变化的文件。
+  // 用例行来自 workspace 的 cases 投影；每个文件一条 unit，变更后整域重读。
   const workspaceState = useWorkspaceState()
-  // 数据先到、用例索引后台收集：加载期间不要显示“0 条用例”。partial
-  // 投影同样不算就绪，避免把单个文件的 delta 当成完整索引。
-  const casesReady =
-    Boolean(workspaceState.cases) && workspaceState.cases?.full !== false
-  const casesPending = !casesReady && !workspaceState.casesError
-  const casesFailed = !casesReady && Boolean(workspaceState.casesError)
+  // 数据先到、用例索引后台收集：加载期间不要显示“0 条用例”。
+  const casesReady = Boolean(workspaceState.cases)
+  // 引擎能力由 workspace.open 声明；不提供 cases 时「0 条」不是空数据，是预期。
+  const casesUnavailable = workspaceState.available?.cases === false
+  // 没绑定引擎时能力全是 false，但不能说成“引擎不提供用例”：先分辨是哪一种空。
+  const engineMissing =
+    workspaceState.available !== null && workspaceState.engine === null
+  // 未受信任时不会启动分析，cases 永远不会到；不能一直转“正在收集”。
+  const untrusted = workspaceState.error?.code === "E_UNTRUSTED"
+  const casesPending =
+    !untrusted && !casesUnavailable && !casesReady && !workspaceState.casesError
+  const casesFailed =
+    !untrusted && !casesUnavailable && !casesReady && Boolean(workspaceState.casesError)
+  const caseRoots = React.useMemo(
+    () =>
+      workspaceState.roots
+        .filter((root) => root.kind === "testCase")
+        .map((root) => root.path),
+    [workspaceState.roots]
+  )
+  // 整页门：还没到「看列表」这一步。文案在 lib/case-empty.ts，这里只挑模式。
+  const gate = React.useMemo(() => {
+    if (untrusted) {
+      return { mode: "untrusted" as const, notice: caseGateNotice({ mode: "untrusted" }) }
+    }
+    if (casesFailed) {
+      return {
+        mode: "failed" as const,
+        notice: caseGateNotice({
+          mode: "failed",
+          errorMessage: workspaceState.casesError?.message,
+        }),
+      }
+    }
+    if (engineMissing) {
+      return {
+        mode: "no-engine" as const,
+        notice: caseGateNotice({ mode: "no-engine" }),
+      }
+    }
+    if (casesUnavailable) {
+      return {
+        mode: "no-cases" as const,
+        notice: caseGateNotice({
+          mode: "no-cases",
+          engineId: workspaceState.engine?.id,
+          engineRoot: workspaceState.engine?.root,
+        }),
+      }
+    }
+    if (casesPending) {
+      return { mode: "pending" as const, notice: caseGateNotice({ mode: "pending" }) }
+    }
+    return null
+  }, [
+    casesFailed,
+    casesPending,
+    casesUnavailable,
+    engineMissing,
+    untrusted,
+    workspaceState.casesError,
+    workspaceState.engine,
+  ])
   const index = React.useMemo(
     () =>
       createCaseIndex({
@@ -188,6 +251,11 @@ export default function CaseManagementPage({
   }, [filters])
   const [page, setPage] = React.useState(0)
   const [checked, setChecked] = React.useState<Set<string>>(() => new Set())
+  const [createOpen, setCreateOpen] = React.useState(false)
+  const [createBusy, setCreateBusy] = React.useState(false)
+  const [createTemplates, setCreateTemplates] = React.useState<CreateTemplate[]>(
+    []
+  )
   // 用例模块树：拖拽调宽 / 收起；宽度为 null 时沿用 CSS 默认值。
   const [moduleWidth, setModuleWidth] = React.useState<number | null>(
     readModuleWidth
@@ -241,6 +309,35 @@ export default function CaseManagementPage({
       else sonnerToast.success(message)
     },
     []
+  )
+
+  // 工具链/信任失败不是「重试一下就好」：把可操作的解释器路径与「去项目配置」
+  // 一起给出，避免用户只看到一句 ModuleNotFoundError。
+  const notifyRunFailure = React.useCallback(
+    (failure: RunFailure) => {
+      const data =
+        failure.data && typeof failure.data === "object"
+          ? (failure.data as { hint?: unknown; python?: unknown })
+          : {}
+      const detail = [
+        typeof data.hint === "string" ? data.hint : null,
+        typeof data.python === "string" ? `解释器：${data.python}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+      if (
+        (failure.code === "E_TOOLCHAIN" || failure.code === "E_UNTRUSTED") &&
+        onOpenProjects
+      ) {
+        sonnerToast.warning(`运行失败：${failure.message}`, {
+          description: detail || undefined,
+          action: { label: "去项目配置", onClick: () => onOpenProjects() },
+        })
+        return
+      }
+      notify(`运行失败：${failure.message}`, "warn")
+    },
+    [notify, onOpenProjects]
   )
 
   const copy = React.useCallback(
@@ -312,9 +409,10 @@ export default function CaseManagementPage({
   )
 
   const activeCase = React.useMemo(() => {
-    if (activeId) return items.find((item) => item.id === activeId) ?? null
-    // 左右结构里代码列常驻：尚未点选时默认展示当前筛选结果的第一条。
-    return visible[0] ?? null
+    const selected = activeId ? items.find((item) => item.id === activeId) : null
+    // 左右结构里代码列常驻：尚未点选、或选中的用例被 watcher 重新分析后消失时，
+    // 回落到当前筛选结果的第一条，而不是留一块空白面板。
+    return selected ?? visible[0] ?? null
   }, [items, activeId, visible])
 
   // 数据页「引用测试」卡片反向跳转：先清掉可能挡住目标的筛选，再按排序后的
@@ -332,12 +430,8 @@ export default function CaseManagementPage({
         )
         return
       }
-      const nextFilters: CaseFilters = {
-        ...INITIAL_FILTERS,
-        sort: filtersRef.current.sort,
-      }
-      const ordered = sortCases(items, nextFilters.sort)
-      const position = ordered.findIndex((item) => item.id === target.id)
+      const nextFilters: CaseFilters = { ...INITIAL_FILTERS }
+      const position = items.findIndex((item) => item.id === target.id)
       filtersRef.current = nextFilters
       setFilters(nextFilters)
       setPage(position >= 0 ? Math.floor(position / PAGE_SIZE) : 0)
@@ -366,8 +460,8 @@ export default function CaseManagementPage({
   // 从 AI 面板打开的用例可能被当前筛选排除：此时用全量做翻页上下文。
   const navigationCases = React.useMemo(() => {
     if (activeCase && visibleIdSet.has(activeCase.id)) return visible
-    return sortCases(items, filters.sort)
-  }, [activeCase, visible, visibleIdSet, items, filters.sort])
+    return items
+  }, [activeCase, visible, visibleIdSet, items])
   const activeIndex = activeCase
     ? navigationCases.findIndex((item) => item.id === activeCase.id)
     : -1
@@ -498,10 +592,57 @@ export default function CaseManagementPage({
   }, [applyFilters])
 
   const clearAll = React.useCallback(() => {
-    commitFilters({ ...INITIAL_FILTERS, sort: filtersRef.current.sort })
+    commitFilters({ ...INITIAL_FILTERS })
   }, [commitFilters])
 
+  // 新建入口：模板先取好再打开对话框，组件里就不需要同步 props 的 effect。
+  // 提到 emptyState 之前，是因为「索引确实为空」的空态把「新建用例」当出口。
+  const openCreate = React.useCallback(async () => {
+    if (createBusy) return
+    setCreateBusy(true)
+    try {
+      const result = await caseTemplates()
+      setCreateTemplates(result.templates ?? [])
+      setCreateOpen(true)
+    } catch (reason) {
+      notify(
+        reason instanceof Error ? reason.message : "读取新建模板失败",
+        "warn"
+      )
+    } finally {
+      setCreateBusy(false)
+    }
+  }, [createBusy, notify])
+
   const emptyState = React.useMemo(() => {
+    // 整页门已经把这页盖住了：再在背后放一句「没有用例根」只会自相矛盾。
+    if (gate) return undefined
+    // 索引确实是 0 条（不是被筛掉的）：这时候「清除筛选」帮不上忙，
+    // 要说清是没声明用例根，还是根里没有用例文件——两种出口不同。
+    const untouched =
+      filters.tab === "all" &&
+      filters.quick === "none" &&
+      filters.q.trim() === "" &&
+      filters.scope === null &&
+      filters.markers.length === 0 &&
+      filters.skipKinds.length === 0 &&
+      filters.bound === "any" &&
+      filters.git.length === 0
+    if (untouched) {
+      const empty = caseListEmpty({ total: counts.all, caseRoots })
+      if (empty) {
+        return {
+          title: empty.title,
+          hint: empty.hint,
+          actionLabel: empty.actionLabel,
+          onAction:
+            empty.action === "projects"
+              ? () => onOpenProjects?.()
+              : () => void openCreate(),
+        }
+      }
+    }
+
     if (filters.git.length === 1) {
       const filter = filters.git[0]
       if (filter === "merged") {
@@ -603,11 +744,21 @@ export default function CaseManagementPage({
     }
     return undefined
   }, [
+    caseRoots,
     clearAll,
     clearGit,
+    counts.all,
+    filters.bound,
     filters.git,
+    filters.markers.length,
+    filters.q,
     filters.quick,
+    filters.scope,
+    filters.skipKinds.length,
     filters.tab,
+    gate,
+    onOpenProjects,
+    openCreate,
     setQuick,
     showUnsubmitted,
   ])
@@ -618,6 +769,14 @@ export default function CaseManagementPage({
       const dir = path.split("/").slice(0, 2).join("/")
       setExpanded((prev) => new Set(prev).add(dir))
     }
+  }
+
+  // 新建成功后：文件还没进索引，先重算 cases，再把列表范围切到新文件。
+  const handleCaseCreated = async (path: string) => {
+    setCreateOpen(false)
+    notify(`已创建 ${path}`)
+    await refreshWorkspace(["cases", "git"])
+    selectScope(path)
   }
 
   const toggleDir = (path: string) => {
@@ -679,21 +838,31 @@ export default function CaseManagementPage({
     })
   }
 
-  const copySelection = () => {
-    if (checkedCases.length > MAX_BATCH_CASES) {
+  // 「运行选中」走 sidecar 的 run.start：结果由运行账本落库，运行中心随事件刷新。
+  const runController = useRunController({
+    onFinished: (finished) => {
+      const counts = finished.counts ?? {}
       notify(
-        `一次最多复制 ${MAX_BATCH_CASES} 条用例的运行命令，请分批选择`,
-        "warn"
+        `运行完成 · ${counts.passed ?? 0}/${counts.total ?? 0} 通过` +
+          (finished.status === "failed" ? "（有失败）" : "")
       )
-      return
-    }
-    const command = pytestCommand(checkedCases)
-    if (!command) {
+    },
+    onError: notifyRunFailure,
+  })
+  const runSelection = React.useCallback(() => {
+    if (!checkedCases.length) {
       notify("请先勾选用例", "warn")
       return
     }
-    copy(command, `已复制 ${checkedCases.length} 条用例的运行命令`)
-  }
+    if (workspaceState.available?.run === false) {
+      notify("当前引擎没有 execution 能力，不能运行", "warn")
+      return
+    }
+    void runController.start(
+      checkedCases.map((item) => item.runTarget ?? item.id),
+      `选中 ${checkedCases.length} 条`
+    )
+  }, [checkedCases, notify, runController, workspaceState.available])
 
   // 翻页后选中目标页第一条，左侧代码与右侧导航一起切过去。
   const goToPage = (nextPage: number) => {
@@ -703,13 +872,28 @@ export default function CaseManagementPage({
     if (first) setActiveId(first.id)
   }
 
-  // 行内操作只剩「复制运行命令」：nodeid / 路径 / 测试数据入口都在右侧详情，
-  // 再次点击当前行则把代码面板定位回该用例。
-  const copyCommand = (id: string) => {
-    const item = items.find((entry) => entry.id === id)
-    if (!item) return
-    copy(nodeidCommand(item), "已复制运行命令")
-  }
+  // 行内操作只剩「运行用例」：复制 nodeid / 命令、路径与测试数据入口都在右侧
+  // 详情，再次点击当前行则把代码面板定位回该用例。
+  const runCase = React.useCallback(
+    (id: string) => {
+      const item = items.find((entry) => entry.id === id)
+      if (!item) return
+      if (workspaceState.available?.run === false) {
+        notify("当前引擎没有 execution 能力，不能运行", "warn")
+        return
+      }
+      void runController.start(
+        [item.runTarget ?? item.id],
+        item.displayTitle
+      )
+    },
+    [items, notify, runController, workspaceState.available]
+  )
+
+  // 勾选可以跨页、跨筛选：清除时一次清空全部，不只是当前页。
+  const clearSelection = React.useCallback(() => {
+    setChecked(new Set())
+  }, [])
 
   const openCatalogAt = (file: string, group: string) => {
     if (onOpenCatalog) onOpenCatalog({ file, group })
@@ -815,7 +999,6 @@ export default function CaseManagementPage({
           onCopy={copy}
           compact
           refreshing={workspaceState.refreshing}
-          stale={Boolean(workspaceState.error)}
         />
       </>
     ),
@@ -954,44 +1137,13 @@ export default function CaseManagementPage({
             aria-label="用例列表"
             className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[6px] border border-border bg-background shadow-xs"
           >
-            {casesPending || casesFailed ? (
-              <div
-                role={casesFailed ? "alert" : "status"}
-                aria-live="polite"
-                className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background/90 px-6 text-center text-xs text-muted-foreground"
-              >
-                {casesFailed ? (
-                  <TriangleAlertIcon
-                    className="size-5 text-destructive"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <LoaderCircleIcon
-                    className="size-5 animate-spin text-muted-foreground/70"
-                    aria-hidden="true"
-                  />
-                )}
-                <strong className="font-medium text-foreground/80">
-                  {casesFailed ? "用例索引加载失败" : "正在收集用例索引…"}
-                </strong>
-                <span>
-                  {casesFailed
-                    ? workspaceState.casesError?.message ??
-                      "数据列表仍可用；可以重新收集用例索引。"
-                    : "数据列表已可用；完成后这里会自动更新。"}
-                </span>
-                {casesFailed ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="mt-1 h-7 text-xs"
-                    onClick={() => void ensureCases(true)}
-                  >
-                    重试收集
-                  </Button>
-                ) : null}
-              </div>
+            {gate ? (
+              <CasesGate
+                mode={gate.mode}
+                notice={gate.notice}
+                onRetry={() => void ensureCases(true)}
+                onOpenProjects={onOpenProjects}
+              />
             ) : null}
             <CasePageHead>
               <CaseToolbar
@@ -1008,12 +1160,39 @@ export default function CaseManagementPage({
                 onToggleGit={toggleGit}
                 onBoundChange={setBound}
                 onClearFacets={clearFacets}
-                onSortChange={(sort: SortKey) => applyFilters({ sort })}
                 trailing={
-                  <WorkspaceRefreshButton
-                    refreshing={workspaceState.refreshing}
-                    onRefresh={() => void refreshAll()}
-                  />
+                  <>
+                    <span className="flex shrink-0 items-center">
+                      <button
+                        type="button"
+                        onClick={() => void openCreate()}
+                        disabled={createBusy}
+                        title="按引擎清单里的模板新建用例文件"
+                        className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs whitespace-nowrap text-foreground/80 shadow-xs transition-colors hover:border-muted-foreground/40 hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <FilePlus2Icon
+                          className="size-3.5 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        {createBusy ? "读取中" : "新建"}
+                      </button>
+                    </span>
+                    {runController.running ? (
+                      <button
+                        type="button"
+                        title={`正在运行 ${runController.runId ?? ""}`}
+                        onClick={() => void runController.cancel()}
+                        disabled={runController.canceling}
+                        className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs whitespace-nowrap text-foreground/80 shadow-xs transition-colors hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive disabled:cursor-progress disabled:opacity-70"
+                      >
+                        <TriangleAlertIcon
+                          className="size-3.5"
+                          aria-hidden="true"
+                        />
+                        {runController.canceling ? "取消中…" : "停止运行"}
+                      </button>
+                    ) : null}
+                  </>
                 }
               />
             </CasePageHead>
@@ -1054,6 +1233,7 @@ export default function CaseManagementPage({
                   <CaseCodePanel
                     item={activeCase}
                     onCopy={copy}
+                    onNotify={notify}
                     locateSignal={codeLocate}
                   />
                   <PaneResizer
@@ -1095,12 +1275,11 @@ export default function CaseManagementPage({
                       rows={pageRows}
                       checked={checked}
                       activeId={activeCase?.id ?? null}
-                      sort={filters.sort}
                       onRowClick={selectCase}
                       onToggleChecked={toggleChecked}
                       onToggleAll={toggleAll}
-                      onCopyCommand={copyCommand}
-                      onSort={(sort) => applyFilters({ sort })}
+                      onRunCase={runCase}
+                      onClearSelection={clearSelection}
                       onClearFilters={clearAll}
                       rangeText={rangeText}
                       pageLabel={pageLabel}
@@ -1110,8 +1289,12 @@ export default function CaseManagementPage({
                       onNextPage={() => goToPage(currentPage + 1)}
                       selectionCount={checkedCases.length}
                       hiddenCount={hiddenChecked}
-                      onClearSelection={() => setChecked(new Set())}
-                      onCopySelectionCommand={copySelection}
+                      onRunSelection={
+                        workspaceState.available?.run === false
+                          ? undefined
+                          : runSelection
+                      }
+                      runBusy={runController.running}
                       emptyState={emptyState}
                     />
                     <PaneResizer
@@ -1139,7 +1322,6 @@ export default function CaseManagementPage({
                       onNext={() => stepCase(1)}
                       onOpenData={openCatalogAt}
                       onCopy={copy}
-                      snapshotAt={index.meta.generatedAt}
                     />
                   </div>
                 </div>
@@ -1147,6 +1329,14 @@ export default function CaseManagementPage({
             </div>
           </section>
         </div>
+
+        {createOpen ? (
+          <CreateCaseDialog
+            templates={createTemplates}
+            onClose={() => setCreateOpen(false)}
+            onCreated={(path) => void handleCaseCreated(path)}
+          />
+        ) : null}
 
         <CaseAiPanel
           open={active && aiOpen}

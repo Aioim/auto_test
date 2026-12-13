@@ -1,15 +1,20 @@
 import * as React from "react"
 import { toast as sonnerToast } from "sonner"
+import { isTauri } from "@tauri-apps/api/core"
 
 import CaseManagementPage from "@/features/cases/case-management-page"
 import DataCatalogPage from "@/features/catalog/catalog-page"
-import type { DataSourceFilter } from "@/features/catalog/types"
-import ProjectConfigPage from "@/features/projects/project-config-page"
+import { flushAllEditors } from "@/features/editing/lib/flush-registry"
+import { ProjectPage } from "@/features/projects/project-page"
+import { OpenProjectDialog } from "@/features/projects/components/open-project-dialog"
+import type { AddProjectInput } from "@/features/projects/components/open-project-dialog"
 import RunCenterPage from "@/features/runs/run-center-page"
+import { useRecentProjects } from "@/features/workspace/use-recent-projects"
 import {
-  activeProjectOf,
-  useProjectDocument,
-} from "@/features/projects/lib/project-store"
+  openProject,
+  saveProjectConfig,
+  validateProject,
+} from "@/features/workspace/client"
 import { AppSidebar, type ShellRecentRun, type ShellView } from "@/components/app-sidebar"
 import { AppErrorBoundary } from "@/components/app-error-boundary"
 import { AppTitlebar } from "@/components/app-titlebar"
@@ -20,7 +25,9 @@ import { WorkspaceStatus } from "@/features/workspace/components/workspace-statu
 import {
   bootstrapWorkspace,
   dismissWorkspaceError,
+  disposeWorkspaceEvents,
   installWorkspaceFocusSync,
+  repairWorkspaceToolchain,
   refreshWorkspace,
   useWorkspaceState,
 } from "@/features/workspace/store"
@@ -48,16 +55,21 @@ const AI_PANEL_ID: Record<View, string | null> = {
 export default function App() {
   // 默认进入测试数据页；四个页面常驻挂载，返回时筛选、详情与配置都还在。
   const [view, setView] = React.useState<View>("catalog")
-  // 当前项目由全局配置仓库提供：侧栏显示项目数，标题栏项目下拉负责切换。
-  const projectDocument = useProjectDocument()
+  // 当前项目来自 sidecar 状态；项目配置（引擎 + 根）存在应用数据目录，
+  // 项目里的 .autotest/autotest.project.yaml 是它的生成物。
+  // 解构成普通值：hook 每次渲染返回新对象，直接读 `recentProjects.current`
+  // 会让 effect / callback 的依赖数组失真。
+  const {
+    recent: projectList,
+    current: currentRoot,
+    loading: projectsLoading,
+    error: channelFailure,
+    refresh: refreshProjects,
+  } = useRecentProjects()
   const workspace = useWorkspaceState()
-  const activeProject = React.useMemo(
-    () => activeProjectOf(projectDocument),
-    [projectDocument]
-  )
   const [aiOpen, setAiOpen] = React.useState(false)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
-  const [catalogEnv, setCatalogEnv] = React.useState<DataSourceFilter>("beta")
+  const [pickerOpen, setPickerOpen] = React.useState(false)
   // 用例页 → 数据页的定位目标：`file#group`。
   const [catalogFocus, setCatalogFocus] = React.useState<{
     file: string
@@ -100,23 +112,193 @@ export default function App() {
     else sonnerToast.success(message)
   }, [])
 
-  // 当前项目变化时重新打开工作区；窗口重新获得焦点时补一次轻量 delta。
-  const activeRoot = activeProject?.rootPath ?? null
+  // 「诊断」走 `project.validate`：项目文件 / 内置引擎 / 解释器 / 工具链 / 根 /
+  // pytest 配置 / Git 的真实检查，不再依赖引擎管理页。
+  const handleDiagnose = React.useCallback(() => {
+    void validateProject()
+      .then((result) => {
+        const failed = result.checks.filter((check) => check.status !== "ok")
+        if (failed.length === 0) {
+          notify("诊断：全部通过")
+          return
+        }
+        const errors = failed.filter((check) => check.status === "error").length
+        const detail = failed
+          .slice(0, 3)
+          .map((check) => `${check.name}：${check.message}`)
+          .join("；")
+        notify(
+          `诊断：${failed.length} 项提示${errors > 0 ? `（${errors} 项错误）` : ""} · ${detail}`,
+          "warn"
+        )
+      })
+      .catch((reason: unknown) => {
+        notify(
+          `诊断失败：${reason instanceof Error ? reason.message : "sidecar 未响应"}`,
+          "warn"
+        )
+      })
+  }, [notify])
+
+  // 先等 sidecar 状态读完再决定：否则启动瞬间会用「没有项目」盖住真正的
+  // 通道故障（浏览器预览 / sidecar 未起）。项目变化时清掉旧项目的侧栏状态，
+  // 避免加载期间显示上一仓库的 Git/计数。
+  const openedRoot = React.useRef<string | null>(null)
   React.useEffect(() => {
-    void bootstrapWorkspace(activeRoot)
-    // 项目切换时先清掉旧项目的侧栏状态，避免加载期间显示上一仓库的 Git/计数。
-    setNavStatus({})
-    setCaseCount(0)
-    setDatasetCount(0)
-    setRunCount(0)
-    setRecentRuns([])
-  }, [activeRoot])
+    if (projectsLoading) return
+    if (openedRoot.current !== currentRoot) {
+      openedRoot.current = currentRoot
+      setNavStatus({})
+      setCaseCount(0)
+      setDatasetCount(0)
+      setRunCount(0)
+      setRecentRuns([])
+    }
+    void bootstrapWorkspace(currentRoot, channelFailure)
+  }, [currentRoot, projectsLoading, channelFailure])
   React.useEffect(() => installWorkspaceFocusSync(), [])
+  // Detach the sidecar event listeners when the shell unmounts (window close,
+  // hot reload): without this the listeners outlive the React tree.
+  React.useEffect(() => () => disposeWorkspaceEvents(), [])
+
+  // 关窗前把编辑器里还没落盘的输入写完：自动保存有 800ms 防抖，窗口一关
+  // 组件不会卸载，清理函数也不会跑，最后几次按键就丢了。
+  // 明确写失败（冲突 / 磁盘只读）时先取消这次关闭并提示；超时或 destroy 失败
+  // 都不阻塞关闭——不能把应用卡在关不掉的窗口里。
+  React.useEffect(() => {
+    if (!isTauri()) return
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    // 第一次关闭请求：拦下来、写完再 destroy；destroy 失败时下一次请求直接
+    // 按系统默认关闭（不再 preventDefault），保证窗口总能关掉。
+    let closing = false
+    void (async () => {
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window")
+        const window_ = getCurrentWindow()
+        const stop = await window_.onCloseRequested(async (event) => {
+          if (closing) return
+          closing = true
+          event.preventDefault()
+          const result = await flushAllEditors(2500)
+          if (result === "blocked") {
+            // 有编辑器明确写失败（冲突 / 磁盘错误）：先别关，让用户处理。
+            // 再点一次关闭会走系统默认路径（closing 已置位），不会把人困住。
+            sonnerToast.warning(
+              "还有未保存的改动（保存失败或冲突），已取消关闭；处理后再关闭，或再点一次强制退出"
+            )
+            return
+          }
+          try {
+            await window_.destroy()
+          } catch {
+            // 下一次关闭请求会走系统默认路径（closing 已置位）。
+          }
+        })
+        if (disposed) stop()
+        else unlisten = stop
+      } catch {
+        // 浏览器预览或窗口 API 不可用：按系统默认关闭。
+      }
+    })()
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [])
 
   const retryWorkspace = React.useCallback(() => {
-    if (workspace.workspaceId) void refreshWorkspace()
-    else void bootstrapWorkspace(activeRoot)
-  }, [activeRoot, workspace.workspaceId])
+    if (workspace.workspaceId) {
+      void refreshWorkspace()
+      return
+    }
+    // 没有工作区时先重新探测通道；读到项目后由上面的 effect 打开。
+    refreshProjects()
+  }, [refreshProjects, workspace.workspaceId])
+
+  /**
+   * 「修复运行环境」：让 sidecar 重新挑选解释器（可选安装 pytest），成功后
+   * store 会强制重新打开工作区；失败时把下一步留给错误卡展示。
+   */
+  const handleRepairToolchain = React.useCallback(
+    async (install: boolean) => {
+      try {
+        const result = await repairWorkspaceToolchain(install)
+        if (result.ok) {
+          notify(
+            result.installed ? "运行环境已修复，并安装了 pytest" : "运行环境已修复"
+          )
+        } else {
+          sonnerToast.warning(result.message, {
+            description: result.canInstall
+              ? "点错误卡里的「安装/升级 pytest」继续"
+              : (result.hint ?? undefined),
+          })
+        }
+        return result
+      } catch (reason) {
+        sonnerToast.warning("修复运行环境失败", {
+          description: reason instanceof Error ? reason.message : undefined,
+        })
+        return null
+      }
+    },
+    [notify]
+  )
+
+  /**
+   * 打开项目：更新绑定后刷新最近项目。
+   *
+   * 同一个项目被重新打开（保存配置后用「打开项目」/「重新打开」）时
+   * `currentRoot` 不会变，下面的 effect 不会触发；此时必须在这里强制重开
+   * 工作区，否则页面会停在配置生效前的旧投影（看起来像“配置了却加载不出来”）。
+   */
+  const openProjectAt = React.useCallback(
+    async (path: string) => {
+      const project = await openProject(path)
+      refreshProjects()
+      if (project.root === currentRoot) {
+        await bootstrapWorkspace(project.root, null, true)
+      }
+      notify(`已打开「${project.name}」`)
+    },
+    [currentRoot, notify, refreshProjects]
+  )
+
+  /**
+   * 「添加项目」：先落地项目配置（有根时），再走统一的打开路径。
+   *
+   * 只填目录 = 直接打开：pytest 项目会由 `project.open` 自动绑定内置引擎并
+   * 派生根；非 pytest 目录只读打开。填了根就先生成项目文件再打开。
+   */
+  const addProject = React.useCallback(
+    async (input: AddProjectInput) => {
+      if (input.roots.length > 0) {
+        await saveProjectConfig({
+          path: input.path,
+          roots: input.roots,
+        })
+      }
+      await openProjectAt(input.path)
+    },
+    [openProjectAt]
+  )
+
+  const selectProject = React.useCallback(
+    (path: string, name: string) => {
+      // 选中已在打开的项目：按「重新打开」处理，再走一次扫描。
+      if (path === currentRoot && !channelFailure) {
+        retryWorkspace()
+        return
+      }
+      void openProjectAt(path).catch((reason: unknown) => {
+        sonnerToast.error(
+          reason instanceof Error ? reason.message : `打开「${name}」失败`
+        )
+      })
+    },
+    [channelFailure, currentRoot, openProjectAt, retryWorkspace]
+  )
 
   const navigate = React.useCallback((next: View) => setView(next), [])
   const openSettings = React.useCallback(() => setSettingsOpen(true), [])
@@ -164,7 +346,10 @@ export default function App() {
                 AI_PANEL_ID[view] ? () => setAiOpen((open) => !open) : undefined
               }
               onOpenProjects={() => setView("projects")}
-              onNotify={() => notify("通知：3 条 · 1 条校验异常待处理")}
+              projects={projectList}
+              currentProject={currentRoot}
+              onSelectProject={selectProject}
+              onAddProject={() => setPickerOpen(true)}
             />
 
             <div className="relative flex min-h-0 flex-1 bg-muted/40">
@@ -172,7 +357,7 @@ export default function App() {
                 view={view}
                 caseCount={caseCount}
                 datasetCount={datasetCount}
-                projectCount={projectDocument.projects.length}
+                projectCount={projectList.length}
                 runCount={runCount}
                 recentRuns={recentRuns}
                 status={navStatus[view]}
@@ -180,7 +365,7 @@ export default function App() {
                 onOpenRun={(runId) => openRuns(runId)}
                 onOpenRuns={() => openRuns()}
                 onOpenSettings={openSettings}
-                onAction={notify}
+                onDiagnose={handleDiagnose}
               />
 
               <SidebarInset className="min-h-0 overflow-hidden bg-muted/40">
@@ -210,6 +395,7 @@ export default function App() {
                         onCountChange={setCaseCount}
                         onNavStatusChange={setCaseNavStatus}
                         onOpenCatalog={openCatalog}
+                        onOpenProjects={() => setView("projects")}
                         focus={caseFocus}
                       />
                     </div>
@@ -227,8 +413,6 @@ export default function App() {
                         onAiOpenChange={setAiOpen}
                         settingsOpen={settingsOpen}
                         onOpenSettings={openSettings}
-                        env={catalogEnv}
-                        onEnvChange={setCatalogEnv}
                         onCountChange={setDatasetCount}
                         onNavStatusChange={setCatalogNavStatus}
                         focus={catalogFocus}
@@ -253,7 +437,13 @@ export default function App() {
                     </div>
                   </>
                 ) : view === "projects" ? null : (
-                  <WorkspaceStatus state={workspace} onRetry={retryWorkspace} />
+                  <WorkspaceStatus
+                    state={workspace}
+                    onRetry={retryWorkspace}
+                    onOpenProject={() => setPickerOpen(true)}
+                    onOpenProjectConfig={() => setView("projects")}
+                    onRepairToolchain={handleRepairToolchain}
+                  />
                 )}
 
                 <div
@@ -263,9 +453,10 @@ export default function App() {
                       : "hidden"
                   }
                 >
-                  <ProjectConfigPage
-                    key={projectDocument.activeProjectId ?? "none"}
-                    active={view === "projects"}
+                  <ProjectPage
+                    onOpenProject={() => setPickerOpen(true)}
+                    onSelectProject={selectProject}
+                    onReopenProject={openProjectAt}
                   />
                 </div>
               </SidebarInset>
@@ -275,6 +466,12 @@ export default function App() {
           <SettingsSheet
             open={settingsOpen}
             onOpenChange={setSettingsOpen}
+          />
+
+          <OpenProjectDialog
+            open={pickerOpen}
+            onOpenChange={setPickerOpen}
+            onAdd={addProject}
           />
 
           <Toaster position="bottom-right" offset={16} />

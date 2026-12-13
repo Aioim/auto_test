@@ -16,9 +16,6 @@ export interface CaseAiFacts {
   failed: number
   noMeta: number
   bound: number
-  env: string
-  generatedAt: string
-  command: string
   skipKinds: { label: string; count: number }[]
   skipSamples: { caseId: string; name: string; meta: string }[]
   noMetaSamples: { caseId: string; name: string; meta: string }[]
@@ -42,7 +39,7 @@ function refsOf(
   }))
 }
 
-export function buildFacts(items: CaseItem[], meta: CaseIndexMeta): CaseAiFacts {
+export function buildFacts(items: CaseItem[], _meta: CaseIndexMeta): CaseAiFacts {
   const skipped = items.filter((item) => item.skipInfo)
   const noMeta = items.filter(
     (item) => !item.markers.length && !item.feature && !item.story
@@ -63,9 +60,6 @@ export function buildFacts(items: CaseItem[], meta: CaseIndexMeta): CaseAiFacts 
     ).length,
     noMeta: noMeta.length,
     bound: items.filter((item) => item.data).length,
-    env: meta.env,
-    generatedAt: meta.generatedAt,
-    command: meta.command,
     skipKinds: [...kinds]
       .sort(([, left], [, right]) => right - left)
       .map(([label, count]) => ({ label, count })),
@@ -95,7 +89,7 @@ export function createSeedMessages(facts: CaseAiFacts): AiMessage[] {
           "。可以问我跳过原因、元数据缺口，或要一条能直接粘到终端的命令。",
         ],
       ],
-      source: `实时数据 · ${facts.env} · ${facts.generatedAt}`,
+      source: "实时数据 · workspace.get(cases)",
     },
     {
       id: 2,
@@ -139,7 +133,7 @@ export function createAnswer({
   facts,
 }: AnswerInput): AiMessage {
   const query = prompt.toLowerCase()
-  const source = `实时数据 · ${facts.env} · ${facts.generatedAt} · 上下文：${contextLabel}`
+  const source = `实时数据 · workspace.get(cases) · 上下文：${contextLabel}`
 
   if (/跳过|skip/.test(query)) {
     return {

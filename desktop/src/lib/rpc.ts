@@ -48,19 +48,40 @@ export interface SidecarPing {
   pid: number
   python: string
   platform: string
+  /** 注册表/信任/账本所在的应用数据目录。 */
+  appData: string
   project: {
     id: string | null
     name: string | null
     root: string
+    /** 项目文件里绑定的引擎 id（未绑定为 null）。 */
+    engineId: string | null
     engineRoot: string | null
   } | null
-  engineRoot: string | null
-  /** 语义 worker 是否存在（旧字段 snapshotScript 已移除）。 */
-  semanticWorker: boolean
+  /** 当前绑定的引擎；未绑定或未注册时为 null。 */
+  engine: {
+    id: string
+    name: string
+    version: string
+    kind: string
+    source: string
+    root: string
+    trusted: boolean
+    profile: "readonly" | "runner" | "authoring" | "full"
+    runnable: boolean
+    editable: boolean
+    capabilities: string[]
+  } | null
+  /** `workspace.status()`：模式、能力、计数与版本（不是 `workspace.open`）。 */
   workspace: {
-    workspaceId: string
-    phase: string
-    watching: boolean
+    mode: string
+    opened: boolean
+    available: Record<string, boolean>
+    counts: Record<string, number>
+    version: Record<string, string>
+    engine: string | null
+    trust: Record<string, unknown> | null
+    executionMode: string | null
   } | null
 }
 
@@ -92,6 +113,20 @@ export async function rpc<T>(
   }
 }
 
+/**
+ * A typed caller for one feature area with a default timeout.
+ *
+ * Every feature used to re-implement the same `rpc` + try/catch shell; one
+ * factory keeps the error vocabulary identical across the three clients.
+ */
+export function sidecarCaller(defaultTimeoutMs: number) {
+  return <T>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs: number = defaultTimeoutMs,
+  ): Promise<T> => rpc<T>(method, params, timeoutMs)
+}
+
 export async function sidecarStatus(): Promise<SidecarStatus> {
   if (!isTauri()) {
     return { status: "down", reason: "browser preview" }
@@ -114,6 +149,36 @@ export async function restartSidecar(): Promise<SidecarStatus> {
   }
   try {
     return await invoke<SidecarStatus>("sidecar_restart")
+  } catch (raw) {
+    throw new SidecarError(normalizeFailure(raw))
+  }
+}
+
+/** 诊断包：环境 + sidecar 状态 + 最近日志（已脱敏），用户可直接复制给支持人员。 */
+export interface DiagnosticsBundle {
+  /** 已落盘的诊断包路径。 */
+  path: string
+  bytes: number
+  /** 完整 JSON 文本，已把用户名/AppData/临时目录换成占位符。 */
+  text: string
+  sidecar: unknown
+  /** 日志尾部里带 ERROR / WARN 的行，方便一眼看到最近失败。 */
+  recentProblems: string[]
+}
+
+/**
+ * 导出诊断包。打包后的客户端没有控制台，失败原因只存在于日志里；这个命令把
+ * 环境和日志压成一份 JSON 落盘并返回文本，不依赖任何模型或网络。
+ */
+export async function exportDiagnostics(): Promise<DiagnosticsBundle> {
+  if (!isTauri()) {
+    throw new SidecarError({
+      code: "E_NO_PROVIDER",
+      message: "当前为浏览器预览，无法导出诊断包",
+    })
+  }
+  try {
+    return await invoke<DiagnosticsBundle>("export_diagnostics")
   } catch (raw) {
     throw new SidecarError(normalizeFailure(raw))
   }

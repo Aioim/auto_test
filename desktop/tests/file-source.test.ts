@@ -19,28 +19,38 @@ function content(path: string, version: string, text = "x"): FileContent {
   }
 }
 
-test("loads once and serves the cached version", async () => {
+test("loads once and serves the cached copy", async () => {
   let calls = 0
   const cache = new FileSourceCache(async (_root, path) => {
     calls += 1
     return content(path, "v1")
   })
-  const first = await cache.load("engine", "tests/a.py", "v1")
-  const second = await cache.load("engine", "tests/a.py", "v1")
+  const first = await cache.load("engine", "tests/a.py")
+  const second = await cache.load("engine", "tests/a.py")
   assert.equal(first, second)
   assert.equal(calls, 1)
 })
 
-test("version mismatch refetches", async () => {
+test("a namespace change drops the cache: projects never share content", async () => {
   let calls = 0
   const cache = new FileSourceCache(async (_root, path) => {
     calls += 1
-    return content(path, `v${calls}`)
+    return content(path, `v${calls}`, `text-${calls}`)
   })
-  await cache.load("engine", "tests/a.py", "v1")
-  const second = await cache.load("engine", "tests/a.py", "v2")
-  assert.equal(second.version, "v2")
+  cache.setNamespace("ws-a")
+  const first = await cache.load(undefined, "tests/a.py")
+  assert.equal(first.text, "text-1")
+
+  cache.setNamespace("ws-b")
+  const second = await cache.load(undefined, "tests/a.py")
+  assert.equal(second.text, "text-2")
   assert.equal(calls, 2)
+
+  // Switching back is not a free cache hit: the namespace is a scope, not a key
+  // that resurrects the previous project's bytes.
+  cache.setNamespace("ws-a")
+  const third = await cache.load(undefined, "tests/a.py")
+  assert.equal(third.text, "text-3")
 })
 
 test("concurrent loads share one request", async () => {
@@ -61,31 +71,7 @@ test("concurrent loads share one request", async () => {
   assert.equal(calls, 1)
 })
 
-test("a newer version does not join an older in-flight read", async () => {
-  let calls = 0
-  const resolvers: Array<(value: FileContent) => void> = []
-  const cache = new FileSourceCache((_root, _path) => {
-    calls += 1
-    return new Promise<FileContent>((resolve) => {
-      resolvers.push(resolve)
-    })
-  })
-
-  const first = cache.load("engine", "tests/a.py", "v1")
-  const second = cache.load("engine", "tests/a.py", "v2")
-  assert.equal(calls, 2)
-
-  // Resolve the newer read first, then the older one: the old response must
-  // not overwrite the v2 cache entry.
-  resolvers[1](content("tests/a.py", "v2"))
-  const secondContent = await second
-  assert.equal(secondContent.version, "v2")
-  resolvers[0](content("tests/a.py", "v1"))
-  await first
-  assert.equal(cache.peek("engine", "tests/a.py", "v2")?.version, "v2")
-})
-
-test("invalidate drops an in-flight read", async () => {
+test("invalidate forces a reload and an older response cannot win", async () => {
   let calls = 0
   const resolvers: Array<(value: FileContent) => void> = []
   const cache = new FileSourceCache(
@@ -96,16 +82,16 @@ test("invalidate drops an in-flight read", async () => {
       })
   )
 
-  const pending = cache.load("engine", "tests/a.py", "v1")
+  const pending = cache.load("engine", "tests/a.py")
   cache.invalidate("engine", "tests/a.py")
-  const reloaded = cache.load("engine", "tests/a.py", "v2")
+  const reloaded = cache.load("engine", "tests/a.py")
   assert.equal(calls, 2)
 
   resolvers[1](content("tests/a.py", "v2"))
   resolvers[0](content("tests/a.py", "v1"))
   await reloaded
   await pending
-  assert.equal(cache.peek("engine", "tests/a.py", "v2")?.version, "v2")
+  assert.equal(cache.peek("engine", "tests/a.py")?.version, "v2")
 })
 
 test("invalidate forces a reload", async () => {
@@ -114,9 +100,9 @@ test("invalidate forces a reload", async () => {
     calls += 1
     return content(path, `v${calls}`)
   })
-  await cache.load("project", "a.txt", "v1")
+  await cache.load("project", "a.txt")
   cache.invalidate("project", "a.txt")
-  const next = await cache.load("project", "a.txt", "v2")
+  const next = await cache.load("project", "a.txt")
   assert.equal(next.version, "v2")
   assert.equal(calls, 2)
 })

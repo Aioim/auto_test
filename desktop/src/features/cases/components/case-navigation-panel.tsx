@@ -47,7 +47,6 @@ export type CaseDetailPanelProps = {
   onNext: () => void
   onOpenData: (file: string, group: string) => void
   onCopy: (text: string, message: string) => void
-  snapshotAt: string
 }
 
 export function CaseDetailPanel({
@@ -60,7 +59,6 @@ export function CaseDetailPanel({
   onNext,
   onOpenData,
   onCopy,
-  snapshotAt,
 }: CaseDetailPanelProps) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const tabRefs = React.useRef<Map<DetailTab, HTMLButtonElement>>(new Map())
@@ -239,7 +237,7 @@ export function CaseDetailPanel({
             {tab === "data" ? (
               <DataTab item={item} onOpenData={onOpenData} />
             ) : tab === "run" ? (
-              <RunTab item={item} snapshotAt={snapshotAt} />
+              <RunTab item={item} />
             ) : (
               <HistoryView item={item} onCopy={onCopy} />
             )}

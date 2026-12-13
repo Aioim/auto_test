@@ -11,7 +11,7 @@
 
 import type { GitFileState, GitFilter } from "../git/types"
 
-/** 数据来源环境：与 engine/environments/*.yaml 对齐，不含共享的基础配置 base。 */
+/** 数据来源环境：与项目根下的 environments/*.yaml 对齐，不含共享的基础配置 base。 */
 export type DataSourceKey = "beta" | "alpha" | "prod"
 /** 环境筛选：`all` 是只读聚合视图，按每个 group 自己的来源展示。 */
 export type DataSourceFilter = DataSourceKey | "all"
@@ -38,17 +38,28 @@ export interface RawBinding {
   fixtures: string[]
 }
 
-/** 一个 YAML group 的原始事实；`issues` 由 TS 侧 `analyzeGroup()` 增量计算。 */
+/** 一个 YAML group 的原始事实；`issues` 由 sidecar 按行计算，rows 不再随投影下发。 */
 export interface RawDataGroup {
   file: string
   group: string
   position: number
   form: GroupForm
   desc: string
-  rows: Record<string, unknown>[]
+  /** 参数行只在 `data.rows` 按需取；投影只带计数与标签。 */
+  rowCount: number
+  labels: string[]
+  secretPaths: string[]
+  issues: DataIssue[]
   /** 组内首行的字段集；缺省时由派生层按首行推算。 */
   fields?: string[]
   bindings: RawBinding[]
+  /**
+   * 引擎是否提供「用例 → 数据」引用关系。
+   *
+   * v2 投影没有绑定字段（协议里没有），因此为 `false`：页面不得把「没有绑定」
+   * 当成「没有测试引用」来展示。引擎/协议提供之后置 `true`。
+   */
+  bindingsKnown: boolean
   sources: DataSourceKey[]
 }
 
@@ -95,9 +106,18 @@ export interface DataGroup {
   position: number
   form: GroupForm
   desc: string
+  /** 磁盘 group 的 rows 为空数组，按需用 `data.rows` 填充；草稿始终带 rows。 */
   rows: ParamRow[]
+  /** 投影里的参数行数；rows 未加载时计数、排序、导出都读它。 */
+  rowCount: number
+  /** 行标签（desc/id/group_序号），供列表搜索；与 rows 解耦。 */
+  labels: string[]
+  /** 明文凭据路径；详情/列表的凭据标记直接读它，不再扫行。 */
+  secretPaths: string[]
   fields: string[]
   bindings: TestBinding[]
+  /** 见 `RawDataGroup.bindingsKnown`：false 表示引擎不提供引用关系。 */
+  bindingsKnown: boolean
   issues: DataIssue[]
   /** `false` 表示静态校验还在后台排队；此时 issues 为空不代表“通过”。 */
   issuesReady: boolean

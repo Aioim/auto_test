@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from config.path import PROJECT_ROOT
+from config.path import ENGINE_ROOT
 
 # 国际化文件后缀（目录扫描用）
 LOCALE_FILE_SUFFIXES = (".json", ".yaml", ".yml")
@@ -156,10 +156,10 @@ class I18nManager:
 # 全局国际化管理器实例
 i18n_manager = I18nManager()
 
-# 尝试从默认位置加载配置
-i18n_manager.load_from_directory(PROJECT_ROOT / "config" / "locales")
-i18n_manager.load_from_file(PROJECT_ROOT / "config" / "locators_i18n.json")
-i18n_manager.load_from_file(PROJECT_ROOT / "config" / "locators_i18n.yaml")
+# 尝试从默认位置加载配置（locales 属于引擎包，不随项目走）
+i18n_manager.load_from_directory(ENGINE_ROOT / "config" / "locales")
+i18n_manager.load_from_file(ENGINE_ROOT / "config" / "locators_i18n.json")
+i18n_manager.load_from_file(ENGINE_ROOT / "config" / "locators_i18n.yaml")
 
 
 def get_text(key: str, locale: str | None = None) -> str:

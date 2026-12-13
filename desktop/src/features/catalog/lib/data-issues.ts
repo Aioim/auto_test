@@ -175,9 +175,15 @@ export function analyzeGroup(group: DataGroup): DataIssue[] {
   return issues
 }
 
-/** 重新计算校验结果（运行「校验」时使用）。 */
+/** 重新计算校验结果（本地草稿 / 运行「校验」时使用）。 */
 export function withIssues(group: DataGroup): DataGroup {
-  return { ...group, issues: analyzeGroup(group), issuesReady: true }
+  const secretPaths = secretFields(group)
+  return {
+    ...group,
+    issues: analyzeGroup(group),
+    issuesReady: true,
+    secretPaths,
+  }
 }
 
 /** 邮箱 / 用户名等 PII 的脱敏预览。 */

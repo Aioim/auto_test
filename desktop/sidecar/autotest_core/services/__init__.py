@@ -1,1 +1,1 @@
-"""Service layer: engine scripts, Git, snapshot cache and pytest jobs."""
+"""Service layer: process helpers, files, Git, drafts, edits and v2 project I/O."""

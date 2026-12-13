@@ -1,10 +1,10 @@
 /**
- * 测试数据页头：标题 + 工具栏（搜索 / 环境 / 筛选 / 排序）+ 新增。
+ * 测试数据页头：标题 + 工具栏（搜索 / 筛选）+ 新增。
  *
  * Git 分支 / 未提交计数与“索引快照”已经搬到左侧导航底部（`AppSidebar` 的
  * “仓库”分组）：它们描述仓库与索引现状，不是本页操作。
- * 环境（全部 / beta / alpha / prod）是数据页特有的范围控制，作为 `DataEnvSwitch`
- * 紧跟在工具栏搜索框右侧，与搜索同排；不混进结果集筛选（`筛选` 弹层）。
+ * 来源环境（全部 / beta / alpha / prod）切换已从页头去掉：本页固定展示全部
+ * 来源，环境不再作为页头上的范围控件。
  */
 
 import type { ReactNode } from "react"
@@ -12,11 +12,11 @@ import { ChevronDownIcon, GitCommitIcon } from "lucide-react"
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "cn"
-import { GIT_REPO, formatGitDate } from "../../git/lib/git-assets"
+import { useProjectProfile } from "@/features/editing/use-project-profile"
+import { readonlyReason } from "@/lib/engine-profile"
+import { GIT_REPO, activeDataRootPath, formatGitDate } from "../../git/lib/git-assets"
 import { SOURCE_LABEL, sourceOf } from "../data/data-sources"
 import type { DataSourceFilter } from "../types"
-
-const ENV_FILTERS: DataSourceFilter[] = ["all", "beta", "alpha", "prod"]
 
 function Fact({ label, value }: { label: string; value: ReactNode }) {
   return (
@@ -35,55 +35,24 @@ export type DataPageHeadProps = {
 }
 
 export function DataPageHead({ children }: DataPageHeadProps) {
+  const { profile } = useProjectProfile()
+  const note = readonlyReason(profile)
   return (
     <div className="flex min-h-[46px] flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-background px-3.5 py-2">
-      <h1 className="m-0 shrink-0 text-[18px] leading-tight font-semibold tracking-tight">
+      <h1 className="m-0 shrink-0 text-base leading-tight font-semibold tracking-tight">
         测试数据
       </h1>
 
       {children}
-    </div>
-  )
-}
 
-export type DataEnvSwitchProps = {
-  env: DataSourceFilter
-  onEnvChange: (env: DataSourceFilter) => void
-}
-
-/** 数据来源环境切换：工具栏里紧跟在搜索框右侧，属于范围控制而非结果集筛选。 */
-export function DataEnvSwitch({ env, onEnvChange }: DataEnvSwitchProps) {
-  return (
-    <div
-      role="group"
-      aria-label="数据来源环境"
-      className="inline-flex h-[30px] shrink-0 items-center gap-0.5 rounded-md border border-border bg-muted/40 p-0.5"
-    >
-      {ENV_FILTERS.map((name) => {
-        const title =
-          name === "all"
-            ? "全部来源 · 按每个数据组自己的来源展示"
-            : `${SOURCE_LABEL[name]} · ${sourceOf(name).name} · ${
-                sourceOf(name).host
-              }`
-        return (
-          <button
-            key={name}
-            type="button"
-            data-env={name}
-            aria-pressed={env === name}
-            title={title}
-            onClick={() => onEnvChange(name)}
-            className={
-              env === name
-                ? "h-[24px] rounded-[5px] bg-background px-2 text-xs font-semibold text-foreground shadow-xs"
-                : "h-[24px] rounded-[5px] px-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
-            }
-          >
-            {SOURCE_LABEL[name]}
-          </button>
-        )
-      })}
+      {note ? (
+        <span
+          className="ml-auto shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+          title={note}
+        >
+          只读
+        </span>
+      ) : null}
     </div>
   )
 }
@@ -163,15 +132,16 @@ export function DataSnapshotChip({
                 : "Git 不可用"
             }
           />
-          <Fact label="索引来源" value="autotest-core 语义 provider" />
+          <Fact label="索引来源" value="workspace.get(data) · v2 投影" />
         </div>
         <div className="border-t border-border px-3 py-2">
           <p className="m-0 text-[11px] leading-relaxed text-muted-foreground/60">
             索引与{" "}
             <code className="cat-mono text-[10px] text-foreground/70">
-              engine/test_data/test_cases
+              {activeDataRootPath()}
             </code>{" "}
-            下的 YAML 由 sidecar 实时对齐；页面不写文件、不提交 Git。
+            下的 YAML 由 sidecar 实时对齐；编辑只写当前文件（停顿后自动保存），
+            不提交 Git。
           </p>
         </div>
       </PopoverContent>

@@ -6,10 +6,13 @@
   "permissions": [
     "core:default",
     "decoration:default",
+    "dialog:default",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
-    "allow-window-chrome",
-    "allow-path-inspect",
-    "allow-sidecar"
+    "allow-activate-window-chrome",
+    "allow-open-path",
+    "allow-rpc",
+    "allow-sidecar-status",
+    "allow-sidecar-restart"
   ]
 }

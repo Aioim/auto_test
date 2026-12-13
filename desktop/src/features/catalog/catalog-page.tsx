@@ -1,8 +1,9 @@
 import * as React from "react"
-import { PlusIcon } from "lucide-react"
+import { InfoIcon, PlusIcon } from "lucide-react"
 import { toast as sonnerToast } from "sonner"
 
 import { PaneResizer } from "@/components/pane-resizer"
+import { useDebouncedValue } from "@/lib/use-debounced-value"
 import { DataAiPanel } from "./components/data-ai-panel"
 import { DataDetailPanel } from "./components/data-detail-panel"
 import { DataFileTree } from "./components/data-file-tree"
@@ -12,11 +13,10 @@ import { DataTable } from "./components/data-table"
 import { DataToolbar, DataFacetBar } from "./components/data-toolbar"
 import { DataYamlPanel } from "./components/data-yaml-panel"
 import { NewGroupDialog } from "./components/new-group-dialog"
-import { SOURCE_LABEL } from "./data/data-sources"
+import { resolveActiveGroup } from "./lib/active-group"
 import { createTestDataIndex } from "./lib/data-index"
 import type { DataAiSummary } from "./data/test-data-ai"
-import { countGitFilters } from "../git/lib/git-assets"
-import { WorkspaceRefreshButton } from "../workspace/components/workspace-controls"
+import { countGitFilters, matchesGitFilter } from "../git/lib/git-assets"
 import {
   getWorkspaceState,
   refreshWorkspace,
@@ -38,7 +38,7 @@ import {
 } from "./lib/data-filters"
 import { withIssues } from "./lib/data-issues"
 import { buildIndexExport } from "./lib/data-export"
-import { useDataValidation } from "./lib/use-data-validation"
+import { ensureGroupRows } from "./lib/rows-cache"
 import { buildGroupYaml } from "./lib/yaml-source"
 import type {
   DataFilters,
@@ -127,8 +127,6 @@ export type DataCatalogPageProps = {
   onAiOpenChange: (open: boolean) => void
   settingsOpen: boolean
   onOpenSettings: () => void
-  env: DataSourceFilter
-  onEnvChange: (env: DataSourceFilter) => void
   /** 回填侧栏计数，保证导航数字与列表同源。 */
   onCountChange: (count: number) => void
   /** 回填侧栏“仓库”分组：Git 快照 + 索引来源。 */
@@ -145,37 +143,35 @@ export default function DataCatalogPage({
   onAiOpenChange,
   settingsOpen,
   onOpenSettings,
-  env,
-  onEnvChange,
   onCountChange,
   onNavStatusChange,
   focus,
   onOpenCase,
 }: DataCatalogPageProps) {
   const workspaceState = useWorkspaceState()
+  // 来源环境（全部 / beta / alpha / prod）的切换入口已从页头去掉，本页固定按
+  // 全部来源聚合；不再有能把它切到 beta/prod 的状态，避免列表被隐藏筛选掏空。
+  const env: DataSourceFilter = "all"
   // 草稿是本地状态（未落盘），workspace 投影是磁盘事实；分开存，推送不会吞掉草稿。
   const [drafts, setDrafts] = React.useState<DataGroup[]>([])
   const dataProjection = workspaceState.data
   const gitFiles = workspaceState.git?.files
+  const dataRoot = dataProjection?.meta.dataRoot ?? ""
   const baseGroups = React.useMemo(
     () =>
       createTestDataIndex({
         groups: dataProjection?.groups ?? [],
         gitFiles: gitFiles ?? {},
+        dataRoot,
       }),
-    [dataProjection, gitFiles]
+    [dataProjection, gitFiles, dataRoot]
   )
   const [activeId, setActiveId] = React.useState<string | null>(null)
-  // 校验首条/选中 group 后立即生效，其余在空闲时间分片补齐；cases 到达后
-  // data 投影版本变化，绑定相关的校验会自然重跑。
-  const validation = useDataValidation(
-    baseGroups,
-    dataProjection?.version ?? "",
-    activeId
-  )
+  // Persisted groups carry server-computed issues and no rows; drafts keep
+  // their local rows and are validated here. No idle pass over every group.
   const groups = React.useMemo(
-    () => [...drafts, ...validation.groups],
-    [drafts, validation.groups]
+    () => [...drafts, ...baseGroups],
+    [drafts, baseGroups]
   )
   const [filters, setFilters] = React.useState<DataFilters>(INITIAL_FILTERS)
   // 筛选的最新值：同一批次内连续改两次时，闭包里的 filters 是旧值，会互相覆盖。
@@ -186,7 +182,7 @@ export default function DataCatalogPage({
     filtersRef.current = filters
   }, [filters])
   const [expanded, setExpanded] = React.useState<Set<string>>(
-    () => new Set(allDirKeys(treeEntries(baseGroups)))
+    () => new Set(allDirKeys(treeEntries(baseGroups, dataRoot)))
   )
   // 上一批目录：区分「新出现的目录」（默认展开）与「用户折叠过的目录」（保持折叠）。
   const knownDirs = React.useRef<Set<string> | null>(null)
@@ -262,7 +258,7 @@ export default function DataCatalogPage({
       notify("已是最新 · 无变更")
       return
     }
-    const rows = scanned.reduce((sum, group) => sum + group.rows.length, 0)
+    const rows = scanned.reduce((sum, group) => sum + group.rowCount, 0)
     notify(
       `已刷新 · ${Object.keys(files).length} 文件 / ${scanned.length} 组 / ${rows} 参数`
     )
@@ -274,12 +270,25 @@ export default function DataCatalogPage({
   )
 
   const counts = React.useMemo(() => countsOf(groups, env), [groups, env])
-  const visible = React.useMemo(
-    () => visibleGroups(groups, filters, env),
-    [groups, filters, env]
+  const searchQuery = useDebouncedValue(filters.q, 150)
+  const visibleFilters = React.useMemo(
+    () => (filters.q === searchQuery ? filters : { ...filters, q: searchQuery }),
+    [filters, searchQuery]
   )
+  // Compute the non-git view once: the git facet filters this list instead of
+  // running the full filter+sort pipeline a second time.
+  const baseVisible = React.useMemo(
+    () => visibleGroups(groups, { ...visibleFilters, git: [] }, env),
+    [groups, visibleFilters, env]
+  )
+  const visible = React.useMemo(() => {
+    if (!visibleFilters.git.length) return baseVisible
+    return baseVisible.filter((group) =>
+      visibleFilters.git.some((filter) => matchesGitFilter(group.git, filter))
+    )
+  }, [baseVisible, visibleFilters.git])
   const files = React.useMemo(() => fileNodes(scoped), [scoped])
-  const tree = React.useMemo(() => treeEntries(scoped), [scoped])
+  const tree = React.useMemo(() => treeEntries(scoped, dataRoot), [scoped, dataRoot])
 
   // 重新扫描 / 切换来源后目录集合会变：新目录并入展开集合，已消失的 key 清掉，
   // 否则 Set 只增不减，用户折叠过的目录也会在下次刷新时被误展开。
@@ -299,8 +308,23 @@ export default function DataCatalogPage({
     })
   }, [tree])
 
-  const activeGroup =
-    groups.find((group) => group.id === activeId) ?? visible[0] ?? null
+  // 改名 / 文件暂时解析失败时不要退回「列表首条」：那会把正在编辑的 YAML 面板
+  // 换到另一个文件（编辑器被卸载）。跟随规则见 lib/active-group.ts。
+  const lastActiveGroup = React.useRef<{
+    id: string
+    group: DataGroup
+  } | null>(null)
+  const activeGroup = React.useMemo(
+    () => resolveActiveGroup(groups, activeId, lastActiveGroup.current, visible[0] ?? null),
+    [activeId, groups, visible]
+  )
+  React.useEffect(() => {
+    if (activeGroup && activeId) {
+      // 记住「这个 activeId 解析成了哪个对象」：连续改名时 activeId 不变，
+      // 但对象已经换成新名字，下一次还能接着跟。
+      lastActiveGroup.current = { id: activeId, group: activeGroup }
+    }
+  }, [activeGroup, activeId])
   const activeInVisible = activeGroup
     ? visible.some((group) => group.id === activeGroup.id)
     : false
@@ -308,6 +332,12 @@ export default function DataCatalogPage({
     ? visible
     : visibleGroups(groups, { ...INITIAL_FILTERS, sort: filters.sort }, env)
   const activeGroupId = activeGroup?.id ?? null
+  // Keep row callbacks stable: the table memoizes rows, so a new callback on
+  // every selection would rerender every row just to move one highlight.
+  const activeGroupIdRef = React.useRef<string | null>(activeGroupId)
+  React.useEffect(() => {
+    activeGroupIdRef.current = activeGroupId
+  }, [activeGroupId])
   const activeIndex = activeGroup
     ? navigationGroups.findIndex((group) => group.id === activeGroup.id)
     : -1
@@ -315,11 +345,8 @@ export default function DataCatalogPage({
 
   // 与用例页一致：Git 计数跟随“除 Git 外的当前筛选”，勾选 Git 时数字不跳。
   const gitScope = React.useMemo(
-    () =>
-      visibleGroups(groups, { ...filters, git: [] }, env).filter(
-        (group) => !group.draft
-      ),
-    [env, filters, groups]
+    () => baseVisible.filter((group) => !group.draft),
+    [baseVisible]
   )
   const gitCounts = React.useMemo(
     () => countGitFilters(gitScope.map((group) => group.git)),
@@ -379,11 +406,6 @@ export default function DataCatalogPage({
     if (!focus || handledFocus.current === focus) return
     handledFocus.current = focus
     const { file, group } = focus
-    // 目标 group 不在当前来源下时切到「全部」，避免详情有内容、列表却是空的。
-    const target = groups.find((entry) => entry.id === `${file}#${group}`)
-    if (target && env !== "all" && !target.sources.includes(env)) {
-      onEnvChange("all")
-    }
     const frame = window.requestAnimationFrame(() => {
       const next: DataFilters = {
         ...filtersRef.current,
@@ -402,7 +424,7 @@ export default function DataCatalogPage({
       setDetailTab("bindings")
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [activateGroup, env, expandDirsForFile, focus, groups, onEnvChange])
+  }, [activateGroup, expandDirsForFile, focus])
 
   const syncActive = React.useCallback(
     (rows: DataGroup[]) => {
@@ -478,7 +500,7 @@ export default function DataCatalogPage({
     if (filter === "merged") {
       return {
         title: "没有已合入的数据组",
-        hint: "当前筛选范围内还没有内容进入远端默认分支；engine/test_data 可能尚未提交。",
+        hint: "当前筛选范围内还没有内容进入远端默认分支；test_data/ 可能尚未提交。",
         actionLabel: "查看未提交",
         onAction: showUnsubmitted,
       }
@@ -507,20 +529,6 @@ export default function DataCatalogPage({
     }
   })()
 
-  const changeEnv = (nextEnv: DataSourceFilter) => {
-    if (env === nextEnv) return
-    onEnvChange(nextEnv)
-    setRevealedId(null)
-    syncActive(visibleGroups(groups, filtersRef.current, nextEnv))
-    if (nextEnv === "prod") {
-      notify("已切换到 prod · 只读，禁止 UI 自动化", "warn")
-    } else if (nextEnv === "all") {
-      notify("已切换到全部来源")
-    } else {
-      notify(`已切换到 ${SOURCE_LABEL[nextEnv]}`)
-    }
-  }
-
   const selectFile = (file: string) => {
     applyFilters({ file: file || null })
     if (file) expandDirsForFile(file)
@@ -535,13 +543,16 @@ export default function DataCatalogPage({
     })
   }
 
-  const selectRow = (id: string) => {
-    if (activeGroup?.id === id) {
-      setLocateSignal((value) => value + 1)
-      return
-    }
-    activateGroup(id)
-  }
+  const selectRow = React.useCallback(
+    (id: string) => {
+      if (activeGroupIdRef.current === id) {
+        setLocateSignal((value) => value + 1)
+        return
+      }
+      activateGroup(id)
+    },
+    [activateGroup]
+  )
 
   const openBindings = () => {
     onAiOpenChange(false)
@@ -567,12 +578,25 @@ export default function DataCatalogPage({
     setRevealedId(reveal ? null : activeGroup.id)
   }
 
-  const copyGroupYaml = (group: DataGroup) => {
-    copy(
-      buildGroupYaml(group),
-      "已复制 YAML（凭据已遮罩）"
-    )
-  }
+  const copyGroupYaml = React.useCallback(
+    async (group: DataGroup, revealCredentials = false) => {
+      // Rows are lazy; fetch them only when the snippet is actually copied.
+      let rows = group.rows
+      try {
+        rows = await ensureGroupRows(group)
+      } catch {
+        notify("参数行加载失败，未复制 YAML", "warn")
+        return
+      }
+      copy(
+        buildGroupYaml({ ...group, rows }, { reveal: revealCredentials }),
+        revealCredentials
+          ? "已复制 YAML（含凭据原文）"
+          : "已复制 YAML（凭据已遮罩）"
+      )
+    },
+    [copy, notify]
+  )
 
   const exportIndex = () => {
     if (!visible.length) {
@@ -591,10 +615,8 @@ export default function DataCatalogPage({
         0,
         ...groups.filter((group) => group.file === input.file).map((g) => g.position)
       ) + 1
-    const sources: DataSourceKey[] =
-      env === "beta" || env === "alpha"
-        ? [...new Set([...input.sources, env])]
-        : input.sources
+    // 来源固定为全部来源：新建草稿不再把当前环境并进 sources。
+    const sources: DataSourceKey[] = input.sources
     const rows = Array.from({ length: input.rows }, (_, index) => ({
       id: `${input.group}#${index}`,
       index,
@@ -606,14 +628,18 @@ export default function DataCatalogPage({
     const draft: DataGroup = {
       id: `${input.file}#${input.group}`,
       file: input.file,
-      path: `engine/test_data/test_cases/${input.file}`,
+      path: dataRoot ? `${dataRoot}/${input.file}` : input.file,
       group: input.group,
       position,
       form: "list",
       desc: input.desc,
       rows,
+      rowCount: rows.length,
+      labels: rows.map((row) => row.label),
+      secretPaths: [],
       fields: input.fields,
       bindings: [],
+      bindingsKnown: false,
       issues: [],
       issuesReady: true,
       sources,
@@ -627,13 +653,7 @@ export default function DataCatalogPage({
     activateGroup(next.id)
     setDetailTab("bindings")
     setNewOpen(false)
-    // prod 只读：草稿不写生产，切到 beta 查看更符合预期。
-    if (env === "prod") onEnvChange("beta")
-    notify(
-      env === "prod"
-        ? `已创建 YAML 草稿 ${next.id} · 已切到 beta（prod 只读）`
-        : `已创建 YAML 草稿 ${next.id} · 尚未提交到 Git`
-    )
+    notify(`已创建 YAML 草稿 ${next.id} · 尚未提交到 Git`)
   }
 
   const resizeCode = React.useCallback((nextWidth: number) => {
@@ -760,28 +780,8 @@ export default function DataCatalogPage({
     onNavStatusChange(navStatus)
   }, [navStatus, onNavStatusChange])
 
-  // 选中行不在表格视口内时只滚表格自己的容器，避免连带滚动外壳。
-  React.useEffect(() => {
-    if (!activeGroupId) return
-    const frame = window.requestAnimationFrame(() => {
-      const scroller = document.querySelector<HTMLElement>(".cat-data-scroll")
-      const row = scroller?.querySelector<HTMLElement>(
-        `tr[data-group-id="${CSS.escape(activeGroupId)}"]`
-      )
-      if (!scroller || !row) return
-      const rowRect = row.getBoundingClientRect()
-      const viewRect = scroller.getBoundingClientRect()
-      const stickyHead =
-        scroller.querySelector("thead")?.getBoundingClientRect().height ?? 0
-      const visibleTop = viewRect.top + stickyHead
-      if (rowRect.top < visibleTop) {
-        scroller.scrollTop -= visibleTop - rowRect.top
-      } else if (rowRect.bottom > viewRect.bottom) {
-        scroller.scrollTop += rowRect.bottom - viewRect.bottom
-      }
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [activeGroupId])
+  // 选中行滚入视野由 DataTable 自己处理：虚拟滚动下目标行可能还没渲染，
+  // 不能再靠 querySelector 找 DOM 行。
 
   // 切回本页时把焦点移入搜索框：旧页的触发按钮已 display:none，焦点会落到 body。
   const hasBeenInactive = React.useRef(false)
@@ -893,11 +893,9 @@ export default function DataCatalogPage({
                 groups={scoped}
                 filters={filters}
                 counts={counts}
-                validationPending={validation.pending}
+                validationPending={0}
                 gitCounts={gitCounts}
                 searchRef={searchRef}
-                env={env}
-                onEnvChange={changeEnv}
                 onTabChange={(tab) => applyFilters({ tab })}
                 onSearchChange={(q) => applyFilters({ q })}
                 onToggleField={toggleField}
@@ -905,23 +903,16 @@ export default function DataCatalogPage({
                   applyFilters({ secretsOnly: !filters.secretsOnly })
                 }
                 onToggleGit={toggleGit}
-                onSortChange={(sort) => applyFilters({ sort })}
                 onClearFacets={clearFacets}
                 trailing={
-                  <>
-                    <WorkspaceRefreshButton
-                      refreshing={workspaceState.refreshing}
-                      onRefresh={() => void refreshAll()}
-                    />
-                    <button
-                      type="button"
-                      className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium whitespace-nowrap text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
-                      onClick={() => setNewOpen(true)}
-                    >
-                      <PlusIcon className="size-3.5" aria-hidden="true" />
-                      新增数据组
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium whitespace-nowrap text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
+                    onClick={() => setNewOpen(true)}
+                  >
+                    <PlusIcon className="size-3.5" aria-hidden="true" />
+                    新增数据组
+                  </button>
                 }
               />
             </DataPageHead>
@@ -936,6 +927,17 @@ export default function DataCatalogPage({
               onToggleGit={toggleGit}
               onClearAll={clearAll}
             />
+
+            {workspaceState.available?.data === false ? (
+              <div className="flex items-start gap-2 border-b border-border bg-muted/40 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  当前引擎不提供测试数据（清单没有声明
+                  <code className="mx-1">analysis.provides: data</code>
+                  ）；这一页为空是预期行为。
+                </span>
+              </div>
+            ) : null}
 
             <div className="flex min-h-0 flex-1">
               <DataFileTree
@@ -964,6 +966,7 @@ export default function DataCatalogPage({
                     reveal={reveal}
                     onToggleReveal={toggleReveal}
                     onCopy={copy}
+                    onNotify={notify}
                     locateSignal={locateSignal}
                   />
                   <PaneResizer
@@ -1015,7 +1018,7 @@ export default function DataCatalogPage({
                       visibleCount={visible.length}
                       visibleRows={rowsOf(visible)}
                       filtered={isFiltered(filters)}
-                      validationPending={validation.pending}
+                      validationPending={0}
                       onExport={exportIndex}
                     />
                     <PaneResizer
@@ -1046,6 +1049,7 @@ export default function DataCatalogPage({
                       onNext={() => stepGroup(1)}
                       reveal={reveal}
                       onCopy={copy}
+                      onCopyYaml={copyGroupYaml}
                       onOpenCase={onOpenCase}
                     />
                   </div>

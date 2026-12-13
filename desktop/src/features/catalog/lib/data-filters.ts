@@ -9,6 +9,9 @@ import type {
 import { matchesGitFilter } from "../../git/lib/git-assets"
 import { issueLevelOf } from "./data-issues"
 
+/** One collator instance: constructing it per comparison dominated the sort. */
+const NAME_COLLATOR = new Intl.Collator("en")
+
 /** 环境过滤：`all` 展示全部来源，具体环境只保留在该环境可取数的 group。 */
 export function inSource(group: DataGroup, env: DataSourceFilter): boolean {
   return env === "all" || group.sources.includes(env)
@@ -47,9 +50,9 @@ export function fileNodes(groups: DataGroup[]): DataFileNode[] {
       )
       return {
         file,
-        path: items[0]?.path ?? `engine/test_data/test_cases/${file}`,
+        path: items[0]?.path ?? file,
         groups: items,
-        rows: items.reduce((sum, group) => sum + group.rows.length, 0),
+        rows: items.reduce((sum, group) => sum + group.rowCount, 0),
       }
     })
 }
@@ -60,11 +63,22 @@ export function groupsOfFile(groups: DataGroup[], file: string): DataGroup[] {
     .sort((a, b) => a.position - b.position)
 }
 
+type DataFileEntry = { kind: "file"; file: string; groups: DataGroup[] }
+type DataDirEntry = { kind: "dir"; name: string; bucket: Bucket }
+
 interface Bucket {
-  entries: (
-    | { kind: "file"; file: string; groups: DataGroup[] }
-    | { kind: "dir"; name: string; bucket: Bucket }
-  )[]
+  /** Output order: a dir appears where its first file appears. */
+  entries: (DataFileEntry | DataDirEntry)[]
+  /**
+   * Lookup maps. A flat directory with 10k YAML files made the previous
+   * ``entries.find`` per file quadratic (~0.45s at 10k, ~1.8s at 20k).
+   */
+  dirs: Map<string, Bucket>
+  files: Map<string, DataFileEntry>
+}
+
+function newBucket(): Bucket {
+  return { entries: [], dirs: new Map(), files: new Map() }
 }
 
 function insertGroup(
@@ -74,28 +88,26 @@ function insertGroup(
   group: DataGroup
 ) {
   if (segments.length === 1) {
-    const existing = bucket.entries.find(
-      (entry) => entry.kind === "file" && entry.file === file
-    )
-    if (existing?.kind === "file") existing.groups.push(group)
-    else bucket.entries.push({ kind: "file", file, groups: [group] })
+    const existing = bucket.files.get(file)
+    if (existing) {
+      existing.groups.push(group)
+      return
+    }
+    const entry: DataFileEntry = { kind: "file", file, groups: [group] }
+    bucket.entries.push(entry)
+    bucket.files.set(file, entry)
     return
   }
 
   const [head, ...rest] = segments
-  let dir = bucket.entries.find(
-    (entry) => entry.kind === "dir" && entry.name === head
-  )
-  if (!dir || dir.kind !== "dir") {
-    const created = {
-      kind: "dir" as const,
-      name: head,
-      bucket: { entries: [] },
-    }
+  let dirBucket = bucket.dirs.get(head)
+  if (!dirBucket) {
+    const created: DataDirEntry = { kind: "dir", name: head, bucket: newBucket() }
     bucket.entries.push(created)
-    dir = created
+    dirBucket = created.bucket
+    bucket.dirs.set(head, dirBucket)
   }
-  insertGroup(dir.bucket, rest, file, group)
+  insertGroup(dirBucket, rest, file, group)
 }
 
 function summarize(children: DataTreeEntry[]) {
@@ -115,7 +127,7 @@ function summarize(children: DataTreeEntry[]) {
   )
 }
 
-function toEntries(bucket: Bucket, prefix: string): DataTreeEntry[] {
+function toEntries(bucket: Bucket, prefix: string, dataRoot: string): DataTreeEntry[] {
   return bucket.entries.map((entry) => {
     if (entry.kind === "file") {
       const groups = [...entry.groups].sort(
@@ -126,21 +138,21 @@ function toEntries(bucket: Bucket, prefix: string): DataTreeEntry[] {
         key: `file:${entry.file}`,
         file: entry.file,
         name: entry.file.split("/").pop() ?? entry.file,
-        path: `engine/test_data/test_cases/${entry.file}`,
+        path: groups[0]?.path ?? (dataRoot ? `${dataRoot}/${entry.file}` : entry.file),
         groups,
-        rows: groups.reduce((sum, group) => sum + group.rows.length, 0),
+        rows: groups.reduce((sum, group) => sum + group.rowCount, 0),
         git: groups[0]?.git ?? null,
       }
     }
 
     const dirPath = prefix ? `${prefix}/${entry.name}` : entry.name
-    const children = toEntries(entry.bucket, dirPath)
+    const children = toEntries(entry.bucket, dirPath, dataRoot)
     const totals = summarize(children)
     return {
       kind: "dir" as const,
       key: `dir:${dirPath}`,
       name: entry.name,
-      path: `test_data/test_cases/${dirPath}`,
+      path: dataRoot ? `${dataRoot}/${dirPath}` : dirPath,
       children,
       files: totals.files,
       groups: totals.groups,
@@ -150,8 +162,8 @@ function toEntries(bucket: Bucket, prefix: string): DataTreeEntry[] {
 }
 
 /** 按真实目录结构生成树：目录可嵌套，YAML 文件是最后层级；groups 只用于计数。 */
-export function treeEntries(groups: DataGroup[]): DataTreeEntry[] {
-  const bucket: Bucket = { entries: [] }
+export function treeEntries(groups: DataGroup[], dataRoot = ""): DataTreeEntry[] {
+  const bucket = newBucket()
   const sorted = [...groups].sort(
     (a, b) => a.file.localeCompare(b.file) || a.position - b.position
   )
@@ -159,7 +171,7 @@ export function treeEntries(groups: DataGroup[]): DataTreeEntry[] {
     const segments = group.file.split("/")
     insertGroup(bucket, segments, group.file, group)
   })
-  return toEntries(bucket, "")
+  return toEntries(bucket, "", dataRoot)
 }
 
 /** 表格可见数据：状态 tab、文件/组、搜索、字段、凭据组合后排序。 */
@@ -187,7 +199,7 @@ export function visibleGroups(
         group.desc,
         group.fields.join(" "),
         group.bindings.map((binding) => binding.testName).join(" "),
-        ...group.rows.map((row) => row.label),
+        ...group.labels,
       ]
         .join(" ")
         .toLowerCase()
@@ -215,19 +227,20 @@ export function visibleGroups(
 
   const sorted = [...list]
   if (filters.sort === "name") {
-    sorted.sort((a, b) => a.group.localeCompare(b.group, "en"))
+    sorted.sort((a, b) => NAME_COLLATOR.compare(a.group, b.group))
   } else if (filters.sort === "rows") {
     sorted.sort(
-      (a, b) => b.rows.length - a.rows.length || a.group.localeCompare(b.group)
+      (a, b) =>
+        b.rowCount - a.rowCount || NAME_COLLATOR.compare(a.group, b.group)
     )
   } else if (filters.sort === "issues") {
     sorted.sort(
       (a, b) =>
-        b.issues.length - a.issues.length || a.group.localeCompare(b.group)
+        b.issues.length - a.issues.length || NAME_COLLATOR.compare(a.group, b.group)
     )
   } else if (filters.sort === "updated") {
     const at = (group: DataGroup) => group.git?.head?.at ?? ""
-    sorted.sort((a, b) => at(b).localeCompare(at(a)) || a.group.localeCompare(b.group))
+    sorted.sort((a, b) => at(b).localeCompare(at(a)) || NAME_COLLATOR.compare(a.group, b.group))
   } else {
     sorted.sort(
       (a, b) =>
@@ -280,7 +293,7 @@ export function issueTotals(groups: DataGroup[], env: DataSourceFilter) {
 }
 
 export function rowsOf(groups: DataGroup[]): number {
-  return groups.reduce((sum, group) => sum + group.rows.length, 0)
+  return groups.reduce((sum, group) => sum + group.rowCount, 0)
 }
 
 /** 状态徽章文案：校验中 / 通过 / N 个告警 / N 个错误。 */

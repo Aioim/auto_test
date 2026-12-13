@@ -1,0 +1,15 @@
+{
+  "project": "../fixtures/go",
+  "roots": [{ "id": "cases", "kind": "testCase", "path": "pkg" }],
+  "validate": {
+    "invalid": {
+      "uri": "pkg/bad_test.go",
+      "text": "package user\nfunc TestA(t *testing.T) {\n"
+    },
+    "valid": {
+      "uri": "pkg/good_test.go",
+      "text": "package user\nfunc TestA(t *testing.T) {}\n"
+    },
+    "code": "GO_SYNTAX"
+  }
+}

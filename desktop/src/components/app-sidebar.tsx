@@ -5,13 +5,10 @@ import {
   DatabaseIcon,
   FlaskConicalIcon,
   FolderCogIcon,
-  GitBranchIcon,
-  LayoutDashboardIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PlayIcon,
   Settings2Icon,
-  Trash2Icon,
 } from "lucide-react"
 
 import { Sidebar, useSidebar } from "@/components/ui/sidebar"
@@ -143,7 +140,8 @@ export type AppSidebarProps = {
   onOpenRun: (runId: string) => void
   onOpenRuns: () => void
   onOpenSettings: () => void
-  onAction: (message: string) => void
+  /** 诊断：走 sidecar 的 `project.validate`，把真实检查结果回给用户。 */
+  onDiagnose: () => void
 }
 
 /**
@@ -164,18 +162,12 @@ export function AppSidebar({
   onOpenRun,
   onOpenRuns,
   onOpenSettings,
-  onAction,
+  onDiagnose,
 }: AppSidebarProps) {
   const { state, toggleSidebar } = useSidebar()
   const collapsed = state === "collapsed"
 
   const workspace: NavItem[] = [
-    {
-      id: "dashboard",
-      label: "工作台",
-      icon: LayoutDashboardIcon,
-      onSelect: () => onAction("工作台（原型未展开）"),
-    },
     {
       id: "cases",
       label: "用例管理",
@@ -200,12 +192,6 @@ export function AppSidebar({
       count: projectCount,
       onSelect: () => onNavigate("projects"),
     },
-    {
-      id: "baseline",
-      label: "基线 / 漂移",
-      icon: GitBranchIcon,
-      onSelect: () => onAction("基线 / 漂移：baseline_2026_12_05"),
-    },
   ]
 
   const execution: NavItem[] = [
@@ -216,12 +202,6 @@ export function AppSidebar({
       active: view === "runs",
       count: runCount,
       onSelect: () => onNavigate("runs"),
-    },
-    {
-      id: "cleanup",
-      label: "清理",
-      icon: Trash2Icon,
-      onSelect: () => onAction("清理：0 条待清理残留"),
     },
   ]
 
@@ -236,7 +216,7 @@ export function AppSidebar({
       id: "diagnose",
       label: "诊断",
       icon: ActivityIcon,
-      onSelect: () => onAction("诊断：doctor 检查全部通过"),
+      onSelect: onDiagnose,
     },
   ]
 

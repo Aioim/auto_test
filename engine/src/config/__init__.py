@@ -2,7 +2,7 @@ import warnings
 
 from config.env_loader import EnvLoader, load_default
 from config.locators_i18n import get_text
-from config.path import PROJECT_ROOT
+from config.path import ENGINE_ROOT, PROJECT_ROOT
 
 # CI/容器/操作系统自适应必须在首次访问 settings 之前完成，否则
 # AUTOTEST_BROWSER__HEADLESS 等 setdefault 永远赶不上 from_env()。
@@ -22,6 +22,7 @@ __all__ = [
     "EnvLoader",
     "YamlLoader",
     "PROJECT_ROOT",
+    "ENGINE_ROOT",
     "get_text",
     "load_default",
 ]

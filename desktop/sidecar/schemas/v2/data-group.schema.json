@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autotest.local/schemas/v2/data-group.schema.json",
+  "title": "AutoTest DataGroup v2",
+  "description": "A named data group. Rows are fetched separately via workspace.rows.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "source"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 1024 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uri", "format"],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "pattern": "^(file:[^\\\\]+|virtual:.+)$",
+          "description": "file:<project-relative POSIX> or virtual:<engine id>."
+        },
+        "format": { "enum": ["yaml", "csv", "json", "db", "inline"] },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["startLine", "endLine"],
+            "properties": {
+              "startLine": { "type": "integer", "minimum": 0 },
+              "endLine": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "type": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "secret": { "type": "boolean" }
+        }
+      }
+    },
+    "rowCount": { "type": "integer", "minimum": 0 },
+    "labels": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "labels.env is the only source for environment filtering."
+    },
+    "bindings": {
+      "description": "Test functions that read this group (yaml_data markers).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["testFile", "testName"],
+        "properties": {
+          "testFile": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "className": { "type": "string", "maxLength": 512 },
+          "testName": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "markerLine": { "type": "integer", "minimum": 0 },
+          "params": { "type": "array", "items": { "type": "string" } },
+          "fixtures": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "level", "message"],
+        "properties": {
+          "code": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "level": { "enum": ["info", "warn", "error"] },
+          "message": { "type": "string", "minLength": 1, "maxLength": 4096 }
+        }
+      }
+    }
+  }
+}

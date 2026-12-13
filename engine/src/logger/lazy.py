@@ -22,7 +22,6 @@
 """
 
 import logging
-import sys
 import threading
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -67,7 +66,7 @@ class LazyLogger:
 
         from .filters import SecurityAuditFilter, SensitiveDataFilter
         from .formatters import ColoredFormatter, SecurityFormatter
-        from .handlers import HandlerFactory
+        from .handlers import HandlerFactory, console_stream
         from .live_config import LogConfig
 
         # 清理旧处理器
@@ -96,7 +95,7 @@ class LazyLogger:
 
         # 添加控制台处理器
         if kwargs.get("log_to_console", True):
-            handler = logging.StreamHandler(sys.stdout)
+            handler = logging.StreamHandler(console_stream())
             handler.setLevel(logging.DEBUG)
             # log.enable_colors 现在真正生效（此前 ColoredFormatter 无引用）
             formatter_cls = ColoredFormatter if LogConfig.enable_colors else SecurityFormatter

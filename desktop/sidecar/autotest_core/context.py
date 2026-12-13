@@ -1,13 +1,15 @@
 """Per-process sidecar context.
 
-Everything a method needs hangs off this object: the current project/layout,
-persisted state, the snapshot cache and the job manager. The server attaches
-an event sink after construction so services can emit ``run.*`` notifications
-without importing the server.
+Everything a method needs hangs off this object: the current project, the v2
+workspace runtime, persisted state, the v2 engine registry/trust stores, the
+draft store and the v2 run service. The server attaches an event sink after
+construction so services can emit ``run.*`` notifications without importing
+the server.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
@@ -16,15 +18,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import APP_NAME, PROTOCOL_VERSION, __version__
-from .errors import ENGINE_NOT_FOUND, RpcError
+from .engines.registry import RegistryV2
+from .engines.trust import EngineTrustV2
+from .execution.service import RunServiceV2
 from .log import get_logger
-from .services.engine import EngineLayout
-from .services.jobs import JobManager
-from .services.workspace import WorkspaceService
+from .project import ProjectConfigStore
+from .services.drafts import DraftStore
+from .services.policy import BuildPolicy
 from .state import StateStore
+
+if TYPE_CHECKING:
+    from .services.project import Project
 
 EventSink = Callable[[str, dict[str, Any]], None]
 
@@ -36,16 +43,24 @@ def utc_now() -> str:
 @dataclass
 class Context:
     state: StateStore
-    jobs: JobManager
-    workspace: WorkspaceService
-    layout: EngineLayout | None = None
-    project: Any = None
-    explicit_engine: Path | None = None
+    app_data: Path
+    trust_v2: EngineTrustV2
+    registry_v2: RegistryV2
+    drafts: DraftStore
+    runs_v2: RunServiceV2
+    #: 项目配置（引擎 + 根）。项目里的 `.autotest/autotest.project.yaml`
+    #: 是它的生成物，见 ``autotest_core.project.config``。
+    project_configs: ProjectConfigStore
+    project: Project | None = None
+    project_v2: Any = None
+    workspace_v2: Any = None
+    analyzer_v2: Any = None
+    watcher_v2: Any = None
     event_sink: EventSink | None = None
     shutdown: threading.Event = field(default_factory=threading.Event)
     started_at: str = ""
     started_monotonic: float = 0.0
-    snapshot_timeout: float = 30.0
+    build_policy: BuildPolicy = field(default_factory=BuildPolicy)
     logger: Any = None
 
     def __post_init__(self) -> None:
@@ -61,19 +76,28 @@ class Context:
         cls,
         *,
         state: StateStore | None = None,
+        build_policy: BuildPolicy | None = None,
         snapshot_timeout: float | None = None,
-        catalog_timeout: float | None = None,
+        app_data: Path | None = None,
     ) -> Context:
         state = state or StateStore()
-        target_timeout = snapshot_timeout if snapshot_timeout is not None else 30.0
+        if build_policy is None:
+            build_policy = BuildPolicy.from_env(all_timeout=snapshot_timeout)
+        data_dir = app_data or default_app_data(state)
         context = cls.__new__(cls)
         context.state = state
-        context.snapshot_timeout = target_timeout
-        context.workspace = WorkspaceService(context)
-        context.jobs = JobManager(context)
-        context.layout = None
+        context.build_policy = build_policy
+        context.app_data = data_dir
+        context.drafts = DraftStore(data_dir)
+        context.trust_v2 = EngineTrustV2(data_dir)
+        context.registry_v2 = RegistryV2(data_dir)
+        context.project_configs = ProjectConfigStore(data_dir)
+        context.runs_v2 = RunServiceV2(context)
         context.project = None
-        context.explicit_engine = None
+        context.project_v2 = None
+        context.workspace_v2 = None
+        context.analyzer_v2 = None
+        context.watcher_v2 = None
         context.event_sink = None
         context.shutdown = threading.Event()
         context.started_at = utc_now()
@@ -81,38 +105,40 @@ class Context:
         context.logger = get_logger("context")
         return context
 
-    # -- project / engine -------------------------------------------------
-    def set_project(self, project: Any, layout: EngineLayout | None) -> None:
-        self.workspace.close(emit=False)
+    # -- project / workspace ----------------------------------------------
+    def set_project(self, project: Project | None) -> None:
+        self.close_workspace_v2()
         self.project = project
-        self.layout = layout
 
-    def require_layout(self) -> EngineLayout:
-        if self.layout is None:
-            raise RpcError(
-                ENGINE_NOT_FOUND,
-                "ENGINE_NOT_FOUND",
-                {
-                    "code": "E_NO_PROVIDER",
-                    "projectRoot": str(self.project.root) if self.project is not None else None,
-                    "message": "当前项目没有可用的 engine 目录",
-                    "hint": "确认项目根下存在 engine/（含 pyproject.toml 与 tests/），或设置 AUTOTEST_ENGINE_ROOT",
-                },
-            )
-        return self.layout
+    def set_workspace_v2(
+        self,
+        project_v2: Any,
+        workspace_v2: Any,
+        analyzer_v2: Any = None,
+        watcher_v2: Any = None,
+    ) -> None:
+        """Install the v2 project runtime."""
+        self.project_v2 = project_v2
+        self.workspace_v2 = workspace_v2
+        self.analyzer_v2 = analyzer_v2
+        self.watcher_v2 = watcher_v2
 
-    def require_workspace(self) -> WorkspaceService:
-        if self.layout is None:
-            self.require_layout()
-        return self.workspace
-
-    @property
-    def engine_root(self) -> Path | None:
-        return self.layout.engine_root if self.layout is not None else None
-
-    @property
-    def python(self) -> str:
-        return self.layout.python if self.layout is not None else sys.executable
+    def close_workspace_v2(self) -> None:
+        analyzer = self.analyzer_v2
+        watcher = self.watcher_v2
+        self.analyzer_v2 = None
+        self.watcher_v2 = None
+        if watcher is not None:
+            # Shutdown is best effort: the workspace must close either way.
+            with contextlib.suppress(Exception):
+                watcher.stop()
+        if analyzer is not None:
+            with contextlib.suppress(Exception):
+                analyzer.close()
+        if self.workspace_v2 is not None:
+            self.workspace_v2.close()
+            self.workspace_v2 = None
+        self.project_v2 = None
 
     # -- info -------------------------------------------------------------
     def uptime_ms(self) -> int:
@@ -121,14 +147,39 @@ class Context:
     def project_summary(self) -> dict[str, Any] | None:
         if self.project is None:
             return None
+        workspace = self.workspace_v2
+        manifest = workspace.manifest if workspace is not None else None
         return {
             "id": getattr(self.project, "id", None),
             "name": getattr(self.project, "name", None),
             "root": str(getattr(self.project, "root", "")),
-            "engineRoot": str(self.engine_root) if self.engine_root else None,
+            "engineId": manifest.id if manifest is not None else None,
+            "engineRoot": str(manifest.root) if manifest is not None else None,
+        }
+
+    def engine_summary(self) -> dict[str, Any] | None:
+        workspace = self.workspace_v2
+        if workspace is None or workspace.manifest is None:
+            return None
+        manifest = workspace.manifest
+        trust = workspace.trust_state or {}
+        trusted = bool(trust.get("ok"))
+        return {
+            "id": manifest.id,
+            "name": manifest.name,
+            "version": manifest.version,
+            "kind": manifest.kind,
+            "source": "project" if manifest.kind == "project" else "registry",
+            "root": str(manifest.root),
+            "trusted": trusted,
+            "profile": manifest.profile(trusted=trusted),
+            "runnable": trusted and bool(workspace.available.get("run")),
+            "editable": bool(workspace.available.get("edit")),
+            "capabilities": sorted(manifest.capabilities),
         }
 
     def ping(self) -> dict[str, Any]:
+        workspace = self.workspace_v2
         return {
             "app": APP_NAME,
             "appVersion": __version__,
@@ -139,10 +190,11 @@ class Context:
             "platform": sys.platform,
             "startedAt": self.started_at,
             "uptimeMs": self.uptime_ms(),
+            "appData": str(self.app_data),
             "project": self.project_summary(),
-            "engineRoot": str(self.engine_root) if self.engine_root is not None else None,
-            "semanticWorker": bool(self.layout and self.layout.has_script("scripts/semantic_worker.py")),
-            "workspace": self.workspace.status().get("workspace") if self.layout else None,
+            "engine": self.engine_summary(),
+            "workspace": workspace.status() if workspace is not None else None,
+            "buildPolicy": self.build_policy.describe(),
         }
 
     def environment(self) -> dict[str, Any]:
@@ -156,13 +208,23 @@ class Context:
         return {
             "cwd": os.getcwd(),
             "stateFile": str(self.state.path),
+            "appData": str(self.app_data),
             "pythonPath": os.environ.get("PYTHONPATH", ""),
             "variables": values,
         }
 
     def close(self) -> None:
         self.shutdown.set()
-        try:
-            self.jobs.stop_all()
-        finally:
-            self.workspace.close(emit=False)
+        self.close_workspace_v2()
+
+
+def default_app_data(state: StateStore) -> Path:
+    """Directory for registry/trust/ledger/drafts/logs.
+
+    Reuses the state file's directory so a test or a packaged app has exactly
+    one user directory; ``AUTOTEST_APP_DATA`` wins for explicit overrides.
+    """
+    raw = os.environ.get("AUTOTEST_APP_DATA")
+    if raw:
+        return Path(raw).expanduser()
+    return state.path.parent

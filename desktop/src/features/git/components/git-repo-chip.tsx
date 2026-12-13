@@ -395,17 +395,17 @@ function RegenBlock({ onCopy }: { onCopy: (text: string, message: string) => voi
     <div className="border-t border-border px-3 py-2">
       <div className="mb-1 text-[11px] text-muted-foreground/70">数据来源</div>
       <p className="m-0 text-[11px] leading-relaxed text-foreground/80">
-        Git 状态由 autotest-core 在文件变化时实时重读；页面刷新不会重新生成任何
-        文件。时间显示的是最近一次读取仓库的时间。
+        Git 状态由 autotest-core 在打开项目、手动「重新扫描」和窗口重新聚焦时读取；
+        文件监听只驱动用例/数据重建，不单独重读 Git。时间显示最近一次读取仓库的时间。
       </p>
       <div className="mt-2 flex items-center justify-between gap-2">
-        <span className="text-[11px] text-muted-foreground/60">由文件监听驱动</span>
+        <span className="text-[11px] text-muted-foreground/60">按需读取（非实时）</span>
         <Button
           type="button"
           size="sm"
           variant="outline"
           className="h-[26px] gap-1 px-2 text-xs"
-          onClick={() => onCopy("autotest-core workspace（文件监听）", "已复制数据来源")}
+          onClick={() => onCopy("autotest-core workspace.git", "已复制数据来源")}
         >
           <ClipboardCopyIcon className="size-3" aria-hidden="true" />
           复制

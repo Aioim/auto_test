@@ -31,12 +31,12 @@ function Fact({ label, value }: { label: string; value: ReactNode }) {
 export function RunPageHead({ children }: { children?: ReactNode }) {
   return (
     <div className="flex min-h-[46px] flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-background px-3.5 py-2">
-      <h1 className="m-0 shrink-0 text-[18px] leading-tight font-semibold tracking-tight">
+      <h1 className="m-0 shrink-0 text-base leading-tight font-semibold tracking-tight">
         运行中心
       </h1>
       <span className="hidden shrink-0 items-center gap-1 text-[11px] text-muted-foreground/70 xl:inline-flex">
         <ListChecksIcon className="size-3" aria-hidden="true" />
-        Allure 产物 · 只读
+        运行账本 · 只读
       </span>
       {children}
     </div>
@@ -58,7 +58,7 @@ export function RunSourceChip({
   refreshing = false,
 }: RunSourceChipProps) {
   const last = index.runs[0]
-  const cases = index.runs.reduce((sum, run) => sum + run.totals.total, 0)
+  const cases = index.runs.reduce((sum, run) => sum + run.counts.total, 0)
 
   return (
     <Popover>
@@ -97,23 +97,23 @@ export function RunSourceChip({
             value={last ? formatRunTime(last.startedAt) : "还没有运行记录"}
           />
           <Fact
-            label="结果文件"
-            value={`${index.source.resultFiles} result · ${index.source.containerFiles} container`}
+            label="结果来源"
+            value={`${index.source.resultFiles} 个结果文件 · 账本 ${index.source.runs} 次运行`}
           />
           <Fact
-            label="聚合规则"
-            value={`间隔 > ${Math.round(index.source.gapSeconds / 60)} 分钟算新运行`}
+            label="保留上限"
+            value={`最近 ${index.source.maxRuns} 次`}
           />
           <Fact
             label="来源目录"
             value={<code className="run-mono text-[11px]">{index.source.dir}</code>}
           />
           <Fact
-            label="导出时 HEAD"
+            label="读取时 HEAD"
             value={
               index.repo.commit
                 ? `${index.repo.commit}${index.repo.branch ? ` · ${index.repo.branch}` : ""}`
-                : "Git 不可用"
+                : "未记录"
             }
           />
           <Fact
@@ -131,8 +131,8 @@ export function RunSourceChip({
             ))}
           </ul>
           <p className="mt-2 mb-0 text-[11px] leading-relaxed text-muted-foreground/60">
-            运行记录由 autotest-core 聚合 Allure 结果得到；文件监听会在结果目录
-            变化时自动更新，页面不执行用例、不修改产物。
+            运行记录来自宿主运行账本（每跑一次由执行服务写入一条）；页面只读，
+            不执行用例、不修改产物。手动「重新扫描」会重读账本。
           </p>
         </div>
       </PopoverContent>

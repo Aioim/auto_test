@@ -19,9 +19,10 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from . import cache
 from .junit import latest_junit
 from .junit import parse as parse_junit
-from .model import Unit, make_unit, warning
+from .model import PROVIDER_VERSIONS, Unit, make_unit, warning
 
 #: Markers that are pytest machinery rather than a human-facing classification.
 EXCLUDED_MARKERS = frozenset(
@@ -71,7 +72,7 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
 
 
-def _relative_path(engine_root: Path, path: str | Path) -> str:
+def _relative_path(project_root: Path, path: str | Path) -> str:
     """POSIX path relative to the engine root, without a stat per pytest item.
 
     ``Path.resolve()`` resolves every component on disk; doing that for each of
@@ -79,7 +80,7 @@ def _relative_path(engine_root: Path, path: str | Path) -> str:
     already hands us paths under the engine root, so ``abspath`` is enough.
     Symlinked/out-of-root paths keep the strict fallback.
     """
-    root = os.path.abspath(str(engine_root))
+    root = os.path.abspath(str(project_root))
     raw = str(path)
     if not os.path.isabs(raw):
         raw = os.path.join(root, raw)
@@ -90,28 +91,28 @@ def _relative_path(engine_root: Path, path: str | Path) -> str:
     return relative.replace(os.sep, "/")
 
 
-def rel_path(engine_root: Path, path: Path) -> str:
+def rel_path(project_root: Path, path: Path) -> str:
     """POSIX path relative to the engine root (the API's canonical case uri)."""
-    return _relative_path(engine_root, path)
+    return _relative_path(project_root, path)
 
 
-def _relative_cached(engine_root: Path, path: str | Path, cache: dict[str, str]) -> str:
+def _relative_cached(project_root: Path, path: str | Path, cache: dict[str, str]) -> str:
     key = str(path)
     found = cache.get(key)
     if found is None:
-        found = _relative_path(engine_root, path)
+        found = _relative_path(project_root, path)
         cache[key] = found
     return found
 
 
-def collect_items(engine_root: Path, paths: Sequence[str]) -> tuple[list[Any], str]:
+def collect_items(project_root: Path, paths: Sequence[str]) -> tuple[list[Any], str]:
     """Run one pytest collection for ``paths`` and return (items, pytest version)."""
     import pytest
 
     collector = _Collector()
     args = ["--collect-only", "-q", "-p", "no:cacheprovider", *paths]
     buffer = io.StringIO()
-    with contextlib.chdir(engine_root), contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+    with contextlib.chdir(project_root), contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
         code = pytest.main(args, plugins=[collector])
     if code not in (0, 5):
         raise CollectionError(
@@ -123,35 +124,34 @@ def collect_items(engine_root: Path, paths: Sequence[str]) -> tuple[list[Any], s
     return collector.items, pytest.__version__
 
 
-def _iter_test_files(engine_root: Path, paths: Sequence[str]) -> list[str]:
-    """列出 ``paths`` 下所有 ``test_*.py``（相对 engine_root 的 POSIX 路径）
+def _iter_test_files(project_root: Path, paths: Sequence[str]) -> list[str]:
+    """列出 ``paths`` 下所有 ``test_*.py``（相对 project_root 的 POSIX 路径）
 
     批量收集失败后要退化为逐文件收集，必须先知道有哪些候选文件：
     ``pytest --collect-only`` 在导入期就抛错，失败文件根本不会出现在结果里。
     """
     found: set[str] = set()
     for raw in paths:
-        base = engine_root / raw
+        base = project_root / raw
         if not base.exists():
             continue
         if base.is_file():
             if base.name.startswith("test_") and base.suffix == ".py":
                 try:
-                    found.add(_relative_path(engine_root, base))
+                    found.add(_relative_path(project_root, base))
                 except (OSError, ValueError):
                     continue
             continue
         for path in base.rglob("test_*.py"):
             try:
-                found.add(_relative_path(engine_root, path))
+                found.add(_relative_path(project_root, path))
             except (OSError, ValueError):
                 continue
     return sorted(found)
 
 
 def _collect_per_file(
-    engine_root: Path,
-    repo_root: Path,
+    project_root: Path,
     files: Sequence[str],
     texts: dict[str, str],
     junit_results: dict[str, dict[str, Any]],
@@ -167,12 +167,11 @@ def _collect_per_file(
     ok_files = 0
     for file in files:
         try:
-            file_items, file_version = collect_items(engine_root, (file,))
+            file_items, file_version = collect_items(project_root, (file,))
         except CollectionError as exc:
             units.append(
                 _build_unit(
-                    engine_root,
-                    repo_root,
+                    project_root,
                     file,
                     [],
                     texts,
@@ -187,8 +186,7 @@ def _collect_per_file(
             pytest_version = file_version
         units.append(
             _build_unit(
-                engine_root,
-                repo_root,
+                project_root,
                 file,
                 file_items,
                 texts,
@@ -416,6 +414,11 @@ def _bindings_of_tree(file: str, tree: ast.Module) -> list[dict[str, Any]]:
                 continue
             seeds.append(
                 {
+                    # The marker's own arguments: the join to data groups keys on
+                    # ``file#group``. They were parsed but previously dropped, so
+                    # every binding resolved to "None#None" and never matched.
+                    "file": payload["file"],
+                    "group": payload["group"],
                     "testFile": file,
                     "className": class_name,
                     "testName": target.name,
@@ -426,7 +429,7 @@ def _bindings_of_tree(file: str, tree: ast.Module) -> list[dict[str, Any]]:
     return seeds
 
 
-def bindings_of_file(engine_root: Path, file: str, text: str) -> list[dict[str, Any]]:
+def bindings_of_file(project_root: Path, file: str, text: str) -> list[dict[str, Any]]:
     """``yaml_data`` bindings declared by one test file (seed shape)."""
     try:
         tree = ast.parse(text)
@@ -444,39 +447,35 @@ def _file_facts(file: str, text: str) -> tuple[dict[str, list[int]], list[dict[s
     return _definition_ranges(file, tree), _bindings_of_tree(file, tree)
 
 
-def _conftest_chain(engine_root: Path, file: str) -> list[str]:
+def _conftest_chain(project_root: Path, file: str) -> list[str]:
     parts = Path(file).parts[:-1]
     chain: list[str] = []
     for index in range(len(parts) + 1):
         relative = Path(*parts[:index]) / "conftest.py"
-        if (engine_root / relative).is_file():
+        if (project_root / relative).is_file():
             chain.append(relative.as_posix())
     return chain
 
 
-def _shared_inputs(engine_root: Path, file: str, junit_rel: str | None) -> list[str]:
-    inputs = [file, *_conftest_chain(engine_root, file)]
-    inputs.extend(relative for relative in PYTEST_CONFIG_FILES if (engine_root / relative).is_file())
+def _shared_inputs(project_root: Path, file: str, junit_rel: str | None) -> list[str]:
+    inputs = [file, *_conftest_chain(project_root, file)]
+    inputs.extend(relative for relative in PYTEST_CONFIG_FILES if (project_root / relative).is_file())
     if junit_rel:
         inputs.append(junit_rel)
     return inputs
 
 
-def _junit_relative(engine_root: Path, repo_root: Path, path: Path | None) -> str | None:
+def _junit_relative(project_root: Path, path: Path | None) -> str | None:
     if path is None:
         return None
-    resolved = path.resolve()
-    for base in (engine_root.resolve(), repo_root.resolve()):
-        try:
-            return resolved.relative_to(base).as_posix()
-        except (OSError, ValueError):
-            continue
-    return None
+    try:
+        return path.resolve().relative_to(project_root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
 
 
 def _build_unit(
-    engine_root: Path,
-    repo_root: Path,
+    project_root: Path,
     file: str,
     items: list[Any],
     texts: dict[str, str],
@@ -484,7 +483,7 @@ def _build_unit(
     junit_rel: str | None,
     extra_warnings: Iterable[dict[str, str]] = (),
 ) -> Unit:
-    path = engine_root / file
+    path = project_root / file
     text = texts.get(file)
     if text is None:
         try:
@@ -526,18 +525,18 @@ def _build_unit(
         "cases",
         file,
         payload,
-        inputs=_shared_inputs(engine_root, file, junit_rel),
+        inputs=_shared_inputs(project_root, file, junit_rel),
         warnings=list(extra_warnings),
     )
 
 
-def _split_by_file(items: Iterable[Any], engine_root: Path) -> dict[str, list[Any]]:
+def _split_by_file(items: Iterable[Any], project_root: Path) -> dict[str, list[Any]]:
     grouped: dict[str, list[Any]] = defaultdict(list)
     cache: dict[str, str] = {}
     for item in items:
         raw = str(getattr(item, "path", None) or item.fspath)
         try:
-            relative = _relative_cached(engine_root, raw, cache)
+            relative = _relative_cached(project_root, raw, cache)
         except (OSError, ValueError):
             # A symlinked/out-of-root collect path cannot be represented as a
             # workspace uri. Skip that item instead of failing the whole run.
@@ -546,19 +545,167 @@ def _split_by_file(items: Iterable[Any], engine_root: Path) -> dict[str, list[An
     return dict(grouped)
 
 
-def compute(
-    engine_root: Path,
-    repo_root: Path,
+def _unit_from_cache(uri: str, raw: Any) -> Unit | None:
+    """Rebuild a cached unit; a damaged entry is a miss, never a failure."""
+    if not isinstance(raw, dict):
+        return None
+    payload = raw.get("payload")
+    version = raw.get("version")
+    if not isinstance(payload, dict) or not isinstance(version, str) or not version:
+        return None
+    inputs_raw = raw.get("inputs")
+    inputs = tuple(item for item in inputs_raw if isinstance(item, str)) if isinstance(inputs_raw, list) else (uri,)
+    warnings_raw = raw.get("warnings")
+    warnings = tuple(
+        item for item in (warnings_raw if isinstance(warnings_raw, list) else []) if isinstance(item, dict)
+    )
+    return Unit(kind="cases", uri=uri, version=version, inputs=inputs, payload=payload, warnings=warnings)
+
+
+def _cacheable(unit: Unit) -> bool:
+    # A collection error can be transient (a DB/import that is down right now).
+    # Caching it would freeze the error until an unrelated file changes, so
+    # those files are re-collected on the next full build.
+    return all(item.get("code") != "collection-error" for item in unit.warnings)
+
+
+def _write_cache(cache_root: Path, key: str, units: Sequence[Unit], meta: dict[str, Any]) -> None:
+    cache.write(
+        cache_root,
+        "cases",
+        key,
+        {unit.uri: unit.as_dict() for unit in units if _cacheable(unit)},
+        meta={"pytest": str(meta.get("pytest") or "")},
+    )
+
+
+def _compute_all(
+    project_root: Path,
+    cache_root: Path,
+    paths: Sequence[str],
+    texts: dict[str, str],
+    junit_results: dict[str, dict[str, Any]],
+    junit_rel: str | None,
+    meta: dict[str, Any],
+    warnings: list[dict[str, str]],
     *,
+    force: bool,
+) -> list[Unit]:
+    """Full collection, reusing per-file units whose source hash is unchanged.
+
+    The disk cache is what makes the second launch cheap: pytest collection is
+    a hard ~1.4s floor for 50 files, and a new worker process pays it on every
+    open. Cached units are still validated against the workspace support
+    fingerprint, so a conftest/helper change invalidates every entry.
+    """
+    candidates = _iter_test_files(project_root, paths)
+    if not candidates:
+        # Preserve the old behaviour: still run one collection so pytest config
+        # errors surface instead of being swallowed by an empty directory.
+        items, pytest_version = collect_items(project_root, paths)
+        meta["pytest"] = pytest_version
+        return []
+
+    key = cache.support_key(
+        project_root,
+        cache_root,
+        paths=tuple(paths),
+        env=str(meta.get("env") or ""),
+        provider_version=PROVIDER_VERSIONS["cases"],
+    )
+    cached: dict[str, Unit] = {}
+    cached_meta: dict[str, Any] = {}
+    if not force:
+        payload = cache.read(cache_root, "cases", key)
+        if payload is not None:
+            raw_meta = payload.get("meta")
+            cached_meta = raw_meta if isinstance(raw_meta, dict) else {}
+            for uri, raw in payload["units"].items():
+                unit = _unit_from_cache(uri, raw)
+                if unit is not None:
+                    cached[uri] = unit
+
+    units: list[Unit] = []
+    missing: list[str] = []
+    for file in candidates:
+        text = texts.get(file)
+        if text is None:
+            try:
+                text = _read_text(project_root / file)
+            except OSError:
+                continue
+            texts[file] = text
+        source_hash = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+        found = cached.get(file)
+        if found is not None and found.payload.get("sourceHash") == source_hash:
+            units.append(found)
+            continue
+        missing.append(file)
+
+    if not missing:
+        if cached_meta.get("pytest"):
+            meta["pytest"] = str(cached_meta["pytest"])
+        return units
+
+    try:
+        items, pytest_version = collect_items(project_root, tuple(missing))
+    except CollectionError as exc:
+        # 一个语法错误的文件不应该让整个 cases 索引不可用（桌面端面板会空白）。
+        # 退化为逐文件收集，把错误挂到具体文件上。
+        per_units, per_version, ok_files = _collect_per_file(project_root, missing, texts, junit_results, junit_rel)
+        if ok_files == 0 and not units:
+            raise
+        warnings.append(warning("collection-error", "error", f"批量收集失败，已逐文件收集：{exc}"))
+        if per_version is not None:
+            meta["pytest"] = per_version
+        units.extend(per_units)
+        _write_cache(cache_root, key, units, meta)
+        return units
+
+    if not items:
+        # 批量收集"成功"但一条用例都没有：常见于 conftest 静默吞异常。
+        # 同样退化为逐文件，全部为空才报错。
+        per_units, per_version, ok_files = _collect_per_file(project_root, missing, texts, junit_results, junit_rel)
+        if ok_files == 0 and not units:
+            raise CollectionError("E_PARSE", "collect", "未收集到任何用例", "pytest 收集结果为空")
+        if per_version is not None:
+            meta["pytest"] = per_version
+        units.extend(per_units)
+        _write_cache(cache_root, key, units, meta)
+        return units
+
+    meta["pytest"] = pytest_version
+    grouped = _split_by_file(items, project_root)
+    for file in missing:
+        units.append(
+            _build_unit(
+                project_root,
+                file,
+                grouped.get(file, []),
+                texts,
+                junit_results,
+                junit_rel,
+            )
+        )
+    _write_cache(cache_root, key, units, meta)
+    return units
+
+
+def compute(
+    project_root: Path,
+    *,
+    cache_root: Path | None = None,
     mode: str,
     files: Sequence[str] = (),
     options: dict[str, Any] | None = None,
+    force: bool = False,
 ) -> tuple[list[Unit], dict[str, Any], list[dict[str, str]]]:
     """Compute case units for the whole workspace or a changed-file batch."""
     options = options or {}
+    cache_root = cache_root or project_root
     paths = tuple(options.get("paths") or DEFAULT_PATHS)
-    junit_path = latest_junit(engine_root, repo_root, options.get("junit"))
-    junit_rel = _junit_relative(engine_root, repo_root, junit_path)
+    junit_path = latest_junit(project_root, options.get("junit"))
+    junit_rel = _junit_relative(project_root, junit_path)
     junit_results: dict[str, dict[str, Any]] = {}
     warnings: list[dict[str, str]] = []
     if junit_path is not None:
@@ -569,55 +716,21 @@ def compute(
     meta: dict[str, Any] = {"env": os.environ.get("AUTOTEST_ENV", "beta")}
 
     if mode == "all":
-        candidates = _iter_test_files(engine_root, paths)
-        try:
-            items, pytest_version = collect_items(engine_root, paths)
-        except CollectionError as exc:
-            # 一个语法错误的文件不应该让整个 cases 索引不可用（桌面端面板会空白）。
-            # 退化为逐文件收集，把错误挂到具体文件上。
-            if not candidates:
-                raise
-            units, per_version, ok_files = _collect_per_file(
-                engine_root, repo_root, candidates, texts, junit_results, junit_rel
-            )
-            if ok_files == 0:
-                # 每个文件都收不了：这才是真的整体失败
-                raise
-            warnings.append(warning("collection-error", "error", f"批量收集失败，已逐文件收集：{exc}"))
-            if per_version is not None:
-                meta["pytest"] = per_version
-            return units, meta, warnings
-
-        if not items and candidates:
-            # 批量收集"成功"但一条用例都没有：常见于 conftest 静默吞异常。
-            # 同样退化为逐文件，全部为空才报错。
-            units, per_version, ok_files = _collect_per_file(
-                engine_root, repo_root, candidates, texts, junit_results, junit_rel
-            )
-            if ok_files:
-                if per_version is not None:
-                    meta["pytest"] = per_version
-                return units, meta, warnings
-            raise CollectionError("E_PARSE", "collect", "未收集到任何用例", "pytest 收集结果为空")
-
-        meta["pytest"] = pytest_version
-        grouped = _split_by_file(items, engine_root)
-        units = [
-            _build_unit(
-                engine_root,
-                repo_root,
-                file,
-                grouped.get(file, []),
-                texts,
-                junit_results,
-                junit_rel,
-            )
-            for file in sorted(grouped)
-        ]
+        units = _compute_all(
+            project_root,
+            cache_root,
+            paths,
+            texts,
+            junit_results,
+            junit_rel,
+            meta,
+            warnings,
+            force=force,
+        )
         return units, meta, warnings
 
     # Incremental mode: only the files the watcher reported.
-    wanted = [file for file in files if (engine_root / file).is_file()]
+    wanted = [file for file in files if (project_root / file).is_file()]
     missing = [file for file in files if file not in wanted]
     file_units: list[Unit] = []
     for file in missing:
@@ -627,24 +740,21 @@ def compute(
         return file_units, meta, warnings
 
     try:
-        items, pytest_version = collect_items(engine_root, tuple(wanted))
+        items, pytest_version = collect_items(project_root, tuple(wanted))
     except CollectionError:
         # One broken file must not wipe the whole batch: collect one by one and
         # attach the failure to the offending file only.
-        file_units, per_version, _ok = _collect_per_file(
-            engine_root, repo_root, wanted, texts, junit_results, junit_rel
-        )
+        file_units, per_version, _ok = _collect_per_file(project_root, wanted, texts, junit_results, junit_rel)
         if per_version is not None:
             meta.setdefault("pytest", per_version)
         return file_units, meta, warnings
 
     meta["pytest"] = pytest_version
-    grouped = _split_by_file(items, engine_root)
+    grouped = _split_by_file(items, project_root)
     for file in wanted:
         file_units.append(
             _build_unit(
-                engine_root,
-                repo_root,
+                project_root,
                 file,
                 grouped.get(file, []),
                 texts,

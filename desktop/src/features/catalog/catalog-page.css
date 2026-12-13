@@ -198,27 +198,8 @@
   word-break: break-all;
 }
 
-.cat-tok-key {
-  color: var(--cat-violet);
-}
-
-.cat-tok-string {
-  color: var(--cat-green);
-}
-
-.cat-tok-number,
-.cat-tok-bool {
-  color: var(--cat-amber);
-}
-
-.cat-tok-comment {
-  color: var(--cat-faint);
-  font-style: italic;
-}
-
-.cat-tok-punct {
-  color: var(--cat-faint);
-}
+/* YAML 语法着色在 `data-yaml-panel.tsx` 里用 Tailwind palette 直接给出：
+ * 页面样式表缺席或主题变量缺失时，颜色也必须还在。 */
 
 /* ---------- 引用测试 ---------- */
 
@@ -1290,6 +1271,17 @@
   transition: background-color 100ms ease;
 }
 
+/* 虚拟滚动占位行：只贡献高度，不画分隔线、不响应指针。 */
+.cat-data-table tbody tr.cat-data-spacer {
+  pointer-events: none;
+}
+
+.cat-data-table tbody tr.cat-data-spacer td {
+  height: auto;
+  padding: 0;
+  border-bottom: 0;
+}
+
 .cat-data-table tbody tr.cat-data-row-alt {
   background: color-mix(in oklab, var(--muted) 26%, transparent);
 }
@@ -1332,27 +1324,9 @@
   container-type: inline-size;
 }
 
-/* 滚动条走全局那一套（见 src/index.css）—— 这里不再设 scrollbar-width /
- * scrollbar-color：设了之后 Chromium 会忽略 `::-webkit-scrollbar`，YAML 源
- * 的滚动条就会和列表里的悬浮滑块长得不一样。 */
-.cat-yaml-scroll:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
 .cat-yaml-hit {
   background: color-mix(in oklab, var(--info-soft) 72%, transparent);
   box-shadow: inset 2px 0 0 color-mix(in oklab, var(--info) 45%, transparent);
-}
-
-.cat-yaml-lines {
-  display: none;
-}
-
-@container (min-width: 340px) {
-  .cat-yaml-lines {
-    display: inline;
-  }
 }
 
 /* 窄列只让出「整个文件 / 当前组」范围切换，定位、换行、遮罩、复制始终保留：

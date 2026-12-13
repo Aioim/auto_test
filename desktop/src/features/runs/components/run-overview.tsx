@@ -99,12 +99,21 @@ export function RunOverview({
   const suites = run.suites.slice(0, 8)
   const slowest = slowestCases(run, 6)
   const command = rerunCommand(run)
+  const failedCount = Math.max(run.counts.failed, failures.length)
   const headline =
-    failures.length > 0
-      ? `${failures.length} 条用例失败`
-      : run.totals.skipped > 0
-        ? `全部通过 · ${run.totals.skipped} 条跳过`
-        : "全部通过"
+    run.status === "running"
+      ? "运行中"
+      : run.status === "canceled"
+        ? "运行已取消"
+        : run.counts.total > 0 && run.counts.passed === 0 && run.counts.unknown > 0
+          ? `结果未匹配到用例 · ${run.counts.unknown} 条未知`
+          : failedCount > 0
+            ? `${failedCount} 条用例失败`
+            : run.status === "unknown"
+              ? "结果未知"
+              : run.counts.skipped > 0
+                ? `全部通过 · ${run.counts.skipped} 条跳过`
+                : "全部通过"
 
   return (
     <div className="run-overview">
@@ -120,7 +129,7 @@ export function RunOverview({
                 {headline}
               </h2>
               <span className="text-[11px] text-muted-foreground/70">
-                {run.totals.total} 条用例 · {formatDuration(run.durationMs)}
+                {run.counts.total} 条用例 · {formatDuration(run.durationMs)}
               </span>
             </div>
             <p className="mt-0.5 mb-0 text-[11px] leading-relaxed text-muted-foreground/70">
@@ -335,16 +344,20 @@ export function RunOverview({
                   </span>
                 )
               }
-              title="Allure 未写 environment.properties；不根据当前 .env 推断。"
+              title="账本 env 字段；没有记录时不根据当前 .env 推断。"
             />
             <Fact
               label="命令"
               value={
-                <span className="font-normal text-muted-foreground/60">
-                  未记录
-                </span>
+                run.command ? (
+                  <code className="run-mono break-all text-[11px]">{run.command}</code>
+                ) : (
+                  <span className="font-normal text-muted-foreground/60">
+                    未记录
+                  </span>
+                )
               }
-              title="Allure 不保存执行命令；下方提供按涉及目录重建的等价命令。"
+              title="引擎执行的真实 argv；导入或 Executor 模式的运行没有记录。"
             />
             <Fact
               label="Git"
@@ -357,24 +370,28 @@ export function RunOverview({
                   </span>
                 )
               }
-              title="Allure 不保存提交；侧栏的 HEAD 是最近一次读取仓库时的状态。"
+              title="账本不保存提交；侧栏的 HEAD 是最近一次读取仓库时的状态。"
             />
             <Fact
               label="结果来源"
-              value={`Allure · ${run.source.resultFiles} 个 result.json`}
+              value={
+                run.source.kind === "ledger"
+                  ? `运行账本 · ${run.source.resultFiles} 个产物`
+                  : `Allure · ${run.source.resultFiles} 个 result.json`
+              }
             />
             <Fact
               label="产物"
-              value={`${run.artifacts.text} 文本 / ${run.artifacts.image} 图片 · ${formatBytes(
+              value={`${run.artifacts.other + run.artifacts.text + run.artifacts.image} 个 · ${formatBytes(
                 run.artifacts.bytes
               )}`}
             />
             <Fact
-              label="导出时 HEAD"
+              label="读取时 HEAD"
               value={
                 index.repo.commit
                   ? `${index.repo.commit}${index.repo.branch ? ` · ${index.repo.branch}` : ""}`
-                  : "Git 不可用"
+                  : "未记录（运行账本不保存仓库状态）"
               }
               mono
               title="只说明读取时的仓库状态，不代表运行时的提交。"
@@ -383,12 +400,11 @@ export function RunOverview({
         </section>
 
         <section className="run-panel run-panel-wide">
-          <PanelHead
-            title="重跑这次运行"
-            note="按本次涉及目录重建，非原始命令"
-          />
+          <PanelHead title="重跑这次运行" note="引擎实际执行的 argv" />
           <div className="px-3 py-2.5">
-            <pre className="run-pre m-0">{command}</pre>
+            <pre className="run-pre m-0">
+              {command || "这次运行没有记录命令（导入或 Executor 模式）"}
+            </pre>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <Button
                 type="button"
@@ -401,7 +417,7 @@ export function RunOverview({
               </Button>
               <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground/60">
                 <InfoIcon className="size-3" aria-hidden="true" />
-                原始命令、环境与提交没有写进 Allure；这三项页面不做猜测。
+                原始命令、环境与提交以账本记录为准；页面不猜测缺失项。
               </span>
             </div>
           </div>

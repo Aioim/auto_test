@@ -22,7 +22,7 @@ export function buildIndexExport(groups: DataGroup[]) {
       position: group.position,
       form: group.form,
       desc: group.desc,
-      rows: group.rows.length,
+      rows: group.rowCount,
       fields: group.fields,
       sources: group.sources,
       draft: Boolean(group.draft),

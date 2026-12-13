@@ -131,6 +131,14 @@ export function BindingsView({
   onCopy: (text: string, message: string) => void
   onOpenCase?: (caseId: string) => void
 }) {
+  if (!group.bindingsKnown) {
+    return (
+      <div className="cat-empty-block">
+        当前引擎的 v2 分析结果不提供「用例 → 数据」引用关系，因此这里无法判断
+        这组数据是否被测试引用。需要该信息时，在引擎侧把绑定关系加入分析结果。
+      </div>
+    )
+  }
   if (!group.bindings.length) {
     return (
       <div className="cat-empty-block">

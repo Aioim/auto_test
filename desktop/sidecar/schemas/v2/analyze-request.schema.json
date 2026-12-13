@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autotest.local/schemas/v2/analyze-request.schema.json",
+  "title": "AutoTest analyze request v2",
+  "type": "object",
+  "required": ["analysisId", "mode", "roots"],
+  "properties": {
+    "analysisId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "stream": { "type": "boolean" },
+    "mode": { "enum": ["all", "files"] },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(?!/)(?!.*\\\\)(?!.*(^|/)\\.\\.(/|$)).+$"
+      }
+    },
+    "hashes": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "roots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "path"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["code", "testCase", "testData"] },
+          "path": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*\\\\)(?!.*(^|/)\\.\\.(/|$)).+$"
+          }
+        }
+      }
+    },
+    "options": {
+      "type": "object",
+      "properties": {
+        "projectRoot": { "type": "string" },
+        "engine": { "type": "object" }
+      }
+    }
+  }
+}

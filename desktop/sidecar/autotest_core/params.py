@@ -56,6 +56,10 @@ class Params:
         raise invalid_params(method, "params", "params 必须是对象或数组")
 
     # -- public accessors -------------------------------------------------
+    def has(self, name: str) -> bool:
+        """Whether the caller supplied this parameter (``null`` counts)."""
+        return name in self._values
+
     def as_str(
         self,
         name: str,
@@ -204,6 +208,28 @@ class Params:
         if not isinstance(value, dict):
             raise self._type_error(name, "object")
         return dict(value)
+
+    def as_list(
+        self,
+        name: str,
+        *,
+        required: bool = False,
+        default: Any = _UNSET,
+        max_items: int = 200,
+    ) -> list[Any] | None:
+        """A raw array (items are validated by the callee's own schema)."""
+        value = self._value(name, required=required, default=default)
+        if value is _UNSET:
+            return None
+        if value is None:
+            if required:
+                raise invalid_params(self.method, name, "不能为 null")
+            return None
+        if not isinstance(value, list):
+            raise self._type_error(name, "array")
+        if len(value) > max_items:
+            raise invalid_params(self.method, name, f"最多 {max_items} 项")
+        return list(value)
 
     # -- internals --------------------------------------------------------
     def _value(self, name: str, *, required: bool, default: Any) -> Any:

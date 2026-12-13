@@ -20,7 +20,6 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "cn"
 import { GIT_REPO, formatGitDate } from "../../git/lib/git-assets"
-import { formatGeneratedAt } from "../lib/case-health"
 import type { CaseIndexMeta } from "../types"
 
 function Fact({ label, value }: { label: string; value: React.ReactNode }) {
@@ -40,7 +39,7 @@ export type CasePageHeadProps = {
 export function CasePageHead({ children }: CasePageHeadProps) {
   return (
     <div className="flex min-h-[46px] flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-background px-3.5 py-2">
-      <h1 className="m-0 shrink-0 text-[18px] leading-tight font-semibold tracking-tight">
+      <h1 className="m-0 shrink-0 text-base leading-tight font-semibold tracking-tight">
         用例管理
       </h1>
       {children}
@@ -53,10 +52,8 @@ export type CaseSnapshotChipProps = {
   onCopy: (text: string, message: string) => void
   /** 左侧导航里撑满宽度、弹层向右展开。 */
   compact?: boolean
-  /** 正在重新加载：chip 文案切成「更新中」，不显示旧时间。 */
+  /** 正在重新加载：chip 文案切成「更新中」。 */
   refreshing?: boolean
-  /** 快照超过一小时未更新：只做提示，不阻塞。 */
-  stale?: boolean
 }
 
 /** 索引快照 chip：数据从哪来、怎么刷新。侧栏“仓库”分组使用。 */
@@ -65,7 +62,6 @@ export function CaseSnapshotChip({
   onCopy,
   compact = false,
   refreshing = false,
-  stale = false,
 }: CaseSnapshotChipProps) {
   return (
     <Popover>
@@ -83,16 +79,8 @@ export function CaseSnapshotChip({
             aria-hidden="true"
           />
           <span className="min-w-0 truncate">
-            {refreshing
-              ? "更新中…"
-              : `索引快照 · ${formatGeneratedAt(meta.generatedAt)}`}
+            {refreshing ? "更新中…" : "用例索引 · v2"}
           </span>
-          {!refreshing && stale ? (
-            <span
-              className="size-1.5 shrink-0 rounded-full bg-warning"
-              aria-label="快照可能已过期"
-            />
-          ) : null}
           <ChevronDownIcon
             className="ml-auto size-3 shrink-0 text-muted-foreground/60"
             aria-hidden="true"
@@ -105,19 +93,10 @@ export function CaseSnapshotChip({
             label="实例 / 文件"
             value={`${meta.caseCount} / ${meta.fileCount}`}
           />
-          <Fact label="环境" value={meta.env} />
-          <Fact label="pytest" value={meta.pytest} />
-          <Fact
-            label="生成时间"
-            value={formatGeneratedAt(meta.generatedAt)}
-          />
+          <Fact label="来源" value="workspace.get(cases) · v2 瘦投影" />
           <Fact
             label="运行结果"
-            value={meta.hasRun ? "已合并最近一次运行" : "未包含"}
-          />
-          <Fact
-            label="运行范围"
-            value="tests/unit + tests/api（e2e 默认排除）"
+            value="按用例合并账本里最近一次结果"
           />
           <Fact
             label="Git 快照"
@@ -131,18 +110,20 @@ export function CaseSnapshotChip({
         <div className="border-t border-border px-3 py-2">
           <div className="mb-1 text-xs text-muted-foreground/70">数据来源</div>
           <pre className="case-sheet-monospace m-0 rounded border border-border bg-muted/40 px-2 py-1.5 text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/80">
-            {meta.command}
+            autotest-core · workspace.get(cases)
           </pre>
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="text-[11px] text-muted-foreground/60">
-              由 autotest-core 文件监听实时更新
+              文件监听重建后按 workspace.changed 整域重读
             </span>
             <Button
               type="button"
               size="sm"
               variant="outline"
               className="h-[26px] gap-1 px-2 text-xs"
-              onClick={() => onCopy(meta.command, "已复制数据来源")}
+              onClick={() =>
+                onCopy("autotest-core workspace.get(cases)", "已复制数据来源")
+              }
             >
               <ClipboardCopyIcon className="size-3" aria-hidden="true" />
               复制

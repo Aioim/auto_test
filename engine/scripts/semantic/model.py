@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+#: 2: the request carries ``projectRoot``/``cacheDir``; every provider scans the
+#: project instead of the engine package (see ``docs/engine-plugin-solution.md``).
+SCHEMA_VERSION = 2
 
 #: Bump one provider version when its payload shape or derivation changes.
 #: The version participates in every unit's content hash, so the sidecar sees

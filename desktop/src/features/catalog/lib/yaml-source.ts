@@ -1,11 +1,23 @@
 import type { DataGroup, TestBinding } from "../types"
-import { isSecretKey } from "./data-issues"
+// 显式 `.ts`：这个模块要被 `node --experimental-strip-types` 直接跑测试。
+import { isSecretKey } from "./data-issues.ts"
 
 const MASK = "••••••"
 
+/** YAML 的 key 可以是裸词，也可以带引号（`"password": x`）。 */
+const KEY_TEXT = String.raw`"[^"]+"|'[^']+'|[A-Za-z_][\w.-]*`
+
 /** 行内对象 / 数组里的 `key: value` 对，用于遮罩内联凭据。 */
-const INLINE_PAIR =
-  /([A-Za-z_][\w.-]*)\s*:\s*("[^"]*"|'[^']*'|[^,{}[\]\s]+)/g
+const INLINE_PAIR = new RegExp(
+  `(${KEY_TEXT})\\s*:\\s*("[^"]*"|'[^']*'|[^,{}\\[\\]\\s]+)`,
+  "g"
+)
+
+/** 行首 `key:`（可带 `- ` 序列前缀）。 */
+const KEY_LINE = new RegExp(`^(\\s*(?:-\\s+)?)(${KEY_TEXT})(\\s*:\\s*)(.*)$`)
+
+/** 块标量头：`|` / `>`，可带 chomping（`-`/`+`）与缩进指示数字。 */
+const BLOCK_VALUE = /^[|>][+-]?\d*$/
 
 const TOP_LEVEL_KEY = /^[A-Za-z_][\w.-]*\s*:/
 
@@ -140,9 +152,25 @@ export function findGroupRange(
 
   let endIndex = lines.length - 1
   for (let index = startIndex + 1; index < lines.length; index += 1) {
-    if (TOP_LEVEL_KEY.test(lines[index])) {
+    const line = lines[index]
+    if (TOP_LEVEL_KEY.test(line)) {
       endIndex = index - 1
       break
+    }
+    // 顶格注释紧挨着下一个组时，它是下一段的标题（`# 订单组` 后跟 `orders:`），
+    // 不属于当前组。只看「注释块后面确实是下一个组」的情况，组内注释不受影响。
+    if (/^#/.test(line)) {
+      let probe = index
+      while (
+        probe < lines.length &&
+        (/^#/.test(lines[probe]) || lines[probe].trim() === "")
+      ) {
+        probe += 1
+      }
+      if (probe < lines.length && TOP_LEVEL_KEY.test(lines[probe])) {
+        endIndex = index - 1
+        break
+      }
     }
   }
   // 末尾空行不算组内容；高亮和复制都不应该带上一大段空白。
@@ -152,76 +180,91 @@ export function findGroupRange(
   return { start: startIndex + 1, end: endIndex + 1 }
 }
 
+/** 去掉 key 两端的引号（`"password"` → `password`），用于命中凭据表。 */
+function bareKey(keyText: string): string {
+  const quote = keyText[0]
+  if ((quote === '"' || quote === "'") && keyText.length >= 2) {
+    return keyText.slice(1, -1)
+  }
+  return keyText
+}
+
 function maskInlineSecrets(line: string): string {
-  return line.replace(INLINE_PAIR, (full, key: string) =>
-    isSecretKey(key) ? `${key}: ${JSON.stringify(MASK)}` : full
+  return line.replace(INLINE_PAIR, (full, keyText: string) =>
+    isSecretKey(bareKey(keyText)) ? `${keyText}: ${JSON.stringify(MASK)}` : full
   )
 }
 
 function maskYamlLine(line: string): string {
-  if (/^\s*#/.test(line)) return line
+  // 行尾 `\r` 会让 `(.*)$` 匹配不上（`.` 不吃 CR），先摘掉再补回。
+  const cr = line.endsWith("\r") ? "\r" : ""
+  const text = cr ? line.slice(0, -1) : line
+  if (/^\s*#/.test(text)) return line
 
-  const match = line.match(/^(\s*(?:-\s+)?)([A-Za-z_][\w.-]*)\s*:\s*(.*)$/)
-  if (match) {
-    const [, prefix, key, rest] = match
-    if (isSecretKey(key) && rest.trim() && !rest.trim().startsWith("#")) {
-      return `${prefix}${key}: ${JSON.stringify(MASK)}`
-    }
-  }
+  const match = text.match(KEY_LINE)
+  if (!match) return maskInlineSecrets(text) + cr
 
-  return maskInlineSecrets(line)
+  const [, prefix, keyText, , rest] = match
+  if (!isSecretKey(bareKey(keyText))) return maskInlineSecrets(text) + cr
+  if (!rest.trim() || rest.trim().startsWith("#")) return maskInlineSecrets(text) + cr
+  // 块标量（`password: |`）的头行同样换成一个普通标量；正文由 maskYamlSource
+  // 按缩进逐行遮掉，否则头行写着「已遮罩」、正文却是明文。
+  return `${prefix}${keyText}: ${JSON.stringify(MASK)}${cr}`
+}
+
+function leadingSpaces(text: string): number {
+  const match = /^ */.exec(text)
+  return match ? match[0].length : 0
 }
 
 /**
  * 遮罩完整 YAML 源里的明文凭据。
  *
- * 行首 key、嵌套 key、以及 `request_data: { password: "..." }` 这类内联对象
- * 都会被替换；注释行保持原样。`reveal` 为显式「显示原文」。
+ * 行首 key（裸词或带引号）、嵌套 key、`request_data: { password: "..." }`
+ * 这类内联对象、以及 `password: |` 的块标量正文都会被替换；注释行保持原样。
+ * 只替换内容、不增删行：只读视图的行号与 findGroupRange 的范围都依赖行号。
+ * `reveal` 为显式「显示原文」。
  */
 export function maskYamlSource(source: string, reveal: boolean): string {
   if (reveal) return source
-  return source.split("\n").map(maskYamlLine).join("\n")
-}
-
-export type YamlTokenKind =
-  | "plain"
-  | "key"
-  | "string"
-  | "number"
-  | "bool"
-  | "comment"
-  | "punct"
-
-export interface YamlToken {
-  text: string
-  kind: YamlTokenKind
-}
-
-function valueToken(value: string): YamlToken {
-  const trimmed = value.trim()
-  if (/^(true|false|null)$/.test(trimmed)) return { text: value, kind: "bool" }
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return { text: value, kind: "number" }
-  return { text: value, kind: "string" }
-}
-
-/** 简化 YAML 高亮：注释、key、字符串、数字/布尔、标点。 */
-export function tokenizeYamlLine(line: string): YamlToken[] {
-  if (/^\s*#/.test(line)) return [{ text: line, kind: "comment" }]
-
-  const match = line.match(/^(\s*)(-\s+)?([A-Za-z_][\w.-]*):(.*)$/)
-  if (!match) return [{ text: line, kind: "plain" }]
-
-  const [, indent, dash, key, rest] = match
-  const tokens: YamlToken[] = []
-  if (indent) tokens.push({ text: indent, kind: "plain" })
-  if (dash) tokens.push({ text: dash, kind: "punct" })
-  tokens.push({ text: key, kind: "key" })
-  tokens.push({ text: ":", kind: "punct" })
-
-  const rawValue = rest.replace(/^\s+/, "")
-  if (rawValue) {
-    tokens.push({ text: " ", kind: "plain" })
-    tokens.push(valueToken(rawValue))
+  const out: string[] = []
+  // >= 0 表示正在遮一个块标量的正文；值是头部行首缩进，正文必须比它更深。
+  let blockIndent = -1
+  for (const line of source.split("\n")) {
+    const cr = line.endsWith("\r") ? "\r" : ""
+    const text = cr ? line.slice(0, -1) : line
+    const blank = text.trim() === ""
+    const indent = leadingSpaces(text)
+    if (blockIndent >= 0) {
+      if (blank) {
+        out.push(line)
+        continue
+      }
+      if (indent > blockIndent) {
+        out.push(`${" ".repeat(indent)}${MASK}${cr}`)
+        continue
+      }
+      blockIndent = -1
+    }
+    const header = text.match(KEY_LINE)
+    if (
+      header &&
+      isSecretKey(bareKey(header[2])) &&
+      BLOCK_VALUE.test(header[4].trim())
+    ) {
+      blockIndent = leadingSpaces(header[1])
+    }
+    out.push(maskYamlLine(line))
   }
-  return tokens
+  return out.join("\n")
+}
+
+/**
+ * 文件里是否有会被遮罩的明文凭据行。
+ *
+ * 数据页现在默认就是编辑器（读写磁盘原文）；这个函数只用于判断「文件里是否有
+ * 明文凭据」——决定「当前组」只读片段是否提供「显示原文」开关。
+ */
+export function hasPlaintextSecrets(source: string): boolean {
+  return maskYamlSource(source, false) !== source
 }

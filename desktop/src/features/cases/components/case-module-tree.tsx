@@ -3,6 +3,9 @@
  *
  * 节点与计数都来自索引聚合（lib/case-filters.ts 的 treeOf），不写死目录。
  * 保留 WAI-ARIA tree 的 roving tabindex 与方向键行为。
+ *
+ * 文件行可能上万，所以先压平再虚拟滚动：只挂视口内的行，方向键按行号移动、
+ * 滚动后再聚焦，不依赖目标行已经在 DOM 里。
  */
 
 import * as React from "react"
@@ -17,11 +20,12 @@ import {
   PanelLeftOpenIcon,
 } from "lucide-react"
 
-import { moveTreeFocus, treeItemOf } from "@/lib/tree-nav"
+import { rowWindow, nextRowIndex } from "@/lib/row-window"
+import { PaneResizer } from "@/components/pane-resizer"
 import { GitDot } from "../../git/components/git-badge"
 import { gitStateLabel, gitStateTooltip } from "../../git/lib/git-assets"
+import { flattenCaseTree, type CaseTreeRow } from "../lib/case-tree-rows"
 import type { TreeDirNode } from "../types"
-import { PaneResizer } from "@/components/pane-resizer"
 
 export type CaseModuleTreeProps = {
   tree: TreeDirNode[]
@@ -40,6 +44,13 @@ export type CaseModuleTreeProps = {
 const MIN_MODULE_WIDTH = 160
 const MAX_MODULE_WIDTH = 320
 const DEFAULT_MODULE_WIDTH = 196
+
+/** Row height of `min-h-7` + the row's line box; measured once mounted. */
+const DEFAULT_ROW_HEIGHT = 28
+const OVERSCAN = 8
+/** Padding lives in the spacers so row N is exactly at `N * rowHeight`. */
+const PADDING_TOP = 6
+const PADDING_BOTTOM = 8
 
 const rowBase =
   "flex min-h-7 w-full cursor-pointer items-center gap-1.5 rounded px-1.5 text-left text-xs text-muted-foreground select-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
@@ -81,6 +92,16 @@ export function CaseModuleTree({
     onToggleCollapsed()
   }
 
+  const rows = React.useMemo(
+    () => flattenCaseTree(tree, expanded),
+    [tree, expanded]
+  )
+  const indexOfKey = React.useMemo(() => {
+    const map = new Map<string, number>()
+    rows.forEach((row, index) => map.set(row.key, index))
+    return map
+  }, [rows])
+
   // roving tabindex：整棵树只有一个 Tab 停靠点，其余行用方向键到达。
   const [focusPath, setFocusPath] = React.useState<string>(scope ?? "all")
   const [seenScope, setSeenScope] = React.useState<string | null>(scope)
@@ -89,29 +110,122 @@ export function CaseModuleTree({
     setFocusPath(scope ?? "all")
   }
 
-  const rendered = React.useMemo(() => {
-    const paths = new Set<string>(["all"])
-    for (const dir of tree) {
-      paths.add(dir.path)
-      if (expanded.has(dir.path)) {
-        for (const file of dir.files) paths.add(file.path)
-      }
-    }
-    return paths
-  }, [tree, expanded])
-
-  const tabStop = rendered.has(focusPath) ? focusPath : "all"
-  const rowTabIndex = (path: string) => (path === tabStop ? 0 : -1)
-
-  const dirPaths = React.useMemo(
-    () => new Set(tree.map((dir) => dir.path)),
-    [tree]
+  const [viewport, setViewport] = React.useState({ top: 0, height: 0 })
+  const [rowHeight, setRowHeight] = React.useState(DEFAULT_ROW_HEIGHT)
+  const [pendingFocusPath, setPendingFocusPath] = React.useState<string | null>(
+    null
   )
 
+  // 滚动 / 尺寸变化只更新窗口；行高首次渲染后实测，避免 CSS 改动把占位高度算错。
+  React.useEffect(() => {
+    const scroller = treeRef.current
+    if (!scroller) return
+    let frame = 0
+    const sync = () => {
+      frame = 0
+      setViewport((previous) =>
+        previous.top === scroller.scrollTop &&
+        previous.height === scroller.clientHeight
+          ? previous
+          : { top: scroller.scrollTop, height: scroller.clientHeight }
+      )
+      const row = scroller.querySelector<HTMLElement>("[data-tree-row]")
+      const measured = row?.getBoundingClientRect().height ?? 0
+      if (measured > 1) {
+        setRowHeight((previous) =>
+          Math.abs(previous - measured) > 0.5 ? measured : previous
+        )
+      }
+    }
+    frame = window.requestAnimationFrame(sync)
+    const onScroll = () => {
+      if (frame) return
+      frame = window.requestAnimationFrame(sync)
+    }
+    scroller.addEventListener("scroll", onScroll, { passive: true })
+    const observer = new ResizeObserver(sync)
+    observer.observe(scroller)
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame)
+      scroller.removeEventListener("scroll", onScroll)
+      observer.disconnect()
+    }
+    // 收起时滚动区整体卸载，展开后要重新绑定观察者与滚动监听。
+  }, [collapsed])
+
+  const rowCount = rows.length
+  const pendingIndex = pendingFocusPath
+    ? (indexOfKey.get(pendingFocusPath) ?? -1)
+    : -1
+  const { start, end } = rowWindow({
+    total: rowCount,
+    scrollTop: viewport.top,
+    viewportHeight: viewport.height,
+    rowHeight,
+    overscan: OVERSCAN,
+    pendingIndex,
+  })
+  const shown = rows.slice(start, end)
+  const renderedKeys = new Set(shown.map((row) => row.key))
+  const tabStop = renderedKeys.has(focusPath) ? focusPath : (shown[0]?.key ?? "all")
+  const rowTabIndex = (path: string) => (path === tabStop ? 0 : -1)
+
+  const scrollToIndex = React.useCallback(
+    (index: number) => {
+      const scroller = treeRef.current
+      if (!scroller || index < 0) return
+      const top = index * rowHeight
+      const bottom = top + rowHeight
+      if (top < scroller.scrollTop) {
+        scroller.scrollTop = Math.max(0, top - 1)
+      } else if (bottom > scroller.scrollTop + scroller.clientHeight) {
+        scroller.scrollTop = bottom - scroller.clientHeight + 1
+      }
+    },
+    [rowHeight]
+  )
+
+  const focusRow = React.useCallback(
+    (index: number) => {
+      if (index < 0 || index >= rows.length) return
+      scrollToIndex(index)
+      setPendingFocusPath(rows[index].key)
+    },
+    [rows, scrollToIndex]
+  )
+
+  React.useEffect(() => {
+    if (!pendingFocusPath) return
+    const row = treeRef.current?.querySelector<HTMLElement>(
+      `[data-scope="${CSS.escape(pendingFocusPath)}"]`
+    )
+    if (!row) return
+    row.focus()
+    queueMicrotask(() => setPendingFocusPath(null))
+  }, [end, pendingFocusPath, start])
+
+  // 选中范围变化（点击 / 从别处跳转）时把该行滚进视口；虚拟滚动下不能靠
+  // 行是否已挂载来判断。切页刷新时 scope 可能指向已消失的文件，忽略即可。
+  const lastScopedRef = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (!scope) {
+      lastScopedRef.current = null
+      return
+    }
+    if (lastScopedRef.current === scope) return
+    const index = indexOfKey.get(scope)
+    if (index === undefined) return
+    lastScopedRef.current = scope
+    scrollToIndex(index)
+  }, [scope, indexOfKey, scrollToIndex])
+
   const onTreeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const row = treeItemOf(event.target)
-    const path = row?.dataset.scope
-    if (!row || !path) return
+    const target = (event.target as HTMLElement).closest<HTMLElement>(
+      "[data-scope]"
+    )
+    const path = target?.dataset.scope
+    if (!target || !path) return
+    const index = indexOfKey.get(path) ?? -1
 
     if (
       event.key === "ArrowDown" ||
@@ -120,12 +234,11 @@ export function CaseModuleTree({
       event.key === "End"
     ) {
       event.preventDefault()
-      const next = moveTreeFocus(treeRef.current, row, event.key)
-      if (next?.dataset.scope) setFocusPath(next.dataset.scope)
+      focusRow(nextRowIndex(event.key, index, rowCount))
       return
     }
 
-    if (path !== "all" && dirPaths.has(path)) {
+    if (path !== "all" && rows[index]?.kind === "dir") {
       if (event.key === "ArrowRight") {
         event.preventDefault()
         if (!expanded.has(path)) onToggleDir(path)
@@ -143,6 +256,120 @@ export function CaseModuleTree({
       event.preventDefault()
       onSelectScope(path === "all" ? null : path)
     }
+  }
+
+  const renderRow = (row: CaseTreeRow) => {
+    const rowTab = rowTabIndex(row.key)
+    if (row.kind === "all") {
+      return (
+        <div
+          key="all"
+          role="treeitem"
+          tabIndex={rowTab}
+          data-scope="all"
+          data-tree-row="true"
+          aria-level={1}
+          aria-selected={scope === null}
+          onClick={() => onSelectScope(null)}
+          onFocus={() => setFocusPath("all")}
+          title="全部用例（项目相对路径）"
+          className={cn(rowBase, scope === null && rowActive)}
+        >
+          <LayersIcon
+            className="size-3 shrink-0 text-muted-foreground/70"
+            aria-hidden="true"
+          />
+          <span className="truncate">全部用例</span>
+          <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
+            {total}
+          </span>
+        </div>
+      )
+    }
+
+    if (row.kind === "dir") {
+      const dir = row.dir
+      if (!dir) return null
+      return (
+        <div
+          key={row.key}
+          role="treeitem"
+          tabIndex={rowTab}
+          data-scope={row.key}
+          data-tree-row="true"
+          aria-level={1}
+          aria-selected={scope === dir.path}
+          aria-expanded={row.expanded}
+          onClick={() => onSelectScope(dir.path)}
+          onFocus={() => setFocusPath(dir.path)}
+          title={dir.path}
+          className={cn(
+            rowBase,
+            "pl-[10px] font-medium text-foreground/80",
+            scope === dir.path && rowActive
+          )}
+        >
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={`${row.expanded ? "折叠" : "展开"} ${dir.label}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggleDir(dir.path)
+            }}
+            className="grid size-[15px] shrink-0 place-items-center rounded text-muted-foreground/70 hover:bg-border/60 hover:text-foreground"
+          >
+            {row.expanded ? (
+              <ChevronDownIcon className="size-2.5" aria-hidden="true" />
+            ) : (
+              <ChevronRightIcon className="size-2.5" aria-hidden="true" />
+            )}
+          </button>
+          <FolderIcon
+            className="size-3 shrink-0 text-muted-foreground/70"
+            aria-hidden="true"
+          />
+          <span className="truncate">{dir.label}</span>
+          <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
+            {dir.count}
+          </span>
+        </div>
+      )
+    }
+
+    const file = row.file
+    if (!file) return null
+    return (
+      <div
+        key={row.key}
+        role="treeitem"
+        tabIndex={rowTab}
+        data-scope={file.path}
+        data-tree-row="true"
+        aria-level={2}
+        aria-selected={scope === file.path}
+        onClick={() => onSelectScope(file.path)}
+        onFocus={() => setFocusPath(file.path)}
+        title={`${file.path} · ${gitStateLabel(file.git)}`}
+        className={cn(
+          rowBase,
+          "pl-[30px]",
+          scope === file.path && rowActive
+        )}
+      >
+        <FileCodeIcon
+          className="size-3 shrink-0 text-muted-foreground/70"
+          aria-hidden="true"
+        />
+        <span className="truncate">{file.label}</span>
+        <span title={gitStateTooltip(file.git)}>
+          <GitDot state={file.git} />
+        </span>
+        <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
+          {file.count}
+        </span>
+      </div>
+    )
   }
 
   return (
@@ -190,114 +417,25 @@ export function CaseModuleTree({
           </div>
 
           <div
+            ref={treeRef}
             role="tree"
             aria-label="用例模块树"
-            ref={treeRef}
             onKeyDown={onTreeKeyDown}
-            className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-1.5 pb-2"
+            className="min-h-0 flex-1 overflow-y-auto px-1.5"
           >
             <div
-              role="treeitem"
-              tabIndex={rowTabIndex("all")}
-              data-scope="all"
-              aria-level={1}
-              aria-selected={scope === null}
-              onClick={() => onSelectScope(null)}
-              onFocus={() => setFocusPath("all")}
-              title="engine/tests/**"
-              className={cn(rowBase, scope === null && rowActive)}
-            >
-              <LayersIcon
-                className="size-3 shrink-0 text-muted-foreground/70"
-                aria-hidden="true"
-              />
-              <span className="truncate">全部用例</span>
-              <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
-                {total}
-              </span>
-            </div>
-
-            {tree.map((dir) => {
-              const isExpanded = expanded.has(dir.path)
-              return (
-                <React.Fragment key={dir.path}>
-                  <div
-                    role="treeitem"
-                    tabIndex={rowTabIndex(dir.path)}
-                    data-scope={dir.path}
-                    aria-level={1}
-                    aria-selected={scope === dir.path}
-                    aria-expanded={isExpanded}
-                    onClick={() => onSelectScope(dir.path)}
-                    onFocus={() => setFocusPath(dir.path)}
-                    title={dir.path}
-                    className={cn(
-                      rowBase,
-                      "pl-[10px] font-medium text-foreground/80",
-                      scope === dir.path && rowActive
-                    )}
-                  >
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={`${isExpanded ? "折叠" : "展开"} ${dir.label}`}
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        onToggleDir(dir.path)
-                      }}
-                      className="grid size-[15px] shrink-0 place-items-center rounded text-muted-foreground/70 hover:bg-border/60 hover:text-foreground"
-                    >
-                      {isExpanded ? (
-                        <ChevronDownIcon className="size-2.5" aria-hidden="true" />
-                      ) : (
-                        <ChevronRightIcon className="size-2.5" aria-hidden="true" />
-                      )}
-                    </button>
-                    <FolderIcon
-                      className="size-3 shrink-0 text-muted-foreground/70"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{dir.label}</span>
-                    <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
-                      {dir.count}
-                    </span>
-                  </div>
-
-                  {isExpanded
-                    ? dir.files.map((file) => (
-                        <div
-                          key={file.path}
-                          role="treeitem"
-                          tabIndex={rowTabIndex(file.path)}
-                          data-scope={file.path}
-                          aria-level={2}
-                          aria-selected={scope === file.path}
-                          onClick={() => onSelectScope(file.path)}
-                          onFocus={() => setFocusPath(file.path)}
-                          title={`${file.path} · ${gitStateLabel(file.git)}`}
-                          className={cn(
-                            rowBase,
-                            "pl-[30px]",
-                            scope === file.path && rowActive
-                          )}
-                        >
-                          <FileCodeIcon
-                            className="size-3 shrink-0 text-muted-foreground/70"
-                            aria-hidden="true"
-                          />
-                          <span className="truncate">{file.label}</span>
-                          <span title={gitStateTooltip(file.git)}>
-                            <GitDot state={file.git} />
-                          </span>
-                          <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
-                            {file.count}
-                          </span>
-                        </div>
-                      ))
-                    : null}
-                </React.Fragment>
-              )
-            })}
+              aria-hidden="true"
+              style={{ height: start * rowHeight + PADDING_TOP }}
+            />
+            {shown.map(renderRow)}
+            <div
+              aria-hidden="true"
+              style={{
+                height:
+                  (rowCount > end ? (rowCount - end) * rowHeight : 0) +
+                  PADDING_BOTTOM,
+              }}
+            />
           </div>
 
           <PaneResizer

@@ -80,6 +80,10 @@ def test_bindings_of_file_seeds_function_and_class() -> None:
     assert by_name["test_one"]["signature"] == []
     assert by_name["test_two"]["signature"] == []
     assert by_name["test_one"]["testFile"] == "tests/unit/test_sample.py"
+    # The join to data groups needs the marker's own (file, group) arguments.
+    assert by_name["test_param"]["file"] == "demo.yaml"
+    assert by_name["test_param"]["group"] == "g"
+    assert by_name["test_one"]["group"] == "class_g"
 
 
 def test_junit_keys_include_class_variants() -> None:
@@ -194,7 +198,7 @@ def test_all_mode_falls_back_to_per_file_when_one_file_is_broken(tmp_path: Path,
 
     monkeypatch.setattr(semantic_cases, "collect_items", fake_collect)
 
-    units, meta, warnings = semantic_cases.compute(engine, tmp_path, mode="all", options={"paths": ["tests"]})
+    units, meta, warnings = semantic_cases.compute(engine, cache_root=tmp_path, mode="all", options={"paths": ["tests"]})
 
     by_uri = {unit.uri: unit for unit in units}
     assert set(by_uri) == {"tests/test_good.py", "tests/test_bad.py"}
@@ -215,6 +219,6 @@ def test_all_mode_raises_only_when_every_file_fails(tmp_path: Path, monkeypatch)
     monkeypatch.setattr(semantic_cases, "collect_items", fake_collect)
 
     with pytest.raises(semantic_cases.CollectionError) as excinfo:
-        semantic_cases.compute(engine, tmp_path, mode="all", options={"paths": ["tests"]})
+        semantic_cases.compute(engine, cache_root=tmp_path, mode="all", options={"paths": ["tests"]})
 
     assert excinfo.value.code == "E_PARSE"
