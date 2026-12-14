@@ -236,7 +236,9 @@ pub fn run() {
             host::host_run_log,
             host::host_run_start,
             host::host_run_cancel,
-            host::host_run_attachment
+            host::host_run_attachment,
+            host::host_run_list,
+            host::host_run_latest
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

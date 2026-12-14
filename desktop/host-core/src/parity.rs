@@ -933,6 +933,18 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         "run.start"
     );
 
+    // -- run.list / run.latest against the same ledger -----------------------
+    assert_eq!(
+        sidecar.result("run.list", json!({ "limit": 20 })),
+        workspace.recent_runs(20),
+        "run.list"
+    );
+    assert_eq!(
+        sidecar.result("run.latest", json!({})),
+        workspace.latest_run(),
+        "run.latest"
+    );
+
     workspace.close();
 }
 

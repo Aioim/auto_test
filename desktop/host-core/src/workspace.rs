@@ -859,6 +859,45 @@ impl Workspace {
         Ledger::new(&self.project.app_data, self.engine_id()).index(limit.clamp(1, 200), since)
     }
 
+    /// `run.list`: recent ledger runs plus the currently executing run id.
+    pub fn recent_runs(&self, limit: usize) -> Value {
+        let limit = limit.clamp(1, 200);
+        let engine = self.engine_id();
+        let ledger = Ledger::new(&self.project.app_data, engine.clone());
+        let mut runs = if engine.is_empty() {
+            ledger.history(limit, 0)
+        } else {
+            ledger.list(&engine, limit, 0).unwrap_or_default()
+        };
+        for run in runs.iter_mut() {
+            let status = super::run::ui_status(run);
+            run["status"] = json!(status);
+        }
+        let active = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .and_then(|service| service.active_run_id());
+        json!({ "runs": runs, "activeRunId": active })
+    }
+
+    /// `run.latest`: `{run}` for the current engine (or `null`).
+    pub fn latest_run(&self) -> Value {
+        let engine = self.engine_id();
+        let ledger = Ledger::new(&self.project.app_data, engine.clone());
+        let mut run = if engine.is_empty() {
+            ledger.history(1, 0).into_iter().next()
+        } else {
+            ledger.latest(&engine).unwrap_or(None)
+        };
+        if let Some(run) = run.as_mut() {
+            let status = super::run::ui_status(run);
+            run["status"] = json!(status);
+        }
+        json!({ "run": run })
+    }
+
     /// The engine id that scopes trust, analyzer and ledger.
     pub fn engine_id(&self) -> String {
         self.project

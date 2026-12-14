@@ -317,6 +317,15 @@ impl HostState {
                 let since = params.get("since").and_then(Value::as_str);
                 Some(Ok(workspace.runs(limit, since)))
             }
+            "run.list" => {
+                let limit = params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, 200) as usize;
+                Some(Ok(workspace.recent_runs(limit)))
+            }
+            "run.latest" => Some(Ok(workspace.latest_run())),
             "run.import" => {
                 let dir = required_str(params, "dir")?;
                 let format = params.get("format").and_then(Value::as_str);
@@ -740,6 +749,17 @@ pub fn host_run_attachment(
     path: String,
 ) -> Result<Value, HostError> {
     workspace_or_error(&state)?.run_attachment(&run_id, &path)
+}
+
+#[tauri::command]
+pub fn host_run_list(state: State<'_, HostState>, limit: Option<u64>) -> Result<Value, HostError> {
+    Ok(workspace_or_error(&state)?
+        .recent_runs(limit.unwrap_or(20).clamp(1, 200) as usize))
+}
+
+#[tauri::command]
+pub fn host_run_latest(state: State<'_, HostState>) -> Result<Value, HostError> {
+    Ok(workspace_or_error(&state)?.latest_run())
 }
 
 /// Run blocking host work off the UI thread; a Tauri command must never make

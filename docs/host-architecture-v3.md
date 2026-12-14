@@ -125,7 +125,8 @@ Git 状态 / 引擎根回退 / 越界拒绝）。
 `dataRows` / `refreshWorkspace` / `watchStatus` 优先 `invoke("host_workspace_*")`，
 宿主没打开项目或没实现时自动回落到 legacy `rpc`）。命令清单：
 `host_workspace_open/status/get/unit/rows/refresh/delta/data_rows/diagnostics/
-watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_cancel`、`host_run_status`、`host_run_log`、`host_run_attachment`；并用同一个 conformance 假适配器与 Python 做逐字段对拍
+watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_cancel`、
+`host_run_status`、`host_run_log`、`host_run_attachment`、`host_run_list`、`host_run_latest`；并用同一个 conformance 假适配器与 Python 做逐字段对拍
 （cases/data/unit/open/status/data.rows/refresh）。文件变化经 `watch` → `plan` →
 `analyze(files)` 或 `reload_all` 后通过 `rpc:event` 推送 `workspace.changed` /
 `workspace.build`。`workspace.runs` / `run.history` 的账本读写都已由 Rust 承担

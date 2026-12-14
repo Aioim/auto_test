@@ -977,7 +977,7 @@ pub fn run_record_path(app_data: &Path, engine_id: &str, run_id: &str) -> PathBu
     Ledger::new(app_data, engine_id).root().join(engine_id).join(format!("{run_id}.json"))
 }
 
-fn ui_status(run: &Value) -> &'static str {
+pub(crate) fn ui_status(run: &Value) -> &'static str {
     match run.get("state").and_then(Value::as_str).unwrap_or("failed") {
         "running" => "running",
         "succeeded" => "passed",
@@ -2042,6 +2042,23 @@ impl RunService {
             .cases
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = cases;
+    }
+
+    /// Run id currently executing, if any.
+    pub fn active_run_id(&self) -> Option<String> {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()?;
+        let running = matches!(
+            &*active
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            JobState::Running
+        );
+        running.then(|| active.run_id.clone())
     }
 
     fn cases_snapshot(&self) -> Vec<Value> {
