@@ -15,7 +15,7 @@
 //! analyzer is started lazily on the first `get` for an available, trusted kind.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1075,6 +1075,128 @@ impl Workspace {
         })
     }
 
+    /// `project.config.set`: validate roots/engine/interpreter, persist the
+    /// machine-local config, and regenerate the project descriptor.
+    pub fn save_project_config(
+        &self,
+        engine_id: Option<&str>,
+        roots: &[Value],
+        python: Option<Option<String>>,
+    ) -> Result<Value, HostError> {
+        let mut parsed_roots = Vec::with_capacity(roots.len());
+        for (index, item) in roots.iter().enumerate() {
+            let object = item.as_object().ok_or_else(|| {
+                project_invalid(format!("roots[{index}] 必须是对象"), None)
+            })?;
+            parsed_roots.push(super::paths::ProjectRoot {
+                id: object
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                kind: object
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                path: object
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            });
+        }
+        let roots = super::project::validate_roots(&parsed_roots)
+            .map_err(|error| error.to_host_error())?;
+
+        let engine_id = engine_id.filter(|id| !id.trim().is_empty());
+        if let Some(id) = engine_id {
+            let known = self
+                .project
+                .engine
+                .as_ref()
+                .map(|manifest| manifest.id == id)
+                .unwrap_or(false)
+                || super::registry::Registry::new(&self.project.app_data)
+                    .load_engine(id)
+                    .is_ok();
+            if !known {
+                return Err(HostError::new(
+                    "E_ENGINE_NOT_FOUND",
+                    format!("引擎不存在：{id}"),
+                ));
+            }
+        }
+
+        let python = match python {
+            None => super::project_config::PythonChoice(None),
+            Some(None) => super::project_config::PythonChoice(Some(None)),
+            Some(Some(text)) => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    super::project_config::PythonChoice(Some(None))
+                } else {
+                    let candidate = super::appdata::expand_user(&text);
+                    if !candidate.is_file() {
+                        return Err(project_invalid(
+                            format!("解释器不存在：{text}"),
+                            Some("python"),
+                        ));
+                    }
+                    if !looks_executable(&candidate) {
+                        return Err(project_invalid(
+                            format!("不是可执行文件：{text}"),
+                            Some("python"),
+                        ));
+                    }
+                    let resolved = super::paths::canonicalize_lenient(&candidate)
+                        .unwrap_or(candidate);
+                    super::project_config::PythonChoice(Some(Some(
+                        resolved.to_string_lossy().into_owned(),
+                    )))
+                }
+            }
+        };
+
+        let mut store =
+            super::project_config::ProjectConfigStore::new(&self.project.app_data);
+        let config = store.set(
+            &self.project.root,
+            engine_id.map(str::to_string),
+            roots.clone(),
+            python,
+            None,
+        );
+        let target = super::project::write_project_file(
+            &self.project.root,
+            &config.roots,
+            config.engine_id.as_deref(),
+        )
+        .map_err(|_error| {
+            project_invalid(
+                format!(
+                    "写入 {} 失败",
+                    super::project::PROJECT_RELATIVE
+                ),
+                None,
+            )
+        })?;
+        Ok(json!({
+            "schemaVersion": 2,
+            "path": target.to_string_lossy(),
+            "relative": super::project::PROJECT_RELATIVE,
+            "engineId": config.engine_id,
+            "python": config.python,
+            "roots": config.roots.iter().map(|root| json!({
+                "id": root.id,
+                "kind": root.kind,
+                "path": root.path,
+            })).collect::<Vec<_>>(),
+            "updatedAt": config.updated_at,
+            "config": self.project_config_value(),
+        }))
+    }
+
     /// The engine id that scopes trust, analyzer and ledger.
     pub fn engine_id(&self) -> String {
         self.project
@@ -1780,6 +1902,38 @@ impl Workspace {
 
     fn client(&self) -> Result<Option<Arc<super::adapter::AdapterClient>>, HostError> {
         self.start_adapter()
+    }
+}
+
+fn project_invalid(message: String, field: Option<&str>) -> HostError {
+    let mut data = Map::new();
+    data.insert("code".into(), json!("E_PROJECT_INVALID"));
+    data.insert("stage".into(), json!("project"));
+    data.insert("message".into(), json!(message));
+    if let Some(field) = field {
+        data.insert("field".into(), json!(field));
+    }
+    let mut error = HostError::new("E_PROJECT_INVALID", message);
+    error.data = Some(Value::Object(data));
+    error
+}
+
+fn looks_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return matches!(extension.as_str(), "exe" | "com" | "bat" | "cmd");
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 

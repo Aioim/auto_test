@@ -431,7 +431,15 @@ export function saveProjectConfig(options: {
   python?: string | null
   path?: string | null
 }): Promise<SaveProjectConfigResult> {
-  return call<SaveProjectConfigResult>(
+  return hostOrRpc<SaveProjectConfigResult>(
+    "host_project_config_set",
+    {
+      engineId: options.engineId?.trim() ? options.engineId.trim() : null,
+      roots: options.roots,
+      pythonPresent: options.python !== undefined,
+      python: options.python?.trim() || null,
+      path: options.path ?? null,
+    },
     "project.config.set",
     {
       engineId: options.engineId?.trim() ? options.engineId.trim() : null,

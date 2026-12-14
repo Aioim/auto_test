@@ -328,6 +328,27 @@ impl HostState {
             "run.latest" => Some(Ok(workspace.latest_run())),
             "project.roots" => Some(Ok(workspace.project_roots())),
             "project.info" => Some(Ok(workspace.project_info())),
+            "project.config.set" => {
+                if let Some(path) = params.get("path").and_then(Value::as_str) {
+                    let current = workspace.project().root.to_string_lossy();
+                    if path != current {
+                        return None;
+                    }
+                }
+                let engine_id = params.get("engineId").and_then(Value::as_str);
+                let roots = params.get("roots").and_then(Value::as_array)?;
+                let python = if params.get("python").is_some() {
+                    Some(
+                        params
+                            .get("python")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    )
+                } else {
+                    None
+                };
+                Some(workspace.save_project_config(engine_id, roots, python))
+            }
             "run.import" => {
                 let dir = required_str(params, "dir")?;
                 let format = params.get("format").and_then(Value::as_str);
@@ -531,6 +552,29 @@ pub fn host_project_roots(state: State<'_, HostState>) -> Result<Value, HostErro
 #[tauri::command]
 pub fn host_project_info(state: State<'_, HostState>) -> Result<Value, HostError> {
     Ok(workspace_or_error(&state)?.project_info())
+}
+
+#[tauri::command]
+pub fn host_project_config_set(
+    state: State<'_, HostState>,
+    engine_id: Option<String>,
+    roots: Vec<Value>,
+    python_present: bool,
+    python: Option<String>,
+    path: Option<String>,
+) -> Result<Value, HostError> {
+    let workspace = workspace_or_error(&state)?;
+    if let Some(path) = path.as_deref() {
+        let current = workspace.project().root.to_string_lossy();
+        if path != current {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                "project.config.set 只能修改当前打开的项目",
+            ));
+        }
+    }
+    let python = if python_present { Some(python) } else { None };
+    workspace.save_project_config(engine_id.as_deref(), &roots, python)
 }
 
 #[tauri::command]

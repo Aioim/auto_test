@@ -465,6 +465,47 @@ pub fn normalize_root_path(
     })
 }
 
+/// Validate caller-supplied roots with the same rules as the descriptor parser.
+pub fn validate_roots(roots: &[ProjectRoot]) -> Result<Vec<ProjectRoot>, ProjectError> {
+    let path = std::path::Path::new("autotest.project.yaml");
+    let mut seen = std::collections::HashSet::new();
+    let mut normalized = Vec::with_capacity(roots.len());
+    for (index, root) in roots.iter().enumerate() {
+        if !is_valid_root_id(&root.id) {
+            return Err(ProjectError::invalid(
+                format!("roots[{index}].id 非法"),
+                Some(path),
+                Some(&format!("roots[{index}].id")),
+            ));
+        }
+        if !seen.insert(root.id.clone()) {
+            return Err(ProjectError::invalid(
+                format!("根 id 重复：{}", root.id),
+                Some(path),
+                Some(&format!("roots[{index}].id")),
+            ));
+        }
+        if !ROOT_KINDS.contains(&root.kind.as_str()) {
+            return Err(ProjectError::invalid(
+                format!("roots[{index}].kind 非法：{:?}", root.kind),
+                Some(path),
+                Some(&format!("roots[{index}].kind")),
+            ));
+        }
+        let normalized_path = normalize_root_path(
+            Some(&root.path),
+            &format!("roots[{index}].path"),
+            path,
+        )?;
+        normalized.push(ProjectRoot {
+            id: root.id.clone(),
+            kind: root.kind.clone(),
+            path: normalized_path,
+        });
+    }
+    Ok(normalized)
+}
+
 fn is_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'

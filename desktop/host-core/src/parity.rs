@@ -970,6 +970,25 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         "run.latest"
     );
 
+    // -- project.config.set: same store + descriptor result ------------------
+    let roots_value = py_info["project"]["projectFileV2"]["roots"].clone();
+    let py_config = sidecar.result(
+        "project.config.set",
+        json!({ "engineId": "fake-conformance", "roots": roots_value }),
+    );
+    let host_config = workspace
+        .save_project_config(
+            Some("fake-conformance"),
+            roots_value.as_array().expect("roots"),
+            None,
+        )
+        .expect("host config set");
+    assert_eq!(
+        normalized_config(&py_config),
+        normalized_config(&host_config),
+        "project.config.set"
+    );
+
     workspace.close();
 }
 
@@ -1017,6 +1036,18 @@ fn normalized_live(value: &Value) -> Value {
             "durationMs",
         ] {
             map.remove(key);
+        }
+    }
+    value
+}
+
+/// Timestamps differ between two writes; the persisted facts must not.
+fn normalized_config(value: &Value) -> Value {
+    let mut value = value.clone();
+    if let Some(object) = value.as_object_mut() {
+        object.remove("updatedAt");
+        if let Some(config) = object.get_mut("config").and_then(Value::as_object_mut) {
+            config.remove("updatedAt");
         }
     }
     value
