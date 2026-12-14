@@ -1223,6 +1223,7 @@ struct Plan {
     cwd: PathBuf,
     results_dir: Option<PathBuf>,
     env: Vec<(String, String)>,
+    raw_arg: Option<String>,
 }
 
 fn run_error(code: &str, message: impl Into<String>) -> HostError {
@@ -1323,6 +1324,138 @@ fn clean_results(directory: &Path, root: &Path) {
     let _ = std::fs::remove_dir_all(&resolved);
 }
 
+fn pathext() -> Vec<String> {
+    let raw = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    raw.split(';')
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn resolve_executable(name: &str, cwd: &Path) -> Option<PathBuf> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    let direct = Path::new(name);
+    if direct.is_absolute() || name.contains('/') || name.contains('\\') {
+        let candidate = if direct.is_absolute() {
+            direct.to_path_buf()
+        } else {
+            cwd.join(direct)
+        };
+        if candidate.is_file() {
+            return Some(canonicalize_lenient(&candidate).unwrap_or(candidate));
+        }
+    }
+    let local = cwd.join(name);
+    if local.is_file() {
+        return Some(canonicalize_lenient(&local).unwrap_or(local));
+    }
+    #[cfg(windows)]
+    {
+        for suffix in pathext() {
+            let candidate = cwd.join(format!("{name}{suffix}"));
+            if candidate.is_file() {
+                return Some(canonicalize_lenient(&candidate).unwrap_or(candidate));
+            }
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&path) {
+        let candidate = directory.join(name);
+        if candidate.is_file() {
+            return Some(canonicalize_lenient(&candidate).unwrap_or(candidate));
+        }
+        #[cfg(windows)]
+        {
+            for suffix in pathext() {
+                let candidate = directory.join(format!("{name}{suffix}"));
+                if candidate.is_file() {
+                    return Some(canonicalize_lenient(&candidate).unwrap_or(candidate));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn quote_windows_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".to_string();
+    }
+    if !arg
+        .chars()
+        .any(|character| character.is_whitespace() || "\"&|<>^".contains(character))
+    {
+        return arg.to_string();
+    }
+    format!("\"{}\"", arg.replace('"', "\\\""))
+}
+
+fn reject_cmd_metachars(values: &[String]) -> Result<(), HostError> {
+    let bad: Vec<char> = values
+        .iter()
+        .flat_map(|value| value.chars())
+        .filter(|character| "&|<>^%\r\n".contains(*character))
+        .collect();
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(run_error(
+            "E_ENGINE_SCHEMA",
+            format!("参数包含 Windows 命令元字符（{bad:?}），已拒绝"),
+        ))
+    }
+}
+
+/// Resolve `argv[0]` and wrap `.cmd/.bat` files in `cmd /d /s /c`.
+/// Returns the raw command-line suffix needed when a batch wrapper is used.
+fn resolve_command(
+    argv: &mut Vec<String>,
+    cwd: &Path,
+    dynamic: &[String],
+) -> Result<Option<String>, HostError> {
+    let Some(first) = argv.first().cloned() else {
+        return Ok(None);
+    };
+    let Some(resolved) = resolve_executable(&first, cwd) else {
+        return Ok(None);
+    };
+    argv[0] = resolved.to_string_lossy().into_owned();
+    #[cfg(not(windows))]
+    {
+        let _ = dynamic;
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        let extension = resolved
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if extension != "cmd" && extension != "bat" {
+            let _ = dynamic;
+            return Ok(None);
+        }
+        reject_cmd_metachars(dynamic)?;
+        let inner = argv
+            .iter()
+            .map(|item| quote_windows_arg(item))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
+        *argv = vec![
+            comspec,
+            "/d".to_string(),
+            "/s".to_string(),
+            "/c".to_string(),
+            inner.clone(),
+        ];
+        Ok(Some(format!("\"{inner}\"")))
+    }
+}
+
 fn build_plan(
     manifest: &EngineManifest,
     project_root: &Path,
@@ -1375,6 +1508,7 @@ fn build_plan(
         .iter()
         .map(|item| render(item, &base_values, "execution.argv"))
         .collect::<Result<_, _>>()?;
+    let mut dynamic: Vec<String> = Vec::new();
 
     let mut selected: Vec<String> = targets
         .iter()
@@ -1458,6 +1592,7 @@ fn build_plan(
                     )?);
                 }
             }
+            dynamic.extend(selected.iter().cloned());
         }
     } else if !selected.is_empty() {
         return Err(run_error(
@@ -1495,6 +1630,7 @@ fn build_plan(
             continue;
         };
         for single in values {
+            dynamic.push(single.clone());
             for item in &filter.argv {
                 argv.push(render(
                     item,
@@ -1505,6 +1641,7 @@ fn build_plan(
         }
     }
     if let Some(env_label) = env_label.filter(|label| !label.is_empty()) {
+        dynamic.push(env_label.to_string());
         for item in &execution.env_argv {
             argv.push(render(
                 item,
@@ -1519,11 +1656,13 @@ fn build_plan(
             "命令为空：清单声明的 argv 与目标组合后没有任何参数",
         ));
     }
+    let raw_arg = resolve_command(&mut argv, &cwd, &dynamic)?;
     Ok(Plan {
         argv,
         cwd,
         results_dir,
         env: merged_env(&manifest.runtime.env),
+        raw_arg,
     })
 }
 
@@ -1553,7 +1692,7 @@ pub struct RunService {
     app_data: PathBuf,
     manifest: EngineManifest,
     python: String,
-    cases: Vec<Value>,
+    cases: Mutex<Vec<Value>>,
     sink: EventSink,
     adapter: Option<super::supervisor::AdapterSupervisor>,
     active: Mutex<Option<Arc<Job>>>,
@@ -1574,7 +1713,7 @@ impl RunService {
             app_data,
             manifest,
             python,
-            cases,
+            cases: Mutex::new(cases),
             sink,
             adapter,
             active: Mutex::new(None),
@@ -1682,8 +1821,12 @@ impl RunService {
         let run_id = new_run_id();
         let started_at = now_iso8601_ms();
         let mut command = Command::new(&plan.argv[0]);
+        if plan.raw_arg.is_some() {
+            command.args(&plan.argv[1..4]);
+        } else {
+            command.args(&plan.argv[1..]);
+        }
         command
-            .args(&plan.argv[1..])
             .current_dir(&plan.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1694,6 +1837,9 @@ impl RunService {
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
+            if let Some(raw_arg) = &plan.raw_arg {
+                command.raw_arg(raw_arg);
+            }
         }
         let mut child = command
             .spawn()
@@ -1723,7 +1869,7 @@ impl RunService {
             project_root: self.project_root.clone(),
             app_data: self.app_data.clone(),
             manifest: self.manifest.clone(),
-            cases: self.cases.clone(),
+            cases: self.cases_snapshot(),
             sink: self.sink.clone(),
             job: job.clone(),
             run_id,
@@ -1741,6 +1887,23 @@ impl RunService {
             "startedAt": started_at,
             "label": label,
         }))
+    }
+
+    /// Replace the catalog snapshot used by the next run (the workspace calls
+    /// this right before `start`, so edits made since the service was created
+    /// still join correctly).
+    pub fn set_cases(&self, cases: Vec<Value>) {
+        *self
+            .cases
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = cases;
+    }
+
+    fn cases_snapshot(&self) -> Vec<Value> {
+        self.cases
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn cancel(&self, run_id: &str) -> Result<Value, HostError> {
@@ -1807,7 +1970,7 @@ impl RunService {
             manifest: self.manifest.clone(),
             app_data: self.app_data.clone(),
             python: self.python.clone(),
-            cases: self.cases.clone(),
+            cases: self.cases_snapshot(),
             sink: self.sink.clone(),
             job: job.clone(),
             run_id,
@@ -2674,6 +2837,84 @@ authoring:
         assert!(keep_env("PATH"));
         assert!(keep_env("pythonpath"));
         assert!(!keep_env("SECRET_TOKEN"));
+    }
+
+    #[test]
+    fn set_cases_replaces_the_catalog_snapshot() {
+        let base = temp_dir("cases");
+        let service = RunService::new(
+            base.join("project"),
+            base.join("appdata"),
+            manifest(),
+            "python".into(),
+            Vec::new(),
+            None,
+            None,
+        );
+        assert!(service.cases_snapshot().is_empty());
+        service.set_cases(vec![json!({ "key": "pkg#new" })]);
+        assert_eq!(service.cases_snapshot()[0]["key"], "pkg#new");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn runs_a_windows_batch_file_through_cmd() {
+        let base = temp_dir("cmd");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        std::fs::write(
+            project.join("script.py"),
+            r#"import pathlib
+d = pathlib.Path(".autotest/results")
+d.mkdir(parents=True, exist_ok=True)
+(d / "junit.xml").write_text('<testsuite tests="1"><testcase classname="pkg" name="cmd" time="0.01"/></testsuite>')
+print("from batch")
+"#,
+        )
+        .expect("script");
+        std::fs::write(project.join("run.cmd"), "@echo off\r\npython script.py\r\n")
+            .expect("batch");
+        let text = r#"schemaVersion: 2
+id: "cmd-demo"
+kind: "installed"
+protocol: "2.1"
+language: { id: "python", extensions: [".py"] }
+runtime: { kind: "python" }
+execution:
+  mode: "command"
+  argv: ["run.cmd"]
+  results:
+    format: "junit"
+    dir: ".autotest/results"
+authoring:
+  roots:
+    - rootKind: "testCase"
+"#;
+        let manifest =
+            crate::manifest::parse_manifest_text(text, Path::new("autotest.engine.yaml"))
+                .expect("manifest");
+        let service = RunService::new(
+            project,
+            base.join("appdata"),
+            manifest,
+            "python".into(),
+            Vec::new(),
+            None,
+            None,
+        );
+        let started = service
+            .start(&json!({ "label": "cmd", "timeoutSec": 10 }))
+            .expect("start");
+        let run_id = started["runId"].as_str().expect("run id");
+        let status = wait_for(&service, run_id);
+        assert_eq!(status["state"], "succeeded", "{status}");
+        assert_eq!(status["counts"]["total"], 1);
+        let command = status["command"].as_array().expect("command");
+        assert_eq!(command[1], "/d");
+        assert_eq!(command[2], "/s");
+        assert_eq!(command[3], "/c");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn live_manifest(script: &str) -> EngineManifest {

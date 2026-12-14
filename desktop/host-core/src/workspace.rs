@@ -1020,7 +1020,9 @@ impl Workspace {
                 "该引擎的执行模式还不能由宿主运行",
             ));
         }
-        self.run_service()?.start(params)
+        let service = self.run_service()?;
+        service.set_cases(self.index.case_payloads());
+        service.start(params)
     }
 
     /// `run.cancel`: `None` means this run was never started by the host, so the
