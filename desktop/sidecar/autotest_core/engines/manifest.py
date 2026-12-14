@@ -121,7 +121,7 @@ _AUTHORING_KEYS = frozenset({"roots", "validate", "create"})
 _ROOT_KEYS = frozenset({"rootKind", "include", "exclude"})
 _VALIDATE_KEYS = frozenset({"level", "timeoutSec"})
 _CREATE_KEYS = frozenset({"id", "name", "template", "target", "rootKind", "fields"})
-_FIELD_KEYS = frozenset({"name", "type", "required", "default"})
+_FIELD_KEYS = frozenset({"name", "type", "required", "default", "label", "help"})
 _WATCH_KEYS = frozenset({"extensions", "ignore"})
 _INTEGRITY_KEYS = frozenset({"files"})
 
@@ -260,6 +260,8 @@ class CreateField:
     type: str = "string"
     required: bool = False
     default: Any = None
+    label: str | None = None
+    help: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1081,6 +1083,24 @@ def _parse_authoring(value: Any, *, path: Path | None) -> AuthoringSpec:
                             ),
                             required=bool(field_map.get("required", False)),
                             default=field_map.get("default"),
+                            label=(
+                                _string(
+                                    field_map["label"],
+                                    f"{field_path}.label",
+                                    path=path,
+                                )
+                                if field_map.get("label") is not None
+                                else None
+                            ),
+                            help=(
+                                _string(
+                                    field_map["help"],
+                                    f"{field_path}.help",
+                                    path=path,
+                                )
+                                if field_map.get("help") is not None
+                                else None
+                            ),
                         )
                     )
             create.append(
@@ -1423,6 +1443,8 @@ def _describe_create(create: CreateSpec) -> dict[str, Any]:
                 "type": item.type,
                 "required": item.required,
                 **({"default": item.default} if item.default is not None else {}),
+                **({"label": item.label} if item.label else {}),
+                **({"help": item.help} if item.help else {}),
             }
             for item in create.fields
         ],

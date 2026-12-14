@@ -54,6 +54,7 @@ backups/
 
 # ===== 本地临时目录（截图 / 预览脚本 / pytest basetemp）=====
 .tmp/
+_shots/
 pytest-of-*/
 
 # ===== 项目侧缓存（autotest.project.yaml 之外的生成物）=====

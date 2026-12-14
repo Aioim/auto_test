@@ -39,10 +39,13 @@ export type TitleBarAction = {
   controls?: string
   /** 右上角红点，用于通知等未读提示 */
   indicator?: boolean
+  /** 暂不可用：保留按钮位置与 tooltip，但不响应点击 */
+  disabled?: boolean
 }
 
 function TitleBarButton({ action }: { action: TitleBarAction }) {
   const Icon = action.icon
+  const disabled = action.disabled === true
 
   return (
     <Tooltip>
@@ -53,9 +56,10 @@ function TitleBarButton({ action }: { action: TitleBarAction }) {
           size="icon-sm"
           aria-label={action.label}
           aria-pressed={action.active}
+          aria-disabled={disabled || undefined}
           aria-controls={action.controls}
-          onClick={action.onSelect}
-          className={`${WINDOW_TITLEBAR_BUTTON_CLASS} text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground aria-pressed:bg-sidebar-accent aria-pressed:text-foreground`}
+          onClick={disabled ? undefined : action.onSelect}
+          className={`${WINDOW_TITLEBAR_BUTTON_CLASS} text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground aria-pressed:bg-sidebar-accent aria-pressed:text-foreground aria-disabled:opacity-45 aria-disabled:hover:bg-transparent aria-disabled:hover:text-sidebar-foreground/70`}
         >
           <Icon className="size-4" aria-hidden="true" />
           {action.indicator ? (
@@ -68,6 +72,9 @@ function TitleBarButton({ action }: { action: TitleBarAction }) {
       </TooltipTrigger>
       <TooltipContent side="bottom">
         {action.label}
+        {disabled ? (
+          <span className="text-background/70">（当前页面暂不可用）</span>
+        ) : null}
         {action.shortcut ? (
           <kbd
             data-slot="kbd"

@@ -1,9 +1,9 @@
 /**
  * 用例管理页。
  *
- * 数据来自 workspace 的 `workspace.get(cases)` 投影（pytest 收集 + 最近一次运行结果）；
- * 页面只负责
- * 过滤、选择、详情与复制命令。没有模拟执行、没有假分页、没有写文件的入口。
+ * 数据来自 host-core 的 `workspace.get(cases)` 投影（pytest 收集 + 最近一次运行结果）；
+ * 页面负责过滤、选择、源码编辑、新建、单条/批量运行与复制命令。写文件走宿主
+ * authoring 边界，运行结果由运行账本落库。
  */
 
 import * as React from "react"
@@ -43,9 +43,11 @@ import {
   applyCaseFilters,
   countsOf,
   markerOptions,
+  scopeLabelOf,
   skipKindOptions,
   treeOf,
 } from "./lib/case-filters"
+import { allCaseDirKeys } from "./lib/case-tree-rows"
 import { createCaseIndex } from "./lib/case-health"
 import type {
   BoundFilter,
@@ -56,6 +58,8 @@ import type {
 import "./case-page.css"
 
 const PAGE_SIZE = 100
+/** Host enforces the same ceiling; keep large explicit batches out of argv. */
+const MAX_RUN_CASES = 100
 const MODULE_WIDTH_KEY = "case-module-width"
 const MODULE_COLLAPSED_KEY = "case-module-collapsed-v2"
 const MODULE_WIDTH_MIN = 160
@@ -270,7 +274,7 @@ export default function CaseManagementPage({
     readShare(NAV_SHARE_KEY, NAV_SHARE_MIN, NAV_SHARE_MAX)
   )
   const [expanded, setExpanded] = React.useState<Set<string>>(
-    () => new Set(tree.map((dir) => dir.path))
+    () => new Set(allCaseDirKeys(tree))
   )
   // 上一批目录：用来区分「新出现的目录」（默认展开）和「用户折叠过的目录」（保持折叠）。
   const knownDirs = React.useRef<Set<string> | null>(null)
@@ -278,7 +282,7 @@ export default function CaseManagementPage({
   // 刷新快照后目录集合会变：新目录并入展开集合，已删除目录的 key 一并清掉，
   // 否则 Set 只增不减，用户折叠过的目录也会在下次刷新时被误展开。
   React.useEffect(() => {
-    const paths = new Set(tree.map((dir) => dir.path))
+    const paths = new Set(allCaseDirKeys(tree))
     const before = knownDirs.current
     knownDirs.current = paths
     setExpanded((prev) => {
@@ -468,12 +472,7 @@ export default function CaseManagementPage({
 
   const scopeLabel = React.useMemo(() => {
     if (!filters.scope) return "全部用例"
-    for (const dir of tree) {
-      if (dir.path === filters.scope) return dir.label
-      const file = dir.files.find((entry) => entry.path === filters.scope)
-      if (file) return file.label
-    }
-    return filters.scope
+    return scopeLabelOf(tree, filters.scope)
   }, [filters.scope, tree])
 
   const contextLabel = activeCase ? activeCase.displayTitle : scopeLabel
@@ -721,7 +720,7 @@ export default function CaseManagementPage({
     if (filters.tab === "business") {
       return {
         title: "没有带业务标签的用例",
-        hint: "给用例补 allure feature/story 后，会出现在这里；当前索引里只有 17 条业务模板。",
+        hint: "给用例补 allure feature/story 后，会出现在这里；分类只说明索引里能证明的标签，不代表业务覆盖。",
         actionLabel: "查看全部用例",
         onAction: clearAll,
       }
@@ -729,7 +728,7 @@ export default function CaseManagementPage({
     if (filters.tab === "sample") {
       return {
         title: "没有示例用例",
-        hint: "e2e 目录下没有未标记 feature/story 的演示用例。",
+        hint: "当前范围没有“属于 E2E、且没有 feature/story”的示例用例。",
         actionLabel: "查看全部用例",
         onAction: clearAll,
       }
@@ -737,7 +736,7 @@ export default function CaseManagementPage({
     if (filters.tab === "framework") {
       return {
         title: "没有框架自测用例",
-        hint: "当前范围没有 unit 或 API Client 离线测试。",
+        hint: "当前范围没有“未标记业务标签、且不属于 E2E”的其余用例。",
         actionLabel: "查看全部用例",
         onAction: clearAll,
       }
@@ -766,8 +765,16 @@ export default function CaseManagementPage({
   const selectScope = (path: string | null) => {
     applyFilters({ scope: path })
     if (path) {
-      const dir = path.split("/").slice(0, 2).join("/")
-      setExpanded((prev) => new Set(prev).add(dir))
+      // Selecting a nested file/dir expands every ancestor directory so the
+      // target row is actually visible in the tree.
+      const segments = path.split("/")
+      setExpanded((prev) => {
+        const next = new Set(prev)
+        for (let index = 1; index <= segments.length; index += 1) {
+          next.add(segments.slice(0, index).join("/"))
+        }
+        return next
+      })
     }
   }
 
@@ -838,7 +845,7 @@ export default function CaseManagementPage({
     })
   }
 
-  // 「运行选中」走 sidecar 的 run.start：结果由运行账本落库，运行中心随事件刷新。
+  // 「运行选中」走宿主的 run.start：结果由运行账本落库，运行中心随事件刷新。
   const runController = useRunController({
     onFinished: (finished) => {
       const counts = finished.counts ?? {}
@@ -852,6 +859,13 @@ export default function CaseManagementPage({
   const runSelection = React.useCallback(() => {
     if (!checkedCases.length) {
       notify("请先勾选用例", "warn")
+      return
+    }
+    if (checkedCases.length > MAX_RUN_CASES) {
+      notify(
+        `一次最多运行 ${MAX_RUN_CASES} 条用例，当前选中 ${checkedCases.length} 条；请缩小筛选范围后分批运行`,
+        "warn"
+      )
       return
     }
     if (workspaceState.available?.run === false) {
@@ -1211,6 +1225,7 @@ export default function CaseManagementPage({
             <div className="flex min-h-0 flex-1">
               <CaseModuleTree
                 tree={tree}
+                roots={caseRoots}
                 total={counts.all}
                 scope={filters.scope}
                 expanded={expanded}

@@ -5,8 +5,8 @@
  * （见 `AppSidebar` 的“仓库”分组）：它们描述的是仓库与索引的现状，不属于
  * 当前页面的操作。页头因此只留身份（标题）与工具栏（tabs / 搜索 / 筛选 / 排序）。
  *
- * 没有分支切换/导入/新建：这些入口都需要写 Git 或写文件，当前没有 sidecar，
- * 留着只能变成 toast。
+ * 新建入口由工具栏/空态负责，真正的写入走宿主 authoring；分支切换、导入和
+ * PR 流程仍不在页头。
  */
 
 import * as React from "react"
@@ -93,7 +93,7 @@ export function CaseSnapshotChip({
             label="实例 / 文件"
             value={`${meta.caseCount} / ${meta.fileCount}`}
           />
-          <Fact label="来源" value="workspace.get(cases) · v2 瘦投影" />
+          <Fact label="来源" value="host-core · workspace.get(cases) · v2 瘦投影" />
           <Fact
             label="运行结果"
             value="按用例合并账本里最近一次结果"
@@ -110,7 +110,7 @@ export function CaseSnapshotChip({
         <div className="border-t border-border px-3 py-2">
           <div className="mb-1 text-xs text-muted-foreground/70">数据来源</div>
           <pre className="case-sheet-monospace m-0 rounded border border-border bg-muted/40 px-2 py-1.5 text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/80">
-            autotest-core · workspace.get(cases)
+            host-core · workspace.get(cases)
           </pre>
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="text-[11px] text-muted-foreground/60">
@@ -122,7 +122,7 @@ export function CaseSnapshotChip({
               variant="outline"
               className="h-[26px] gap-1 px-2 text-xs"
               onClick={() =>
-                onCopy("autotest-core workspace.get(cases)", "已复制数据来源")
+                onCopy("host-core workspace.get(cases)", "已复制数据来源")
               }
             >
               <ClipboardCopyIcon className="size-3" aria-hidden="true" />

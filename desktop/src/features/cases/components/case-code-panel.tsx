@@ -24,7 +24,11 @@ import { PaneTool } from "@/components/pane-tool"
 
 import { CodeEditor } from "@/features/editing/components/code-editor"
 import { CodeViewer } from "@/features/editing/components/code-viewer"
-import { openExternally } from "@/features/editing/client"
+import {
+  openExternally,
+  validateCase,
+  type EditDiagnostic,
+} from "@/features/editing/client"
 import { useProjectProfile } from "@/features/editing/use-project-profile"
 import { canEdit } from "@/lib/engine-profile"
 import { useWorkspaceState } from "@/features/workspace/store"
@@ -32,6 +36,7 @@ import { useFileSource } from "@/features/workspace/use-file-source"
 
 import { definitionKey } from "../lib/case-health"
 import { caseSourceFromText } from "../lib/case-source"
+import { validationSummary } from "../lib/case-validation"
 import type { CaseItem } from "../types"
 
 export type CaseCodePanelProps = {
@@ -71,13 +76,35 @@ export function CaseCodePanel({
   )
   const [scope, setScope] = React.useState<"case" | "file">("file")
   const [wrap, setWrap] = React.useState(true)
+  const [diagnostics, setDiagnostics] = React.useState<EditDiagnostic[]>([])
+  const validationSeq = React.useRef(0)
+  const activeFile = item?.file ?? null
   const { profile } = useProjectProfile()
   const [locateTick, setLocateTick] = React.useState(0)
   // 稳定回调：编辑器是 React.memo，否则面板每次渲染都会让它重渲染。
   const reloadSource = fileSource.reload
+  React.useEffect(() => {
+    // A diagnostic belongs to one file. Switching files must not leave the
+    // previous file's syntax error on screen.
+    validationSeq.current += 1
+    setDiagnostics([])
+  }, [activeFile])
   const handleSaved = React.useCallback(() => {
     reloadSource()
-  }, [reloadSource])
+    if (!activeFile) return
+    const seq = ++validationSeq.current
+    void validateCase(activeFile, undefined, { level: "syntax" })
+      .then((result) => {
+        if (seq !== validationSeq.current) return
+        setDiagnostics(result.diagnostics ?? [])
+      })
+      .catch(() => {
+        if (seq !== validationSeq.current) return
+        // Validation is advisory; a transient adapter failure must not make a
+        // successful save look like a failed write.
+        setDiagnostics([])
+      })
+  }, [reloadSource, activeFile])
   const handleFlushError = React.useCallback(
     (reason: unknown, path: string) => {
       onNotify?.(
@@ -110,11 +137,11 @@ export function CaseCodePanel({
 
   const visibleText = source?.body ?? ""
   const firstLine = source?.start ?? 1
+  const summary = validationSummary(diagnostics)
 
   const copySnippet = () => {
     if (!source) {
-      const snippet = [...item.decorators, ...item.defLine].join("\n")
-      onCopy(snippet, "已复制函数头（索引未收录完整源码）")
+      onNotify?.("源码尚未读取完成，无法复制当前用例", "warn")
       return
     }
     onCopy(source.body, `已复制用例源码（第 ${source.start}–${source.end} 行）`)
@@ -123,8 +150,7 @@ export function CaseCodePanel({
   const copyWholeFile = () => {
     const text = fileSource.content?.text
     if (text === undefined) {
-      const snippet = [...item.decorators, ...item.defLine].join("\n")
-      onCopy(snippet, "已复制函数头（索引未收录完整源码）")
+      onNotify?.("源码尚未读取完成，无法复制整个文件", "warn")
       return
     }
     onCopy(text, "已复制完整文件")
@@ -226,6 +252,27 @@ export function CaseCodePanel({
         </div>
       </div>
 
+      {diagnostics.length > 0 ? (
+        <div
+          role="status"
+          className="flex-none border-b border-warning-border bg-warning-soft px-3 py-1.5 text-[11px] leading-relaxed text-warning"
+        >
+          <div className="font-medium">
+            已保存，但语法校验发现 {diagnostics.length} 个问题
+          </div>
+          <ul className="mt-0.5 m-0 list-disc space-y-0.5 pl-4">
+            {summary.shown.map((diagnostic) => (
+              <li key={diagnostic.key}>{diagnostic.text}</li>
+            ))}
+          </ul>
+          {summary.hidden > 0 ? (
+            <div className="mt-0.5 text-warning/80">
+              还有 {summary.hidden} 个问题未展示
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           className={scope === "file" ? "flex min-h-0 flex-1 flex-col" : "hidden"}
@@ -278,14 +325,6 @@ export function CaseCodePanel({
           ) : (
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-4 py-3">
               <div className="text-xs text-muted-foreground">正在读取完整源码…</div>
-              <pre className="case-sheet-monospace m-0 rounded border border-border bg-muted/30 px-2 py-1.5 text-[11px] leading-[1.7] whitespace-pre-wrap text-foreground/85">
-                {[...item.decorators, ...item.defLine]
-                  .map(
-                    (line, offset) =>
-                      `${Math.max(1, item.line - item.decorators.length) + offset}  ${line}`
-                  )
-                  .join("\n")}
-              </pre>
             </div>
           )}
         </div>

@@ -262,6 +262,10 @@ struct RawCreateField {
     required: bool,
     #[serde(rename = "default", default)]
     default: Option<Yaml>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    help: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -437,6 +441,8 @@ pub struct CreateField {
     pub type_name: String,
     pub required: bool,
     pub default: Option<Value>,
+    pub label: Option<String>,
+    pub help: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -796,6 +802,12 @@ impl EngineManifest {
                         if let Some(default) = &field.default {
                             map.insert("default".into(), default.clone());
                         }
+                        if let Some(label) = &field.label {
+                            map.insert("label".into(), json!(label));
+                        }
+                        if let Some(help) = &field.help {
+                            map.insert("help".into(), json!(help));
+                        }
                         Value::Object(map)
                     }).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
@@ -1064,6 +1076,8 @@ fn validate_manifest(raw: RawManifest, path: &Path) -> Result<EngineManifest, Ma
                         type_name: item.type_name.clone(),
                         required: item.required,
                         default: item.default.as_ref().map(yaml_to_json),
+                        label: item.label.clone(),
+                        help: item.help.clone(),
                     });
                 }
                 create.push(CreateSpec {

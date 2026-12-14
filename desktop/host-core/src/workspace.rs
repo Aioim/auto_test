@@ -280,14 +280,45 @@ fn slim_case(case: &Value, prefix: &str) -> Value {
             slim.insert("line".into(), json!(line));
         }
     }
-    if let Some(tags) = case
-        .get("traits")
-        .and_then(|traits| traits.get("tags"))
-        .and_then(Value::as_array)
+    if let Some(end_line) = case
+        .get("locator")
+        .and_then(|locator| locator.get("endLine"))
+        .and_then(Value::as_i64)
     {
-        let tags: Vec<&str> = tags.iter().filter_map(Value::as_str).collect();
-        if !tags.is_empty() {
-            slim.insert("tags".into(), json!(tags));
+        if end_line > 0
+            && case
+                .get("locator")
+                .and_then(|locator| locator.get("line"))
+                .and_then(Value::as_i64)
+                .is_some_and(|line| line > 0 && end_line > line)
+        {
+            slim.insert("endLine".into(), json!(end_line));
+        }
+    }
+    if let Some(traits) = case.get("traits").and_then(Value::as_object) {
+        for field in ["feature", "story", "severity", "doc"] {
+            if let Some(value) = traits.get(field).and_then(Value::as_str) {
+                if !value.is_empty() {
+                    slim.insert(field.into(), json!(value));
+                }
+            }
+        }
+        if let Some(skip) = traits.get("skip") {
+            if skip.is_object() {
+                slim.insert("skip".into(), skip.clone());
+            }
+        }
+        if let Some(fixtures) = traits.get("fixtures").and_then(Value::as_array) {
+            let fixtures: Vec<&str> = fixtures.iter().filter_map(Value::as_str).collect();
+            if !fixtures.is_empty() {
+                slim.insert("fixtures".into(), json!(fixtures));
+            }
+        }
+        if let Some(tags) = traits.get("tags").and_then(Value::as_array) {
+            let tags: Vec<&str> = tags.iter().filter_map(Value::as_str).collect();
+            if !tags.is_empty() {
+                slim.insert("tags".into(), json!(tags));
+            }
         }
     }
     if let Some(target) = case.get("runTarget").and_then(Value::as_str) {
@@ -963,7 +994,11 @@ impl Workspace {
         });
         let project_roots: Vec<&super::paths::RootRule> =
             self.project.policy.project_rules().collect();
-        let warnings = if trusted {
+        // "Untrusted" only describes a bound engine. A project without an
+        // engine is read-only for a different reason (no binding), which the
+        // binding card already explains; reporting it as untrusted would blame
+        // the wrong thing.
+        let warnings = if trusted || manifest.is_none() {
             Vec::new()
         } else {
             let reasons = if self.project.trust.reasons.is_empty() {
@@ -1369,7 +1404,7 @@ impl Workspace {
         let valid = checks
             .iter()
             .all(|check| check.get("status").and_then(Value::as_str) != Some("error"));
-        if !self.project.trust.ok {
+        if manifest.is_some() && !self.project.trust.ok {
             warnings.push("引擎未受信任".to_string());
         }
         json!({
@@ -1433,6 +1468,12 @@ impl Workspace {
                         map.insert("required".into(), json!(field.required));
                         if let Some(default) = &field.default {
                             map.insert("default".into(), default.clone());
+                        }
+                        if let Some(label) = &field.label {
+                            map.insert("label".into(), json!(label));
+                        }
+                        if let Some(help) = &field.help {
+                            map.insert("help".into(), json!(help));
                         }
                         Value::Object(map)
                     })
@@ -1500,6 +1541,11 @@ impl Workspace {
                 values.insert(key.clone(), value.to_string());
             } else if value.is_number() {
                 values.insert(key.clone(), value.to_string());
+            } else {
+                return Err(HostError::new(
+                    "E_VALIDATION",
+                    format!("模板字段 {key} 必须是字符串或数字"),
+                ));
             }
         }
         for field in &template.fields {
@@ -1518,25 +1564,32 @@ impl Workspace {
                     format!("缺少模板字段：{}", field.name),
                 ));
             }
+            // Optional fields participate in target/template rendering too;
+            // an absent value is an empty string, never a leftover placeholder.
+            values.entry(field.name.clone()).or_insert_with(String::new);
         }
         let title = values
             .get("title")
+            .filter(|value| !value.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| template.name.clone());
-        let name = values.get("name").cloned().unwrap_or_else(|| {
-            let slug = slug(&title);
-            if slug.is_empty() {
-                "case".to_string()
-            } else {
-                slug
-            }
-        });
-        values
-            .entry("title".into())
-            .or_insert_with(|| title.clone());
-        values.entry("name".into()).or_insert_with(|| name.clone());
+        let name = values
+            .get("name")
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| {
+                let slug = slug(&title);
+                if slug.is_empty() {
+                    "case".to_string()
+                } else {
+                    slug
+                }
+            });
+        values.insert("title".into(), title);
+        values.insert("name".into(), name);
         let target_text = target.unwrap_or(&template.target);
-        let relative = render(target_text, &values);
+        let relative = render_target(target_text, &values)
+            .map_err(|message| HostError::new("E_VALIDATION", message))?;
         let candidates: Vec<_> = self
             .project
             .policy
@@ -1544,7 +1597,15 @@ impl Workspace {
             .filter(|rule| rule.kind == template.root_kind)
             .collect();
         let root_id = match root_id {
-            Some(root_id) => root_id.to_string(),
+            Some(root_id) => {
+                if !candidates.iter().any(|rule| rule.id == root_id) {
+                    return Err(HostError::new(
+                        "E_NOT_AUTHORABLE",
+                        format!("根 {root_id} 不是模板声明的 {} 根", template.root_kind),
+                    ));
+                }
+                root_id.to_string()
+            }
             None => match candidates.len() {
                 0 => {
                     return Err(HostError::new(
@@ -1588,7 +1649,42 @@ impl Workspace {
                 format!("模板文件不可读：{}（{error}）", template.template),
             )
         })?;
-        let payload = render(&source, &values);
+        let payload = render_template(&source, &values);
+        let project_path = self
+            .project
+            .policy
+            .project_relative(&resolved.root_id, &resolved.relative)
+            .replace('\\', "/");
+        if manifest.has("validate") && manifest.authoring.validate_level != "none" {
+            let validation = self.case_validate(
+                &project_path,
+                Some(&payload),
+                Some(&manifest.authoring.validate_level),
+                Some(&resolved.root_id),
+            )?;
+            let diagnostics = validation
+                .get("diagnostics")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(error) = diagnostics.iter().find(|diagnostic| {
+                diagnostic.get("severity").and_then(Value::as_str) == Some("error")
+            }) {
+                let message = error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("生成内容未通过校验");
+                let line = error.get("line").and_then(Value::as_i64).unwrap_or(0);
+                let column = error.get("column").and_then(Value::as_i64).unwrap_or(0);
+                return Err(HostError::new(
+                    "E_VALIDATION",
+                    format!("生成的用例未通过校验：第 {line} 行第 {column} 列：{message}"),
+                )
+                .with_detail(
+                    serde_json::to_string(&diagnostics).unwrap_or_else(|_| "[]".to_string()),
+                ));
+            }
+        }
         let payload = self.project.fs_write_text(
             Some(&resolved.root_id),
             &resolved.relative,
@@ -1596,11 +1692,6 @@ impl Workspace {
             None,
             false,
         )?;
-        let project_path = self
-            .project
-            .policy
-            .project_relative(&resolved.root_id, &resolved.relative)
-            .replace('\\', "/");
         Ok(json!({
             "schemaVersion": 2,
             "rootId": resolved.root_id,
@@ -1668,10 +1759,13 @@ impl Workspace {
         let Some(client) = self.client()? else {
             return Err(HostError::new("E_NO_PROVIDER", "引擎适配器不可用"));
         };
+        let timeout = Duration::try_from_secs_f64(manifest.authoring.validate_timeout_sec)
+            .unwrap_or_else(|_| Duration::from_secs(10));
         let response = client
-            .call(
+            .request(
                 "validate",
                 json!({ "files": [{ "uri": uri, "text": text }], "level": level }),
+                timeout,
             )
             .map_err(adapter_error)?;
         let diagnostics = response
@@ -1679,8 +1773,11 @@ impl Workspace {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let ok = !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.get("severity").and_then(Value::as_str) == Some("error"));
         Ok(json!({
-            "ok": diagnostics.is_empty(),
+            "ok": ok,
             "level": level,
             "path": uri,
             "diagnostics": diagnostics,
@@ -2587,10 +2684,74 @@ impl Workspace {
     }
 }
 
-fn render(template: &str, values: &BTreeMap<String, String>) -> String {
-    let mut rendered = template.to_string();
-    for (key, value) in values {
-        rendered = rendered.replace(&format!("{{{key}}}"), value);
+/// Render a target path. Every placeholder is required: an unresolved
+/// placeholder must fail instead of producing a path with braces in it.
+fn render_target(template: &str, values: &BTreeMap<String, String>) -> Result<String, String> {
+    let mut rendered = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        rendered.push_str(&rest[..open]);
+        if rest[open..].starts_with("{{") {
+            return Err("目标路径不支持 {{...}} 占位符".to_string());
+        }
+        let body = &rest[open + 1..];
+        let Some(close) = body.find('}') else {
+            return Err("目标路径含有未闭合的占位符".to_string());
+        };
+        let key = &body[..close];
+        let Some(value) = values.get(key) else {
+            return Err(format!("目标路径残留未知占位符 {{{key}}}"));
+        };
+        rendered.push_str(value);
+        rest = &body[close + 1..];
+    }
+    if rest.contains('}') {
+        return Err("目标路径含有未闭合的占位符".to_string());
+    }
+    rendered.push_str(rest);
+    Ok(rendered)
+}
+
+/// Render a code template in one pass.
+///
+/// ``{field}`` inserts the raw value; ``{{field}}`` inserts a JSON string
+/// literal (valid Python) including its quotes. Braces that do not name a
+/// provided field are left alone so ordinary code blocks keep working. The
+/// single pass is important: a user value containing ``{other}`` must not be
+/// interpreted a second time.
+fn render_template(template: &str, values: &BTreeMap<String, String>) -> String {
+    let mut rendered = String::with_capacity(template.len());
+    let bytes = template.as_bytes();
+    let mut index = 0;
+    while index < template.len() {
+        if bytes[index] == b'{' {
+            if index + 1 < template.len() && bytes[index + 1] == b'{' {
+                if let Some(relative) = template[index + 2..].find("}}") {
+                    let end = index + 2 + relative;
+                    let key = &template[index + 2..end];
+                    if let Some(value) = values.get(key) {
+                        if let Ok(literal) = serde_json::to_string(value) {
+                            rendered.push_str(&literal);
+                            index = end + 2;
+                            continue;
+                        }
+                    }
+                }
+            } else if let Some(relative) = template[index + 1..].find('}') {
+                let end = index + 1 + relative;
+                let key = &template[index + 1..end];
+                if let Some(value) = values.get(key) {
+                    rendered.push_str(value);
+                    index = end + 1;
+                    continue;
+                }
+            }
+        }
+        let Some(character) = template[index..].chars().next() else {
+            break;
+        };
+        rendered.push(character);
+        index += character.len_utf8();
     }
     rendered
 }
@@ -3121,6 +3282,27 @@ mod tests {
     use crate::project::{write_project_file, ProjectRoot};
     use crate::state::HostProject;
 
+    #[test]
+    fn an_unbound_project_does_not_claim_the_engine_is_untrusted() {
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-summary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).expect("create temp dir");
+        let project =
+            HostProject::open_read_only(&base, &base.join("appdata")).expect("read-only open");
+        let workspace = Workspace::new(Arc::new(project), None);
+        let summary = workspace.project_summary();
+        assert!(summary["engine"].is_null());
+        // No engine means read-only; it is not an "untrusted engine" warning.
+        assert_eq!(summary["warnings"], json!([]));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     fn case_unit(uri: &str, cases: Value) -> UnitRecord {
         UnitRecord {
             kind: "cases",
@@ -3153,6 +3335,66 @@ mod tests {
         assert!(unit["payload"]["cases"][0].get("title").is_none());
         assert_eq!(projection["version"], "v1");
         assert_eq!(projection["unchanged"], false);
+    }
+
+    #[test]
+    fn case_projection_keeps_metadata_and_the_full_definition_range() {
+        let index = WorkspaceIndex::default();
+        index.replace_all(
+            "cases",
+            vec![case_unit(
+                "file:tests/test_a.py",
+                json!([{
+                    "key": "tests/test_a.py::test_meta",
+                    "title": "创建用户",
+                    "locator": { "uri": "tests/test_a.py", "line": 3, "endLine": 11 },
+                    "traits": {
+                        "tags": ["smoke"],
+                        "feature": "登录",
+                        "story": "账号",
+                        "severity": "critical",
+                        "doc": "创建用户",
+                        "skip": { "reason": "缺少 API 环境", "source": "skipif" },
+                        "fixtures": ["client", "db"],
+                        "decorators": ["@pytest.mark.smoke"],
+                        "signature": "()",
+                        "defLine": ["def test_meta():"],
+                    },
+                }]),
+            )],
+        );
+        let projection = index.projection("cases", None);
+        let case = &projection["units"][0]["payload"]["cases"][0];
+        assert_eq!(case["line"], 3);
+        assert_eq!(case["endLine"], 11);
+        assert_eq!(case["feature"], "登录");
+        assert_eq!(case["story"], "账号");
+        assert_eq!(case["severity"], "critical");
+        assert_eq!(case["doc"], "创建用户");
+        assert_eq!(case["skip"]["reason"], "缺少 API 环境");
+        assert_eq!(case["fixtures"][1], "db");
+        assert_eq!(case["tags"][0], "smoke");
+        // Source details stay in `workspace.unit`; the summary is for list/filter.
+        assert!(case.get("decorators").is_none());
+        assert!(case.get("defLine").is_none());
+    }
+
+    #[test]
+    fn create_renderer_escapes_quoted_values_in_one_pass() {
+        let mut values = BTreeMap::new();
+        values.insert("module".to_string(), "api".to_string());
+        values.insert("name".to_string(), "add_user".to_string());
+        values.insert("title".to_string(), "a\"b {module}".to_string());
+        let rendered = render_template("def test_{name}():\n    {{title}}\n", &values);
+        assert_eq!(rendered, "def test_add_user():\n    \"a\\\"b {module}\"\n");
+        assert_eq!(
+            render_target("{module}/test_{name}.py", &values).expect("target"),
+            "api/test_add_user.py"
+        );
+        assert_eq!(
+            render_target("tests/test_{missing}.py", &values).expect_err("missing"),
+            "目标路径残留未知占位符 {missing}"
+        );
     }
 
     #[test]
@@ -3368,6 +3610,78 @@ authoring:
     }
 
     #[test]
+    fn case_create_renders_escaped_values_and_validates_before_writing() {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-create-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let project = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(project.join("tests")).expect("tests");
+        std::fs::create_dir_all(&app_data).expect("appdata");
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("engine");
+        let engine =
+            crate::paths::simplify_path(engine.canonicalize().unwrap_or_else(|_| engine.clone()));
+        if crate::python::resolve_python(&project, Some(&engine)).is_none() {
+            eprintln!("skip: python unavailable");
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        write_project_file(
+            &project,
+            &[ProjectRoot {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            Some("builtin-pytest"),
+        )
+        .expect("project file");
+        let manifest = crate::manifest::load_manifest(&engine).expect("manifest");
+        crate::trust::EngineTrust::new(&app_data)
+            .trust(&manifest, crate::trust::TrustScope::Installed, "test")
+            .expect("trust");
+        let host =
+            Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
+        assert!(host.trust.ok);
+        let workspace = Workspace::new(host, None);
+        let fields = json!({
+            "module": "api",
+            "name": "quoted",
+            "title": "含 \"引号\" 与 {module}",
+        });
+        let fields = fields.as_object().expect("fields").clone();
+        let created = workspace
+            .case_create("pytest-case", &fields, None, Some("tests"))
+            .expect("create");
+        assert_eq!(created["path"], "tests/api/test_quoted.py");
+        let text = std::fs::read_to_string(project.join("tests/api/test_quoted.py"))
+            .expect("created case");
+        assert!(text.contains("import pytest"));
+        assert!(!text.contains("allure"));
+        assert!(text.contains("含 \\\"引号\\\" 与 {module}"));
+
+        let bad = json!({
+            "module": "api",
+            "name": "bad name",
+            "title": "x",
+        });
+        let bad = bad.as_object().expect("bad fields").clone();
+        let error = workspace
+            .case_create("pytest-case", &bad, None, Some("tests"))
+            .expect_err("invalid python must be rejected");
+        assert_eq!(error.code, "E_VALIDATION");
+        assert!(!project.join("tests/api/test_bad name.py").exists());
+        drop(workspace);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn case_templates_reflect_the_builtin_manifest() {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let base = std::env::temp_dir().join(format!(
@@ -3406,6 +3720,19 @@ authoring:
             .any(
                 |template| template["id"] == "pytest-case" && template["roots"][0]["id"] == "tests"
             ));
+        let field_names: Vec<&str> = templates["templates"][0]["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .filter_map(|field| field["name"].as_str())
+            .collect();
+        assert_eq!(field_names, ["module", "name", "title"]);
+        assert_eq!(templates["templates"][0]["fields"][0]["label"], "模块目录");
+        assert!(templates["templates"][0]["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .all(|field| field["name"] != "tags"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

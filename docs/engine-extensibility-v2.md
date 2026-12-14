@@ -144,10 +144,10 @@ roots:
 ```
 
 - `key`：引擎内稳定身份，宿主强制全局唯一；重复即 `E_ENGINE_SCHEMA`。
-- `locator`：只用于展示/跳转；行号可为 0（不支持时）。
+- `locator`：只用于展示/跳转；`line` 是定义首行（含装饰器），`endLine` 是定义末行；行号可为 0（不支持时）。内置 pytest 适配器从完整 AST 定义范围生成它。
 - `resultKeys`：结果文件中的候选标识，供 join 使用；建议每个支持的格式都给一个。
 - `runTarget`：`execution.targets.mode: "case"` 时的运行目标，格式由引擎定义；缺失则该用例只能随文件/全量运行。
-- `traits`：开放对象。UI 按 trait 注册表渲染；新框架可加 `owner`、`severity`、`jira` 等。
+- `traits`：开放对象。UI 按 trait 注册表渲染；新框架可加 `owner`、`severity`、`jira` 等。内置 pytest 适配器还写入 `feature`、`story`、`severity`、`doc`、`fixtures`、`skip`，以及只进完整 unit 的 `decorators`、`signature`、`defLine`。
 
 ### 4.3 DataGroup / DataRow（数据组）
 
@@ -284,7 +284,7 @@ roots:
 **规则**：
 
 - 启发式只做兜底，默认开启；引擎可在清单里关掉（`results.join: ["key","resultKeys"]`）。
-- 同一解析条目命中多个 Case → 取第一个并记 warning，不重复计数。
+- 同一解析条目按标题命中多个 Case → 不关联，保留在 `unmatched` 并记 warning；不猜测第一个。
 - 匹配失败不丢结果：保留在 `unmatched`，UI 显示“未关联 N 条”。
 
 ---
@@ -398,6 +398,8 @@ execution:
 | `results` | 格式/目录/清理/附件/保留/join 顺序 |
 
 占位符作用域是强制的：越界即清单校验失败，不做“碰巧可用”。
+
+宿主对显式目标数组设 100 条上限，并在 Windows 上对组装后的命令行做 30,000 字符安全上限预检；超限返回 `E_VALIDATION`，不启动子进程。默认目标仍受命令行长度保护。
 
 ### 5.5 示例：Go
 
@@ -584,6 +586,13 @@ execution:
 > 宿主侧的 `cases.templates` 只做投影：把清单的 `authoring.create[]` 加上项目里可写入的根交给 UI，
 > 新建表单因此完全由引擎声明；没有模板的引擎，入口只解释「未提供」，不报错。
 
+模板与字段契约：
+
+- 模板占位符单遍替换：`{field}` 插入原值，`{{field}}` 插入带引号的 JSON 字符串字面量（对 Python 合法）；值中的花括号不会被二次解释。模板里不匹配字段的普通代码花括号原样保留。
+- 目标路径只接受 `{field}` 且所有占位符必须解析；未声明的可选字段按空串参与渲染。
+- `authoring.create[].fields[]` 可带可选的 `label` / `help`，`cases.templates` 原样下发给表单。内置 pytest 模板显式声明 `module` / `name` / `title`，不再使用无效的 `tags` 字段。
+- 写入前，宿主用引擎的 `validate`（按清单的 level 与 timeout）校验渲染结果；有 error 级诊断或声明了 validate 却无法启动适配器时不写文件。内置模板只依赖 pytest，不再 import allure。
+
 ### 6.4 `analyze`
 
 请求：
@@ -692,8 +701,8 @@ execution:
 → { "diagnostics": [{ "uri": "...", "line": 10, "column": 3, "severity": "error", "code": "GO_SYNTAX", "message": "..." }] }
 ```
 
-- `level`: `syntax` / `collect` / `none`。
-- 宿主只应用诊断，不解释 code。
+- `level`: `syntax` / `collect` / `none`。内置 pytest 适配器只实现 `syntax`；请求 `collect` 时返回 error 诊断 `PY_VALIDATE_UNSUPPORTED`，不会静默降级。
+- 宿主只应用诊断，不解释 code；创建/保存只按 `severity: error` 判断失败。
 
 ### 6.7 `doctor` / `shutdown`
 
@@ -807,12 +816,15 @@ desktop/sidecar/autotest_core/
 | `keyPrefix` | 可缺省；缺省时 `key` 即完整 key |
 | `title` | 缺省表示与 key 末段同名（`TestCreate`），读取方按叶子名回填；显式标题才下发 |
 | `line` | 来自 `locator.line`，为 0 时省略；`locator.uri` 恒等于 unit `uri`，不下发 |
+| `endLine` | 来自 `locator.endLine`，只有大于 `line` 时下发，用于完整函数范围 |
+| `feature` / `story` / `severity` / `doc` | 来自同名 traits，非空时下发；页面筛选与搜索使用 |
+| `skip` / `fixtures` | 来自 traits，非空时下发；跳过归因与详情使用 |
 | `tags` | 来自 `traits.tags`，为空时省略；其余 traits 走 `workspace.unit` |
 
-- case 投影不带 `resultKeys` / `runTarget` / `locator.endLine` / 完整 `traits`；详情走 `workspace.unit`。
+- case 投影不带 `resultKeys` / 完整 `traits` / `decorators` / `signature` / `defLine` 等源码细字段；`runTarget` 仅在与 key 不同时下发。源码与其余详情走 `workspace.unit`。
 - data 投影只带 `id/name/source/columns/rowCount/labels/issues/desc/form/bindings`；行走 `workspace.data.rows`。
 - `since` 命中返回 `unchanged: true`。
-- 体积：2 万条用例（400 文件 × 50 条，标题与 key 末段同名）实测 **0.72MB**；每条都带独立标题时 1.16MB，属标题本身的信息量，需要时按文件分片。
+- 体积：2 万条用例（400 文件 × 50 条，标题与 key 末段同名）加入定义范围后约 **1.03MB**，仍低于 1MiB 验收线；每条都带独立标题时更大，属标题本身的信息量，需要时按文件分片。
 - 事件：`workspace.changed {kind, uris}`、`workspace.build {domain,state}`、`run.log`、`run.finished`、`engine.status`。
 
 ### 7.2 关键算法

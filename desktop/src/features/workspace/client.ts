@@ -567,6 +567,8 @@ export interface ProjectScanResult {
   suggestions: {
     testCase: RootSuggestion[]
     testData: RootSuggestion[]
+    /** 测试路径下的 Page Object 目录（page / pages），保存时作为 code 根。 */
+    pages: RootSuggestion[]
     code: RootSuggestion[]
   }
   /** 项目目录里发现的引擎包（含项目根自身）。 */

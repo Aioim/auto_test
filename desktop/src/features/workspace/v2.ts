@@ -26,11 +26,20 @@ export interface V2CasePayload {
   key: string
   /** 缺省表示与 key 末段同名，读取方按叶子名回填。 */
   title?: string
+  /** 定义首行（含装饰器）；旧宿主缺省时按 0 处理。 */
   line?: number
+  /** 定义末行（函数体最后一行）；只有比 line 大时才下发。 */
+  endLine?: number
   /** 仅非空时出现；对应引擎 traits.tags。 */
   tags?: string[]
   /** 引擎的 `run.start` 目标；缺省时 key 本身就是目标。 */
   runTarget?: string
+  feature?: string
+  story?: string
+  severity?: string
+  doc?: string
+  skip?: NonNullable<CaseRow["skip"]>
+  fixtures?: string[]
 }
 
 export interface V2CaseUnit {
@@ -94,11 +103,17 @@ export function casesFromV2(raw: V2Projection<V2CaseUnit>): CasesProjection {
     const rows = (unit.payload.cases ?? []).map((item, index) =>
       caseRow(uri, item, index, prefix)
     )
+    const ranges: Record<string, [number, number]> = {}
+    rows.forEach((row, index) => {
+      const endLine = unit.payload.cases?.[index]?.endLine
+      if (endLine === undefined || endLine <= 0 || endLine <= row.line) return
+      ranges[`${uri}::${row.className ?? ""}::${row.func}`] = [row.line, endLine]
+    })
     files[uri] = {
       uri,
       version: unit.version || raw.version,
       rows,
-      ranges: {},
+      ranges,
     }
     fileOrder.push(uri)
     caseCount += rows.length
@@ -151,15 +166,15 @@ function caseRow(
     func,
     param,
     title: item.title || func,
-    doc: null,
+    doc: item.doc ?? null,
     markers: item.tags ?? [],
-    feature: null,
-    story: null,
-    severity: null,
-    skip: null,
+    feature: item.feature ?? null,
+    story: item.story ?? null,
+    severity: item.severity ?? null,
+    skip: item.skip ?? null,
     runTarget: item.runTarget ?? null,
     data: null,
-    fixtures: [],
+    fixtures: item.fixtures ?? [],
     decorators: [],
     signature: "",
     lastRun: null,

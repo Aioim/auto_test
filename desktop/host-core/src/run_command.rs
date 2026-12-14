@@ -11,6 +11,14 @@ use crate::paths::canonicalize_lenient;
 
 use super::to_posix;
 
+/// One user-selected pytest batch. The case page uses the same number; the
+/// host is the fallback for callers that bypass the UI.
+const MAX_EXPLICIT_TARGETS: usize = 100;
+/// Windows CreateProcess limit is 32,767 UTF-16 units. Leave room for the
+/// interpreter path, quoting and the batch wrapper.
+#[cfg(windows)]
+const WINDOWS_COMMAND_BUDGET: usize = 30_000;
+
 // ---------------------------------------------------------------------------
 // Live command runs (`run.start`, command mode)
 // ---------------------------------------------------------------------------
@@ -346,6 +354,15 @@ pub(super) fn build_plan(
         .filter(|target| !target.is_empty())
         .cloned()
         .collect();
+    if selected.len() > MAX_EXPLICIT_TARGETS {
+        return Err(run_error(
+            "E_VALIDATION",
+            format!(
+                "一次最多运行 {MAX_EXPLICIT_TARGETS} 条目标，当前选择了 {} 条；请缩小筛选范围后分批运行",
+                selected.len()
+            ),
+        ));
+    }
     if let Some(spec) = execution.targets.as_ref() {
         if selected.is_empty() {
             selected = spec.default.clone();
@@ -482,6 +499,20 @@ pub(super) fn build_plan(
             "E_ENGINE_SCHEMA",
             "命令为空：清单声明的 argv 与目标组合后没有任何参数",
         ));
+    }
+    #[cfg(windows)]
+    {
+        let command_line = argv
+            .iter()
+            .map(|item| quote_windows_arg(item))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if command_line.chars().count() > WINDOWS_COMMAND_BUDGET {
+            return Err(run_error(
+                "E_VALIDATION",
+                "本次运行目标过多，Windows 命令行超过安全长度；请缩小筛选范围后分批运行",
+            ));
+        }
     }
     let raw_arg = resolve_command(&mut argv, &cwd, &dynamic)?;
     Ok(Plan {

@@ -36,7 +36,7 @@ export type CaseTableProps = {
   onRowClick: (id: string) => void
   onToggleChecked: (id: string) => void
   onToggleAll: () => void
-  /** 运行单条用例（走 sidecar `run.start`）；行内只有这一个操作。 */
+  /** 运行单条用例（走宿主 `run.start`）；行内只有这一个操作。 */
   onRunCase: (id: string) => void
   onClearFilters: () => void
   /** 清空已勾选的用例（含当前筛选外的）。 */
@@ -49,7 +49,7 @@ export type CaseTableProps = {
   onNextPage: () => void
   selectionCount: number
   hiddenCount: number
-  /** 运行所选用例（走 sidecar `run.start`）；不传则隐藏运行入口。 */
+  /** 运行所选用例（走宿主 `run.start`）；不传则隐藏运行入口。 */
   onRunSelection?: () => void
   /** 已有一个运行在跑：按钮转圈并禁用。 */
   runBusy?: boolean
@@ -60,7 +60,7 @@ export type CaseTableProps = {
     actionLabel?: string
     onAction?: () => void
   }
-  /** 运行条等替代页脚；当前页面未使用，保留插槽便于后续接 sidecar。 */
+  /** 运行条等替代页脚；当前页面未使用，保留插槽便于后续接入。 */
   footerExtra?: React.ReactNode
 }
 

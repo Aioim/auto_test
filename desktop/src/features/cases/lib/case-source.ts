@@ -28,7 +28,10 @@ export function caseSourceFromText(
   const lines = text.split("\n")
   const total = Math.max(1, lines.length)
 
-  const fallbackStart = Math.max(1, item.line - item.decorators.length)
+  // `item.line` is the definition's first line (including decorators). Older
+  // projections used the `def` line; the range lookup covers those and the
+  // decorator adjustment is no longer needed.
+  const fallbackStart = Math.max(1, item.line)
   const start = Math.min(Math.max(range?.[0] ?? fallbackStart, 1), total)
   const end = Math.min(
     Math.max(range?.[1] ?? start + Math.max(item.defLine.length, 1) - 1, start),

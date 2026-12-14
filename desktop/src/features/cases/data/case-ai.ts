@@ -6,6 +6,7 @@
  */
 
 import { SKIP_KIND_LABEL } from "./case-labels"
+import { pytestCommand } from "../lib/case-command"
 import type { AiMessage, CaseIndexMeta, CaseItem } from "../types"
 
 export interface CaseAiFacts {
@@ -211,7 +212,7 @@ export function createAnswer({
         {
           id: "copy-command",
           label: "复制 --lf 命令",
-          payload: "cd engine\n.venv\\Scripts\\python -m pytest --lf",
+          payload: pytestCommand(["--lf"]),
         },
       ],
       source,

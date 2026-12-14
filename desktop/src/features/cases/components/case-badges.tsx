@@ -54,8 +54,8 @@ export function AssetBadge({ kind }: { kind: CaseAsset }) {
         kind === "business"
           ? "有 allure feature/story；不代表已验证业务覆盖"
           : kind === "sample"
-            ? "e2e 示例/演示资产"
-            : "unit + API Client 离线测试"
+            ? "E2E 且没有 feature/story 的用例"
+            : "其余用例（未标记业务标签且不属于 E2E）"
       }
     >
       {ASSET_LABEL[kind]}

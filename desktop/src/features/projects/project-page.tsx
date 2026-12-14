@@ -53,7 +53,7 @@ import {
 type Phase = "loading" | "ready" | "unsupported" | "failed"
 
 export type ProjectPageProps = {
-  /** 打开「打开项目」对话框（标题栏与空状态共用同一入口）。 */
+  /** 打开「打开项目」对话框（侧栏项目切换与空状态共用同一入口）。 */
   onOpenProject?: () => void
   /** 切换 / 重新打开项目；由 App 统一执行，保证外壳与页面同源。 */
   onSelectProject?: (path: string, name: string) => void

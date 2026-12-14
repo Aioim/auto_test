@@ -1,3 +1,4 @@
+use super::run_command::build_plan;
 use super::run_command::keep_env;
 use super::*;
 use crate::ledger::Ledger;
@@ -138,6 +139,51 @@ fn joins_by_key_alias_and_title() {
     assert_eq!(counts["passed"], 1);
     assert_eq!(counts["failed"], 1);
     assert_eq!(counts["unmatched"], 1);
+}
+
+#[test]
+fn ambiguous_title_matches_are_left_unmatched() {
+    let cases = vec![
+        json!({
+            "key": "pkg.user#one",
+            "title": "same title",
+            "locator": { "uri": "pkg/user_test.py" },
+            "resultKeys": [],
+        }),
+        json!({
+            "key": "pkg.user#two",
+            "title": "same title",
+            "locator": { "uri": "pkg/user_test.py" },
+            "resultKeys": [],
+        }),
+    ];
+    let entries = vec![json!({
+        "resultKeys": [],
+        "title": "same title",
+        "file": "pkg/user_test.py",
+        "status": "passed",
+    })];
+    let join = join_results(
+        &cases,
+        &entries,
+        &["key".into(), "resultKeys".into(), "title".into()],
+    );
+    assert!(join.matched.is_empty());
+    assert_eq!(join.unmatched.len(), 1);
+}
+
+#[test]
+fn rejects_an_explicit_target_list_larger_than_the_batch_limit() {
+    let base = temp_dir("many-targets");
+    let targets: Vec<String> = (0..101)
+        .map(|index| format!("tests/test_{index}.py"))
+        .collect();
+    let error = build_plan(&manifest(), &base, "python", &targets, &json!({}), None)
+        .err()
+        .expect("101 targets must be rejected");
+    assert_eq!(error.code, "E_VALIDATION");
+    assert!(error.message.contains("最多运行 100"));
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]

@@ -5,7 +5,7 @@
  * 都在这里算，保证 tab、徽标、详情用的是同一套判定。
  */
 
-import { gitStateOf, repoPathOfCase } from "../../git/lib/git-assets"
+import { gitStateOf, repoPathOfCase } from "../../git/lib/git-assets.ts"
 import type { GitFileState } from "../../git/types"
 import type {
   CaseAsset,
@@ -22,25 +22,37 @@ export interface CaseIndex {
   items: CaseItem[]
 }
 
-/** 目录固定顺序：API / E2E / 单元。 */
-export const SUITE_ORDER: CaseSuite[] = ["api", "e2e", "unit"]
-
-export function suiteOf(file: string): CaseSuite {
-  const segment = file.split("/")[1] ?? ""
-  return segment === "api" || segment === "e2e" ? segment : "unit"
+/**
+ * Suite classification is metadata first (markers), then a conventional path
+ * segment for repositories that encode the suite in the directory. Unknown
+ * layouts remain "other" instead of being silently mislabeled as unit tests.
+ */
+export function suiteOf(row: Pick<CaseRow, "file" | "markers">): CaseSuite {
+  const markers = new Set(row.markers)
+  if (markers.has("e2e")) return "e2e"
+  if (markers.has("api")) return "api"
+  if (markers.has("unit")) return "unit"
+  for (const segment of row.file.split("/")) {
+    if (segment === "api" || segment === "e2e" || segment === "unit") {
+      return segment
+    }
+  }
+  return "other"
 }
 
 /**
  * 资产分类只使用索引里真实存在的事实：
  * - 有 feature/story → 业务标签；
  * - e2e 且没有业务标签 → 示例；
- * - 其余（unit + API Client 离线测试）→ 框架自测。
+ * - 其余（没有业务标签、也不是 E2E）→ 框架自测。
  *
  * 这是"当前能证明的分类"，不是产品业务域。后续接入 case metadata 后可以覆盖。
  */
-export function assetOf(row: Pick<CaseRow, "file" | "feature" | "story">): CaseAsset {
+export function assetOf(
+  row: Pick<CaseRow, "file" | "feature" | "story" | "markers">
+): CaseAsset {
   if (row.feature || row.story) return "business"
-  return suiteOf(row.file) === "e2e" ? "sample" : "framework"
+  return suiteOf(row) === "e2e" ? "sample" : "framework"
 }
 
 /** 唯一用例定义：同一函数的多个参数实例共享这个 key。 */
@@ -132,7 +144,7 @@ export function createCaseIndex(input: CaseIndexInput): CaseIndex {
 
   const items: CaseItem[] = rows.map((row, index) => ({
     ...row,
-    suite: suiteOf(row.file),
+    suite: suiteOf(row),
     asset: assetOf(row),
     description: descriptionOf(row),
     paramTotal: paramTotals.get(definitionKey(row)) ?? 1,

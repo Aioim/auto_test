@@ -1,15 +1,16 @@
 /**
  * 「添加项目」对话框。
  *
- * 真实项目的管理方式因团队而异，所以一张表单同时支持：项目根目录、
- * **多条**测试用例路径、**多条**测试数据路径、**多条**代码仓库目录。
- * 引擎不再是用户输入：pytest 项目由 `project.open` 自动绑定内置引擎，
- * 非 pytest 目录按只读打开。
+ * 先给出**测试路径**（也就是项目根）与**代码路径**，再在测试路径下查找
+ * `tests` / `page` / `test_data` 一类的目录并填进表单。真实项目的目录名
+ * 可能不同，所以查找结果仍可手工增删；引擎不是用户输入：pytest 项目由
+ * `project.open` 自动绑定内置引擎，非 pytest 目录按只读打开。
  *
  * 四件辅助（都由用户触发或可撤销，不会静默写进配置）：
  * 1. 「浏览…」走原生目录选择器（只有 Tauri 窗口里有，浏览器预览自动隐藏）；
- * 2. 选中/输入项目根后扫描目录，给出带证据的建议（`project.scan`），并在表单
- *    还空着时预填第一条，底部明确提示「已预填，请核对」；
+ * 2. 选中/输入测试路径后扫描目录，给出带证据的建议（`project.scan`）。
+ *    未被用户改过的字段会按扫描结果自动更新：测试用例、Page、测试数据、
+ *    代码路径各取第一条，底部明确提示「已预填，请核对」；
  * 3. 每条路径都用 `project.paths` 当场检查是否存在，写错立刻变红；
  * 4. 项目里自带的引擎包（目录里有 `autotest.engine.yaml`）不作用例/数据候选。
  *
@@ -50,6 +51,7 @@ import {
   relativePathInRoot,
   removePath,
   setPath,
+  setPaths,
   validateAddForm,
   type AddPathField,
   type AddProjectForm,
@@ -69,13 +71,17 @@ export type OpenProjectDialogProps = {
   onAdd: (input: AddProjectInput) => Promise<void>
 }
 
-const SUGGESTION_KIND: Record<AddPathField, "testCase" | "testData" | "code"> = {
+const SUGGESTION_KIND: Record<
+  AddPathField,
+  "testCase" | "testData" | "pages" | "code"
+> = {
   casePath: "testCase",
   dataPath: "testData",
   codePath: "code",
+  pagePath: "pages",
 }
 
-/** 项目根 + 相对路径 → 选择器的起始绝对路径。 */
+/** 测试路径（项目根）+ 相对路径 → 选择器的起始绝对路径。 */
 function absoluteFor(root: string, relative: string): string | undefined {
   const base = root.trim().replace(/[\\/]+$/, "")
   if (!base) return undefined
@@ -172,7 +178,7 @@ function PathGroup(props: {
                 size="icon-sm"
                 variant="ghost"
                 aria-label={`浏览${label} ${index + 1}`}
-                title="选择项目根里的目录"
+                title="选择测试路径里的目录"
                 onClick={() => onBrowse(index)}
                 disabled={busy}
               >
@@ -206,7 +212,7 @@ function PathGroup(props: {
               className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10.5px] text-foreground/80 transition-colors hover:border-muted-foreground/40 hover:bg-muted disabled:opacity-60"
             >
               <span className="max-w-[180px] truncate font-mono">
-                {item.path === "." ? "项目根" : item.path}
+                {item.path === "." ? "测试路径" : item.path}
               </span>
               <span className="shrink-0 text-muted-foreground/60">{item.reason}</span>
             </button>
@@ -239,8 +245,9 @@ export function OpenProjectDialog({
   const [prefilled, setPrefilled] = React.useState(0)
   const scanSeq = React.useRef(0)
   const checkSeq = React.useRef(0)
-  // 用户动过任何一条路径后，就不再自动预填，避免覆盖手工输入。
-  const pathsEdited = React.useRef(false)
+  // 用户改过的字段不再自动预填；按字段记录，这样先配好代码路径后，
+  // 测试路径的扫描仍能填充用例 / Page / 数据三组。
+  const editedFields = React.useRef<Set<AddPathField>>(new Set())
   // 扫描回调里拿「当前表单」而不是当初闭包里的表单。
   const formRef = React.useRef(form)
 
@@ -260,7 +267,7 @@ export function OpenProjectDialog({
       setScanning(false)
       setChecks({})
       setPrefilled(0)
-      pathsEdited.current = false
+      editedFields.current = new Set()
     }
     wasOpen.current = open
   }, [open])
@@ -270,7 +277,7 @@ export function OpenProjectDialog({
   // 根还没成形时，上一次的扫描结果不再代表这份草稿。
   const visibleScan = rootReady ? scan : null
 
-  // -- 扫描：项目根变化后给建议 --------------------------------------------
+  // -- 扫描：测试路径变化后给建议 ------------------------------------------
   React.useEffect(() => {
     if (!open) return
     if (!rootReady) return
@@ -283,38 +290,41 @@ export function OpenProjectDialog({
           if (seq !== scanSeq.current) return
           setScan(result)
           setScanError(null)
-          // 表单还空着才预填：用户已经动过路径就不猜。
           const current = formRef.current
-          if (pathsEdited.current) return
-          const blank = (values: string[]) =>
-            values.every((item) => item.trim() === "")
-          if (
-            !blank(current.casePaths) ||
-            !blank(current.dataPaths) ||
-            !blank(current.codePaths)
-          ) {
-            return
-          }
-          const next = { ...current }
+          let next = current
+          let changed = false
           let filled = 0
-          const topCase = result.suggestions.testCase[0]
-          if (topCase) {
-            next.casePaths = [topCase.path]
-            filled += 1
+          const fill = (field: AddPathField, candidates: RootSuggestion[]) => {
+            if (editedFields.current.has(field)) return
+            const first = candidates[0]?.path
+            // 代码路径与 Page 目录最终都是 code 根，不能让两边自动填成同一条。
+            let duplicate = false
+            if (first && (field === "codePath" || field === "pagePath")) {
+              const other = field === "codePath" ? "pagePath" : "codePath"
+              duplicate = pathsOf(next, other)
+                .map(normalizeDraftPath)
+                .includes(normalizeDraftPath(first))
+            }
+            const top = first && !duplicate ? first : undefined
+            const values = top ? [top] : [""]
+            const before = pathsOf(next, field)
+            if (
+              before.length === values.length &&
+              before.every((value, index) => value === values[index])
+            ) {
+              return
+            }
+            next = setPaths(next, field, values)
+            changed = true
+            if (top) filled += 1
           }
-          const topData = result.suggestions.testData[0]
-          if (topData) {
-            next.dataPaths = [topData.path]
-            filled += 1
-          }
-          const topCode = result.suggestions.code[0]
-          if (topCode) {
-            next.codePaths = [topCode.path]
-            filled += 1
-          }
-          if (filled > 0) {
+          fill("casePath", result.suggestions.testCase)
+          fill("dataPath", result.suggestions.testData)
+          fill("codePath", result.suggestions.code)
+          fill("pagePath", result.suggestions.pages ?? [])
+          setPrefilled(filled)
+          if (changed) {
             setForm(next)
-            setPrefilled(filled)
           }
         })
         .catch((reason: unknown) => {
@@ -337,6 +347,7 @@ export function OpenProjectDialog({
       ...pathsOf(form, "casePath"),
       ...pathsOf(form, "dataPath"),
       ...pathsOf(form, "codePath"),
+      ...pathsOf(form, "pagePath"),
     ]
     return Array.from(
       new Set(all.map(normalizeDraftPath).filter((path) => path !== ""))
@@ -388,11 +399,12 @@ export function OpenProjectDialog({
     return null
   }
 
-  const pathBlocks = (["casePath", "dataPath", "codePath"] as AddPathField[]).flatMap(
-    (field) =>
-      pathsOf(form, field)
-        .map((_, index) => pathError(field, index))
-        .filter((message): message is string => message !== null)
+  const pathBlocks = (
+    ["casePath", "dataPath", "codePath", "pagePath"] as AddPathField[]
+  ).flatMap((field) =>
+    pathsOf(form, field)
+      .map((_, index) => pathError(field, index))
+      .filter((message): message is string => message !== null)
   )
 
   const patch = (next: Partial<AddProjectForm>) => {
@@ -400,22 +412,22 @@ export function OpenProjectDialog({
   }
 
   const updatePath = (field: AddPathField, index: number, next: string) => {
-    pathsEdited.current = true
+    editedFields.current.add(field)
     setForm((current) => setPath(current, field, index, next))
   }
 
   const appendPath = (field: AddPathField) => {
-    pathsEdited.current = true
+    editedFields.current.add(field)
     setForm((current) => addPath(current, field))
   }
 
   const deletePath = (field: AddPathField, index: number) => {
-    pathsEdited.current = true
+    editedFields.current.add(field)
     setForm((current) => removePath(current, field, index))
   }
 
   const pickSuggested = (field: AddPathField, path: string) => {
-    pathsEdited.current = true
+    editedFields.current.add(field)
     setForm((current) => {
       const values = pathsOf(current, field)
       const blank = values.findIndex((item) => item.trim() === "")
@@ -429,7 +441,7 @@ export function OpenProjectDialog({
     if (busy) return
     try {
       const picked = await pickDirectory({
-        title: "选择项目根目录",
+        title: "选择测试路径（项目根目录）",
         defaultPath: rootText || undefined,
       })
       if (!picked) return
@@ -443,7 +455,7 @@ export function OpenProjectDialog({
   const browsePath = async (field: AddPathField, index: number) => {
     if (busy) return
     if (!rootReady) {
-      setError("先填项目根目录，再浏览项目里的子目录")
+      setError("先填测试路径，再浏览里面的子目录")
       return
     }
     try {
@@ -454,7 +466,7 @@ export function OpenProjectDialog({
       if (!picked) return
       const relative = relativePathInRoot(rootText, picked)
       if (relative === null) {
-        setError(`所选目录不在项目根内：${picked}`)
+        setError(`所选目录不在测试路径内：${picked}`)
         return
       }
       updatePath(field, index, relative)
@@ -491,8 +503,13 @@ export function OpenProjectDialog({
 
   const suggestionsFor = (field: AddPathField): RootSuggestion[] => {
     const kind = SUGGESTION_KIND[field]
+    const related: AddPathField[] =
+      field === "codePath" || field === "pagePath"
+        ? [field, field === "codePath" ? "pagePath" : "codePath"]
+        : [field]
     const existing = new Set(
-      pathsOf(form, field)
+      related
+        .flatMap((item) => pathsOf(form, item))
         .map((item) => normalizeDraftPath(item))
         .filter(Boolean)
     )
@@ -507,8 +524,8 @@ export function OpenProjectDialog({
         <DialogHeader>
           <DialogTitle>添加项目</DialogTitle>
           <DialogDescription>
-            选一个项目根目录，再声明用例、测试数据与代码仓库在哪里。
-            保存后会在项目里生成 .autotest/autotest.project.yaml（生成物，勿手改）。
+            先配置测试路径（项目根）和代码路径；会在测试路径下查找测试用例、Page
+            与测试数据目录。保存后生成 .autotest/autotest.project.yaml（生成物，勿手改）。
           </DialogDescription>
         </DialogHeader>
 
@@ -518,15 +535,18 @@ export function OpenProjectDialog({
               htmlFor="add-project-root"
               className="text-[11px] font-medium text-foreground/80"
             >
-              项目根目录
+              测试路径
+              <span className="ml-1 font-normal text-muted-foreground/70">
+                项目根目录
+              </span>
               <span className="ml-0.5 text-destructive">*</span>
             </label>
             <div className="flex items-start gap-1.5">
               <div className="min-w-0 flex-1">
                 <Input
                   id="add-project-root"
-                  aria-label="项目根目录"
-                  placeholder="E:/qa/demo-project"
+                  aria-label="测试路径（项目根目录）"
+                  placeholder="E:/qa/demo-project/engine"
                   value={form.root}
                   onChange={(event) => patch({ root: event.target.value })}
                   className="h-8 font-mono text-xs"
@@ -542,15 +562,17 @@ export function OpenProjectDialog({
                 type="button"
                 size="icon-sm"
                 variant="outline"
-                aria-label="浏览项目根目录"
-                title="选择项目根目录"
+                aria-label="浏览测试路径"
+                title="选择测试路径（项目根目录）"
                 onClick={() => void browseRoot()}
                 disabled={busy}
               >
                 <FolderOpenIcon className="size-3.5" aria-hidden="true" />
               </Button>
             </div>
-            <Hint>绝对路径；用例与数据路径都相对它来写。</Hint>
+            <Hint>
+              绝对路径；下面放 tests / page / test_data 等目录。用例、Page 与数据路径都相对它来写。
+            </Hint>
             <ScanStatus
               scanning={scanning}
               scan={visibleScan}
@@ -560,9 +582,34 @@ export function OpenProjectDialog({
           </div>
 
           <PathGroup
+            id="add-project-code"
+            label="代码路径"
+            hint="被测系统 / SDK 源码，相对测试路径，可多条；手工填写后不会被扫描覆盖。"
+            values={pathsOf(form, "codePath")}
+            placeholder="src"
+            errorOf={(index) => pathError("codePath", index)}
+            suggestions={suggestionsFor("codePath")}
+            busy={busy}
+            onAdd={() => appendPath("codePath")}
+            onChange={(index, next) => updatePath("codePath", index, next)}
+            onRemove={(index) => deletePath("codePath", index)}
+            onBrowse={(index) => void browsePath("codePath", index)}
+            onPick={(path) => pickSuggested("codePath", path)}
+          />
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-[11px] font-medium text-foreground/80">
+              在测试路径下找到的目录
+            </span>
+            <span className="text-[10.5px] text-muted-foreground/60">
+              可继续增删
+            </span>
+          </div>
+
+          <PathGroup
             id="add-project-case"
             label="测试用例路径"
-            hint="项目相对路径；用例按 api / e2e / unit 拆开时可以加多条。"
+            hint="测试目录（pytest 用例）；由测试路径自动查找，按 api / e2e / unit 拆分时可加多条。"
             values={pathsOf(form, "casePath")}
             placeholder="tests"
             errorOf={(index) => pathError("casePath", index)}
@@ -576,9 +623,25 @@ export function OpenProjectDialog({
           />
 
           <PathGroup
+            id="add-project-page"
+            label="Page 目录"
+            hint="Page Object 目录，保存为代码根；在测试路径下按 page / pages 名称查找。"
+            values={pathsOf(form, "pagePath")}
+            placeholder="pages"
+            errorOf={(index) => pathError("pagePath", index)}
+            suggestions={suggestionsFor("pagePath")}
+            busy={busy}
+            onAdd={() => appendPath("pagePath")}
+            onChange={(index, next) => updatePath("pagePath", index, next)}
+            onRemove={(index) => deletePath("pagePath", index)}
+            onBrowse={(index) => void browsePath("pagePath", index)}
+            onPick={(path) => pickSuggested("pagePath", path)}
+          />
+
+          <PathGroup
             id="add-project-data"
             label="测试数据路径"
-            hint="项目相对路径；数据按 test_cases / visual 等拆分时可以加多条。"
+            hint="测试数据目录（YAML / JSON 等）；由测试路径自动查找，按 test_cases / visual 拆分时可加多条。"
             values={pathsOf(form, "dataPath")}
             placeholder="test_data"
             errorOf={(index) => pathError("dataPath", index)}
@@ -589,22 +652,6 @@ export function OpenProjectDialog({
             onRemove={(index) => deletePath("dataPath", index)}
             onBrowse={(index) => void browsePath("dataPath", index)}
             onPick={(path) => pickSuggested("dataPath", path)}
-          />
-
-          <PathGroup
-            id="add-project-code"
-            label="代码仓库目录"
-            hint="被测系统 / SDK 的源码目录，可以多个；路径都在项目根内。"
-            values={pathsOf(form, "codePath")}
-            placeholder="services/api"
-            errorOf={(index) => pathError("codePath", index)}
-            suggestions={suggestionsFor("codePath")}
-            busy={busy}
-            onAdd={() => appendPath("codePath")}
-            onChange={(index, next) => updatePath("codePath", index, next)}
-            onRemove={(index) => deletePath("codePath", index)}
-            onBrowse={(index) => void browsePath("codePath", index)}
-            onPick={(path) => pickSuggested("codePath", path)}
           />
 
           {error ? <p className="m-0 text-xs text-destructive">{error}</p> : null}
@@ -653,10 +700,13 @@ function pathErrorRoot(
   return null
 }
 
-function fieldKey(field: AddPathField): "casePaths" | "dataPaths" | "codePaths" {
+function fieldKey(
+  field: AddPathField
+): "casePaths" | "dataPaths" | "codePaths" | "pagePaths" {
   if (field === "casePath") return "casePaths"
   if (field === "dataPath") return "dataPaths"
-  return "codePaths"
+  if (field === "codePath") return "codePaths"
+  return "pagePaths"
 }
 
 /** 扫描状态：一行字说清「扫了多少、找到几条、预填了几条 / 为什么没扫」。 */
@@ -670,7 +720,7 @@ function ScanStatus(props: {
   if (scanning) {
     return (
       <p className="m-0 mt-0.5 flex items-center gap-1 text-[10.5px] text-muted-foreground/70">
-        正在扫描目录，找用例 / 数据 / 代码根的候选…
+        正在测试路径下查找测试 / Page / 测试数据目录…
       </p>
     )
   }
@@ -681,6 +731,7 @@ function ScanStatus(props: {
   const total =
     scan.suggestions.testCase.length +
     scan.suggestions.testData.length +
+    (scan.suggestions.pages?.length ?? 0) +
     scan.suggestions.code.length
   const engines = scan.engines ?? []
   const rootEngine = engines.find((item) => item.path === ".")

@@ -1,5 +1,5 @@
 /**
- * 用例模块树：全部用例 → 目录（api / e2e / unit）→ 文件。
+ * 用例模块树：全部用例 → 项目里的真实目录（可嵌套）→ 文件。
  *
  * 节点与计数都来自索引聚合（lib/case-filters.ts 的 treeOf），不写死目录。
  * 保留 WAI-ARIA tree 的 roving tabindex 与方向键行为。
@@ -25,10 +25,12 @@ import { PaneResizer } from "@/components/pane-resizer"
 import { GitDot } from "../../git/components/git-badge"
 import { gitStateLabel, gitStateTooltip } from "../../git/lib/git-assets"
 import { flattenCaseTree, type CaseTreeRow } from "../lib/case-tree-rows"
-import type { TreeDirNode } from "../types"
+import type { CaseTreeEntry } from "../types"
 
 export type CaseModuleTreeProps = {
-  tree: TreeDirNode[]
+  tree: CaseTreeEntry[]
+  /** testCase 根的相对路径；用于标题旁的来源徽标。 */
+  roots: string[]
   total: number
   scope: string | null
   expanded: ReadonlySet<string>
@@ -57,8 +59,20 @@ const rowBase =
 
 const rowActive = "bg-muted font-medium text-foreground shadow-[inset_0_0_0_1px_var(--border)]"
 
+const indent = (depth: number) => ({ paddingLeft: 6 + depth * 18 })
+
+function rootBadge(paths: string[]): string | null {
+  if (!paths.length) return null
+  if (paths.length > 1) return `${paths.length} 个用例根`
+  const path = paths[0]
+  if (!path || path === ".") return "项目根"
+  const leaf = path.split("/").filter(Boolean).pop()
+  return leaf ? `${leaf}/` : path
+}
+
 export function CaseModuleTree({
   tree,
+  roots,
   total,
   scope,
   expanded,
@@ -73,6 +87,7 @@ export function CaseModuleTree({
   const asideRef = React.useRef<HTMLElement>(null)
 
   const currentWidth = width ?? DEFAULT_MODULE_WIDTH
+  const badge = rootBadge(roots)
   const clampWidth = (value: number) =>
     Math.max(MIN_MODULE_WIDTH, Math.min(MAX_MODULE_WIDTH, Math.round(value)))
 
@@ -287,9 +302,9 @@ export function CaseModuleTree({
       )
     }
 
-    if (row.kind === "dir") {
-      const dir = row.dir
-      if (!dir) return null
+    const entry = row.entry
+    if (!entry) return null
+    if (entry.kind === "dir") {
       return (
         <div
           key={row.key}
@@ -297,25 +312,26 @@ export function CaseModuleTree({
           tabIndex={rowTab}
           data-scope={row.key}
           data-tree-row="true"
-          aria-level={1}
-          aria-selected={scope === dir.path}
+          aria-level={row.level}
+          aria-selected={scope === entry.path}
           aria-expanded={row.expanded}
-          onClick={() => onSelectScope(dir.path)}
-          onFocus={() => setFocusPath(dir.path)}
-          title={dir.path}
+          onClick={() => onSelectScope(entry.path)}
+          onFocus={() => setFocusPath(entry.path)}
+          title={entry.path}
+          style={indent(row.depth)}
           className={cn(
             rowBase,
-            "pl-[10px] font-medium text-foreground/80",
-            scope === dir.path && rowActive
+            "font-medium text-foreground/80",
+            scope === entry.path && rowActive
           )}
         >
           <button
             type="button"
             tabIndex={-1}
-            aria-label={`${row.expanded ? "折叠" : "展开"} ${dir.label}`}
+            aria-label={`${row.expanded ? "折叠" : "展开"} ${entry.label}`}
             onClick={(event) => {
               event.stopPropagation()
-              onToggleDir(dir.path)
+              onToggleDir(entry.path)
             }}
             className="grid size-[15px] shrink-0 place-items-center rounded text-muted-foreground/70 hover:bg-border/60 hover:text-foreground"
           >
@@ -329,44 +345,40 @@ export function CaseModuleTree({
             className="size-3 shrink-0 text-muted-foreground/70"
             aria-hidden="true"
           />
-          <span className="truncate">{dir.label}</span>
+          <span className="truncate">{entry.label}</span>
           <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
-            {dir.count}
+            {entry.count}
           </span>
         </div>
       )
     }
 
-    const file = row.file
-    if (!file) return null
     return (
       <div
         key={row.key}
         role="treeitem"
         tabIndex={rowTab}
-        data-scope={file.path}
+        data-scope={entry.path}
         data-tree-row="true"
-        aria-level={2}
-        aria-selected={scope === file.path}
-        onClick={() => onSelectScope(file.path)}
-        onFocus={() => setFocusPath(file.path)}
-        title={`${file.path} · ${gitStateLabel(file.git)}`}
-        className={cn(
-          rowBase,
-          "pl-[30px]",
-          scope === file.path && rowActive
-        )}
+        aria-level={row.level}
+        aria-selected={scope === entry.path}
+        onClick={() => onSelectScope(entry.path)}
+        onFocus={() => setFocusPath(entry.path)}
+        title={`${entry.path} · ${gitStateLabel(entry.git)}`}
+        style={indent(row.depth)}
+        className={cn(rowBase, scope === entry.path && rowActive)}
       >
+        <span className="size-[15px] shrink-0" aria-hidden="true" />
         <FileCodeIcon
           className="size-3 shrink-0 text-muted-foreground/70"
           aria-hidden="true"
         />
-        <span className="truncate">{file.label}</span>
-        <span title={gitStateTooltip(file.git)}>
-          <GitDot state={file.git} />
+        <span className="truncate">{entry.label}</span>
+        <span title={gitStateTooltip(entry.git)}>
+          <GitDot state={entry.git} />
         </span>
         <span className="ml-auto text-xs tabular-nums text-muted-foreground/60">
-          {file.count}
+          {entry.count}
         </span>
       </div>
     )
@@ -401,16 +413,24 @@ export function CaseModuleTree({
         <>
           <div className="pane-head">
             <span className="pane-title">用例模块</span>
-            <span className="ml-auto inline-flex h-5 shrink-0 items-center rounded border border-border bg-background px-1 font-mono text-xs font-medium tracking-normal text-muted-foreground/60">
-              tests/
-            </span>
+            {badge ? (
+              <span
+                className="ml-auto inline-flex h-5 shrink-0 items-center rounded border border-border bg-background px-1 font-mono text-xs font-medium tracking-normal text-muted-foreground/60"
+                title={roots.join("\n")}
+              >
+                {badge}
+              </span>
+            ) : null}
             <button
               type="button"
               aria-label="收起用例模块"
               title="收起用例模块"
               aria-expanded={true}
               onClick={toggleCollapsed}
-              className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground/70 hover:bg-border/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+              className={cn(
+                "grid size-5 shrink-0 place-items-center rounded text-muted-foreground/70 hover:bg-border/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+                !badge && "ml-auto"
+              )}
             >
               <PanelLeftCloseIcon className="size-3.5" aria-hidden="true" />
             </button>

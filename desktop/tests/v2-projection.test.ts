@@ -15,7 +15,18 @@ test("casesFromV2 restores file-level dedupe", () => {
         keyPrefix: "tests/user_test.py::",
         payload: {
           cases: [
-            { key: "TestUsers.test_create", line: 12, tags: ["smoke"] },
+            {
+              key: "TestUsers.test_create",
+              line: 12,
+              endLine: 15,
+              tags: ["smoke"],
+              feature: "登录",
+              story: "账号",
+              severity: "critical",
+              doc: "创建用户",
+              skip: { reason: "缺少 API 环境", source: "skipif" },
+              fixtures: ["client", "db"],
+            },
             { key: "test_add", line: 1, title: "新增用户" },
           ],
         },
@@ -31,8 +42,17 @@ test("casesFromV2 restores file-level dedupe", () => {
   assert.equal(rows[0].func, "test_create")
   assert.equal(rows[0].title, "test_create")
   assert.equal(rows[0].line, 12)
+  assert.equal(rows[0].feature, "登录")
+  assert.equal(rows[0].story, "账号")
+  assert.equal(rows[0].severity, "critical")
+  assert.equal(rows[0].doc, "创建用户")
+  assert.deepEqual(rows[0].skip, { reason: "缺少 API 环境", source: "skipif" })
+  assert.deepEqual(rows[0].fixtures, ["client", "db"])
   assert.deepEqual(rows[0].markers, ["smoke"])
   assert.equal(rows[0].lastRun, null)
+  assert.deepEqual(projection.files["tests/user_test.py"].ranges, {
+    "tests/user_test.py::TestUsers::test_create": [12, 15],
+  })
   assert.equal(rows[1].id, "tests/user_test.py::test_add")
   assert.equal(rows[1].className, null)
   assert.equal(rows[1].func, "test_add")

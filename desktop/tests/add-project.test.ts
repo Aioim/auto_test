@@ -22,6 +22,7 @@ import {
   removePath,
   rootIdFor,
   setPath,
+  setPaths,
   validateAddForm,
   type AddProjectForm,
 } from "../src/features/projects/lib/add-project-form.ts"
@@ -39,6 +40,7 @@ test("emptyAddForm starts with one empty row per path kind", () => {
   assert.deepEqual(value.casePaths, [""])
   assert.deepEqual(value.dataPaths, [""])
   assert.deepEqual(value.codePaths, [""])
+  assert.deepEqual(value.pagePaths, [""])
 })
 
 test("setPath only touches the addressed row", () => {
@@ -54,6 +56,14 @@ test("addPath appends and removePath keeps one empty row", () => {
 
   const removed = removePath(form({ dataPaths: ["qa/data"] }), "dataPath", 0)
   assert.deepEqual(removed.dataPaths, [""])
+})
+
+test("setPaths replaces a whole group and keeps one row when emptied", () => {
+  const filled = setPaths(form(), "pagePath", ["pages", "qa/pages"])
+  assert.deepEqual(filled.pagePaths, ["pages", "qa/pages"])
+
+  const emptied = setPaths(filled, "pagePath", [])
+  assert.deepEqual(emptied.pagePaths, [""])
 })
 
 test("idFromPath takes the last segment and makes it id-safe", () => {
@@ -112,6 +122,29 @@ test("addFormRoots maps every row onto the right kind", () => {
   assert.equal(new Set(roots.map((root) => root.id)).size, roots.length)
 })
 
+test("addFormRoots saves Page directories as code roots", () => {
+  const roots = addFormRoots(
+    form({
+      root: "E:/qa/demo",
+      codePaths: ["src"],
+      pagePaths: ["pages", "qa/pages"],
+    })
+  )
+
+  assert.deepEqual(
+    roots.map((root) => [root.kind, root.path]),
+    [
+      ["code", "src"],
+      ["code", "pages"],
+      ["code", "qa/pages"],
+    ]
+  )
+  assert.deepEqual(
+    roots.map((root) => root.id),
+    ["src", "pages", "pages-2"]
+  )
+})
+
 test("addFormRoots normalises pasted paths and ignores blank rows", () => {
   const roots = addFormRoots(
     form({
@@ -163,6 +196,13 @@ test("validateAddForm reuses the project-relative path rules", () => {
   )
   assert.equal(dotDot[0].field, "dataPath")
   assert.match(dotDot[0].message, /\.\./)
+
+  const absolutePage = validateAddForm(
+    form({ root: "E:/qa/demo", pagePaths: ["E:/qa/pages"] })
+  )
+  assert.equal(absolutePage[0].field, "pagePath")
+  assert.equal(absolutePage[0].index, 0)
+  assert.match(absolutePage[0].message, /项目相对路径/)
 })
 
 test("validateAddForm flags a duplicate inside one kind only", () => {
@@ -178,6 +218,21 @@ test("validateAddForm flags a duplicate inside one kind only", () => {
   assert.equal(errors[0].field, "casePath")
   assert.equal(errors[0].index, 1)
   assert.match(errors[0].message, /第 1 条/)
+})
+
+test("validateAddForm flags a path repeated across code and Page roots", () => {
+  const errors = validateAddForm(
+    form({
+      root: "E:/qa/demo",
+      codePaths: ["pages"],
+      pagePaths: ["pages"],
+    })
+  )
+
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].field, "pagePath")
+  assert.equal(errors[0].index, 0)
+  assert.match(errors[0].message, /代码路径/)
 })
 
 test("validateAddForm accepts a multi-root business layout", () => {
@@ -197,6 +252,7 @@ test("addFormConfigured is false only when nothing would be saved", () => {
   assert.equal(addFormConfigured(form()), false)
   assert.equal(addFormConfigured(form({ root: "E:/qa/demo" })), false)
   assert.equal(addFormConfigured(form({ casePaths: ["tests"] })), true)
+  assert.equal(addFormConfigured(form({ pagePaths: ["pages"] })), true)
 })
 
 test("addErrorsByField routes errors to their rows", () => {
@@ -215,6 +271,7 @@ test("addErrorsByField routes errors to their rows", () => {
   assert.match(byField.dataPaths[1] ?? "", /重复/)
   assert.equal(byField.dataPaths[0], undefined)
   assert.equal(byField.codePaths[0], undefined)
+  assert.equal(byField.pagePaths[0], undefined)
 })
 
 test("relativePathInRoot folds the native picker result back", () => {
@@ -230,4 +287,3 @@ test("relativePathInRoot rejects directories outside the root", () => {
   assert.equal(relativePathInRoot("E:/qa/demo", "E:/other/tests"), null)
   assert.equal(relativePathInRoot("", "E:/qa/demo"), null)
 })
-

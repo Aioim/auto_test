@@ -6,6 +6,7 @@ import test from "node:test"
 import type { CreateTemplate } from "../src/features/editing/client.ts"
 import {
   defaultRoot,
+  fieldLabel,
   initialValues,
   missingRequired,
   previewTarget,
@@ -21,7 +22,13 @@ function template(overrides: Partial<CreateTemplate> = {}): CreateTemplate {
     roots: [{ id: "cases", path: "tests", writable: true }],
     fields: [
       { name: "module", type: "string", required: true },
-      { name: "name", type: "string", required: true },
+      {
+        name: "name",
+        type: "string",
+        required: true,
+        label: "用例名",
+        help: "用于文件名和函数名",
+      },
       { name: "title", type: "string", required: false, default: "未命名" },
     ],
     ...overrides,
@@ -74,4 +81,10 @@ test("defaultRoot only picks a unique writable root", () => {
     ),
     null
   )
+})
+
+test("fieldLabel prefers the manifest label and falls back to the field name", () => {
+  const caseTemplate = template()
+  assert.equal(fieldLabel(caseTemplate.fields[1]), "用例名")
+  assert.equal(fieldLabel(caseTemplate.fields[0]), "module")
 })

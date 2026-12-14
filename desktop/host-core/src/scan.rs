@@ -13,6 +13,9 @@
 //! * patterns come from the bound engine when one is selected
 //!   (`language.testPatterns` / `language.dataPatterns`), otherwise from a
 //!   generic multi-language fallback list — nothing is hard-coded to `tests/`;
+//! * Page Object directories are the exception the user explicitly asked for:
+//!   `page` / `pages` are returned as the separate `pages` suggestion kind, and
+//!   the dialog decides whether to save them as `code` roots;
 //! * an engine package may live *inside* the project (a checked-out engine repo,
 //!   a vendored `engine/`, a CI copy). Its directory is recognised by
 //!   `autotest.engine.yaml`, reported as `engines` and never counted as project
@@ -56,6 +59,11 @@ pub const GENERIC_TEST_PATTERNS: [&str; 16] = [
 ];
 
 pub const GENERIC_DATA_PATTERNS: [&str; 4] = ["*.yaml", "*.yml", "*.json", "*.csv"];
+
+/// Conventional Page Object directories. The add-project dialog treats them as
+/// code roots (page objects are source the tests import), but shows them
+/// separately so they are easy to verify.
+pub const PAGE_DIR_NAMES: [&str; 2] = ["page", "pages"];
 
 /// JSON/YAML files that are project metadata, never test data.
 pub const DATA_IGNORE: [&str; 13] = [
@@ -166,6 +174,14 @@ fn evidence_label(relative: &str, name: &str) -> String {
 
 fn matches(name: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pattern| glob_match(name, pattern))
+}
+
+fn is_page_dir(relative: &str) -> bool {
+    relative
+        .rsplit('/')
+        .next()
+        .map(|name| PAGE_DIR_NAMES.contains(&name.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
 }
 
 /// One described directory (Python's per-directory record).
@@ -446,6 +462,7 @@ pub fn detect_pytest(root: &Path, records: &[DirRecord]) -> Value {
 enum Kind {
     TestCase,
     TestData,
+    Page,
     Code,
 }
 
@@ -462,6 +479,13 @@ fn reason_for(record: &DirRecord, kind: Kind) -> String {
                 "代码目录".to_string()
             } else {
                 text
+            }
+        }
+        Kind::Page => {
+            if record.files > 0 {
+                format!("Page 对象目录（{} 个文件）", record.files)
+            } else {
+                "Page 对象目录".to_string()
             }
         }
         Kind::TestCase | Kind::TestData => {
@@ -496,6 +520,12 @@ fn candidates(records: &[DirRecord], kind: Kind, limit: usize) -> Vec<Value> {
         let count = match kind {
             Kind::TestCase => record.test_files,
             Kind::TestData => record.data_files,
+            Kind::Page => {
+                if !is_page_dir(&record.path) {
+                    continue;
+                }
+                record.files
+            }
             Kind::Code => {
                 if !record.git && record.markers.is_empty() {
                     continue;
@@ -508,7 +538,9 @@ fn candidates(records: &[DirRecord], kind: Kind, limit: usize) -> Vec<Value> {
                 }
             }
         };
-        if count == 0 {
+        // 空的 Page 目录也要能选到（页面对象可能还没写文件）；用例/数据/代码
+        // 仍以真实文件作为证据。
+        if count == 0 && kind != Kind::Page {
             continue;
         }
         own.insert(record.path.clone(), count);
@@ -525,7 +557,7 @@ fn candidates(records: &[DirRecord], kind: Kind, limit: usize) -> Vec<Value> {
         })
         .collect();
 
-    if kind != Kind::Code {
+    if matches!(kind, Kind::TestCase | Kind::TestData) {
         let label = if kind == Kind::TestCase {
             "用例文件"
         } else {
@@ -645,6 +677,7 @@ pub fn scan_tree(
     let suggestions = json!({
         "testCase": candidates(&records, Kind::TestCase, 8),
         "testData": candidates(&records, Kind::TestData, 8),
+        "pages": candidates(&records, Kind::Page, 8),
         "code": candidates(&records, Kind::Code, 8),
     });
     engines.sort_by(|left, right| {
@@ -1008,6 +1041,7 @@ authoring:
                 "testData": [
                     { "path": "test_data", "files": 1, "reason": "1 个数据文件（users.csv）" }
                 ],
+                "pages": [],
                 "code": []
             },
             "engines": [],
@@ -1046,6 +1080,7 @@ authoring:
                 "testData": [
                     { "path": "test_data/cases", "files": 1, "reason": "1 个数据文件（login.yaml）" }
                 ],
+                "pages": [],
                 "code": [
                     { "path": "packages/sdk", "files": 2, "reason": "package.json" },
                     { "path": ".", "files": 1, "reason": "git 仓库" },
@@ -1094,6 +1129,29 @@ authoring:
         // Evidence is explained, not just ranked.
         assert!(reason(&result["suggestions"], "testCase", "tests").contains("1 个用例文件"));
         assert!(reason(&result["suggestions"], "testCase", "tests").contains("conftest.py"));
+    }
+
+    #[test]
+    fn scan_finds_page_object_directories() {
+        let temp = TempDir::new("pages");
+        let root = temp.path().join("workspace");
+        write_file(&root, "pages/base_page.py", "class BasePage: pass\n");
+        write_file(
+            &root,
+            "pages/components/login_page.py",
+            "class LoginPage: pass\n",
+        );
+        write_file(&root, "tests/test_login.py", "");
+        write_file(&root, "test_data/login.yaml", "user: admin\n");
+
+        let result = scan(&root);
+
+        assert_eq!(
+            paths(&result["suggestions"], "pages"),
+            vec!["pages".to_string()]
+        );
+        let reason = reason(&result["suggestions"], "pages", "pages");
+        assert!(reason.contains("Page") && reason.contains("1 个文件"));
     }
 
     #[test]

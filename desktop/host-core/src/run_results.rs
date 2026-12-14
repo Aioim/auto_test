@@ -512,8 +512,11 @@ pub(crate) fn join_results(cases: &[Value], entries: &[Value], order: &[String])
                 if let Some(candidates) =
                     title_index.get(&(file.to_string(), normalize_title(title)))
                 {
-                    if let Some(found) = candidates.first() {
-                        case = Some(found);
+                    // A title heuristic is a guess. Only use it when it points
+                    // at exactly one case; duplicate titles become unmatched
+                    // instead of being attributed to whichever came first.
+                    if candidates.len() == 1 {
+                        case = candidates.first().copied();
                         matched_by = "heuristic";
                     }
                 }

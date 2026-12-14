@@ -1,7 +1,7 @@
 /**
- * 最近项目：直接切换，不需要回到标题栏下拉。
+ * 最近项目：直接切换，不需要回到侧栏顶部项目切换。
  *
- * 列表来自 sidecar 状态文件（`project.recent`），和标题栏项目下拉同源；
+ * 列表来自 sidecar 状态文件（`project.recent`），和侧栏顶部项目切换同源；
  * 这里多显示一条根路径，方便同名项目区分。
  */
 
@@ -39,7 +39,7 @@ export function RecentProjectsCard({
   return (
     <SectionCard
       title="最近项目"
-      description="来自 sidecar 状态文件，与标题栏项目下拉同源。"
+      description="来自 sidecar 状态文件，与侧栏顶部项目切换同源。"
       actions={
         onOpenOther ? (
           <Button type="button" size="xs" variant="ghost" onClick={onOpenOther}>

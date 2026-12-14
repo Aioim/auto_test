@@ -126,7 +126,7 @@ export function RunTab({ item }: { item: CaseItem }) {
       </div>
 
       <p className="m-0 text-[11px] leading-relaxed text-muted-foreground/60">
-        页面不执行用例。结果来自生成索引时执行的一次 pytest；e2e 默认不纳入执行范围。
+        这里是账本里的最近一次结果；行内运行/运行选中会真实执行 pytest 并写入运行账本。
       </p>
     </div>
   )

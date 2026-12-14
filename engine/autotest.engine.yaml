@@ -85,9 +85,9 @@ authoring:
       target: "{module}/test_{name}.py"
       rootKind: "testCase"
       fields:
-        - { name: module, type: string, required: true }
-        - { name: title, type: string, required: true }
-        - { name: tags, type: "string[]", default: [] }
+        - { name: module, label: "模块目录", help: "相对于用例根的目录，例如 api", type: string, required: true }
+        - { name: name, label: "用例名", help: "用于生成 test_<name>.py 与 test_<name> 函数", type: string, required: true }
+        - { name: title, label: "标题", help: "写入用例文件内的标题（docstring）", type: string, required: true }
 
 watch:
   extensions: [".py", ".yaml", ".json"]

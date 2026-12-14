@@ -123,9 +123,46 @@ def test_dedupe_is_a_ratio_not_a_record() -> None:
     case = unit["payload"]["cases"][0]
     assert case["key"] == "test_case_00000"
     assert case["line"] == 5
+    assert case["endLine"] == 6
     assert "title" not in case
     assert "tags" not in case
     assert "locator" not in case
+
+
+def test_case_metadata_reaches_the_projection_without_source_details() -> None:
+    service = service_with(
+        "tests/test_a.py",
+        [
+            {
+                "key": "tests/test_a.py::test_meta",
+                "title": "创建用户",
+                "locator": {"uri": "tests/test_a.py", "line": 3, "endLine": 7},
+                "traits": {
+                    "tags": ["smoke"],
+                    "feature": "登录",
+                    "story": "账号",
+                    "severity": "critical",
+                    "doc": "创建用户",
+                    "skip": {"reason": "缺少 API 环境", "source": "skipif"},
+                    "fixtures": ["client", "db"],
+                    "decorators": ["@pytest.mark.smoke"],
+                    "signature": "()",
+                    "defLine": ["def test_meta():"],
+                },
+            }
+        ],
+    )
+    case = service.get("cases")["units"][0]["payload"]["cases"][0]
+    assert case["endLine"] == 7
+    assert case["feature"] == "登录"
+    assert case["story"] == "账号"
+    assert case["severity"] == "critical"
+    assert case["doc"] == "创建用户"
+    assert case["skip"] == {"reason": "缺少 API 环境", "source": "skipif"}
+    assert case["fixtures"] == ["client", "db"]
+    assert case["tags"] == ["smoke"]
+    assert "decorators" not in case
+    assert "defLine" not in case
 
 
 def test_prefix_plus_local_restores_every_key() -> None:

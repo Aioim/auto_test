@@ -173,8 +173,31 @@ def _slim_case(case: Mapping[str, Any], prefix: str) -> dict[str, Any]:
         line = locator.get("line")
         if isinstance(line, int) and not isinstance(line, bool) and line > 0:
             slim["line"] = line
+        end_line = locator.get("endLine")
+        if (
+            isinstance(end_line, int)
+            and not isinstance(end_line, bool)
+            and end_line > 0
+            and isinstance(line, int)
+            and not isinstance(line, bool)
+            and line > 0
+            and end_line > line
+        ):
+            slim["endLine"] = end_line
     traits = case.get("traits")
     if isinstance(traits, Mapping):
+        for field in ("feature", "story", "severity", "doc"):
+            value = traits.get(field)
+            if isinstance(value, str) and value:
+                slim[field] = value
+        skip = traits.get("skip")
+        if isinstance(skip, Mapping):
+            slim["skip"] = dict(skip)
+        fixtures = traits.get("fixtures")
+        if isinstance(fixtures, list):
+            values = [str(item) for item in fixtures if isinstance(item, str)]
+            if values:
+                slim["fixtures"] = values
         tags = traits.get("tags")
         if isinstance(tags, list) and tags:
             slim["tags"] = [str(tag) for tag in tags]

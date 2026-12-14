@@ -7,6 +7,7 @@ manifest's validation level. ``syntax`` never executes user code.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from ..errors import EDIT_FAILED, PROJECT_NOT_FOUND, RpcError
@@ -167,6 +168,8 @@ def _templates(context: Any, params: Params) -> dict[str, Any]:
                     "type": item.type,
                     "required": item.required,
                     **({"default": item.default} if item.default is not None else {}),
+                    **({"label": item.label} if item.label else {}),
+                    **({"help": item.help} if item.help else {}),
                 }
                 for item in template.fields
             ],
@@ -217,11 +220,19 @@ def _create(context: Any, params: Params) -> dict[str, Any]:
             },
         )
     fields = params.as_dict("fields", default={}) or {}
-    values = {
-        key: str(value)
-        for key, value in fields.items()
-        if isinstance(value, (str, int, float))
-    }
+    values: dict[str, str] = {}
+    for key, value in fields.items():
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise RpcError(
+                EDIT_FAILED,
+                "EDIT_FAILED",
+                {
+                    "code": "E_VALIDATION",
+                    "stage": "create",
+                    "message": f"模板字段 {key} 必须是字符串或数字",
+                },
+            )
+        values[key] = str(value)
     for field in template.fields:
         if field.name not in values and field.default is not None:
             values[field.name] = str(field.default)
@@ -235,21 +246,22 @@ def _create(context: Any, params: Params) -> dict[str, Any]:
                     "message": f"缺少模板字段：{field.name}",
                 },
             )
-    title = values.get("title") or template.name
-    name = values.get("name") or _slug(title) or "case"
-    values.setdefault("name", name)
-    values.setdefault("title", title)
+        values.setdefault(field.name, "")
+    title = (values.get("title") or "").strip() or template.name
+    name = (values.get("name") or "").strip() or _slug(title) or "case"
+    values["name"] = name
+    values["title"] = title
     target_text = params.as_str("target", default=None) or template.target
     try:
-        relative = _render(target_text, values)
-    except KeyError as exc:
+        relative = _render_target(target_text, values)
+    except ValueError as exc:
         raise RpcError(
             EDIT_FAILED,
             "EDIT_FAILED",
             {
                 "code": "E_VALIDATION",
                 "stage": "create",
-                "message": f"目标路径缺少字段：{exc}",
+                "message": f"目标路径渲染失败：{exc}",
                 "detail": target_text,
             },
         ) from exc
@@ -259,6 +271,16 @@ def _create(context: Any, params: Params) -> dict[str, Any]:
         for rule in project.policy.project_rules()
         if rule.kind == template.root_kind
     ]
+    if root_id is not None and not any(rule.id == root_id for rule in candidates):
+        raise RpcError(
+            EDIT_FAILED,
+            "EDIT_FAILED",
+            {
+                "code": "E_NOT_AUTHORABLE",
+                "stage": "create",
+                "message": f"根 {root_id} 不是模板声明的 {template.root_kind} 根",
+            },
+        )
     if root_id is None:
         if len(candidates) == 1:
             root_id = candidates[0].id
@@ -319,20 +341,36 @@ def _create(context: Any, params: Params) -> dict[str, Any]:
                 "detail": str(exc),
             },
         ) from exc
-    try:
-        payload_text = _render(source, values)
-    except KeyError as exc:
-        raise RpcError(
-            EDIT_FAILED,
-            "EDIT_FAILED",
-            {
-                "code": "E_VALIDATION",
-                "stage": "create",
-                "message": f"模板缺少字段：{exc}",
-            },
-        ) from exc
+    payload_text = _render_template(source, values)
     project_path = project.policy.project_relative(resolved.root_id, resolved.relative)
     project_path = project_path.replace("\\", "/")
+    if manifest.available.get("validate") and manifest.authoring.validate.level != "none":
+        diagnostics = context.analyzer_v2.validate(
+            [{"uri": project_path, "text": payload_text}],
+            level=manifest.authoring.validate.level,
+        )
+        error = next(
+            (
+                item
+                for item in diagnostics
+                if isinstance(item, dict) and item.get("severity") == "error"
+            ),
+            None,
+        )
+        if error is not None:
+            line = int(error.get("line") or 0)
+            column = int(error.get("column") or 0)
+            message = str(error.get("message") or "生成内容未通过校验")
+            raise RpcError(
+                EDIT_FAILED,
+                "EDIT_FAILED",
+                {
+                    "code": "E_VALIDATION",
+                    "stage": "create",
+                    "message": f"生成的用例未通过校验：第 {line} 行第 {column} 列：{message}",
+                    "detail": json.dumps(diagnostics, ensure_ascii=False),
+                },
+            )
     written = project.files.write_text(
         resolved.root_id, resolved.relative, payload_text
     )
@@ -345,11 +383,59 @@ def _create(context: Any, params: Params) -> dict[str, Any]:
     }
 
 
-def _render(template: str, values: dict[str, str]) -> str:
-    rendered = template
-    for key, value in values.items():
-        rendered = rendered.replace("{" + key + "}", value)
-    return rendered
+def _scan_placeholders(template: str):
+    """Yield ``(kind, key, start, end)`` for single/double brace tokens.
+
+    ``kind`` is ``1`` for ``{field}`` and ``2`` for ``{{field}}``. Braces that
+    never close are not tokens; callers preserve them as ordinary text.
+    """
+
+    index = 0
+    while index < len(template):
+        if template.startswith("{{", index):
+            close = template.find("}}", index + 2)
+            if close != -1:
+                yield 2, template[index + 2 : close], index, close + 2
+                index = close + 2
+                continue
+        if template[index] == "{":
+            close = template.find("}", index + 1)
+            if close != -1:
+                yield 1, template[index + 1 : close], index, close + 1
+                index = close + 1
+                continue
+        index += 1
+
+
+def _render_target(template: str, values: dict[str, str]) -> str:
+    rendered: list[str] = []
+    cursor = 0
+    for kind, key, start, end in _scan_placeholders(template):
+        rendered.append(template[cursor:start])
+        if kind == 2:
+            raise ValueError("目标路径不支持 {{...}} 占位符")
+        if key not in values:
+            raise ValueError(f"目标路径残留未知占位符 {{{key}}}")
+        rendered.append(values[key])
+        cursor = end
+    rendered.append(template[cursor:])
+    return "".join(rendered)
+
+
+def _render_template(template: str, values: dict[str, str]) -> str:
+    rendered: list[str] = []
+    cursor = 0
+    for kind, key, start, end in _scan_placeholders(template):
+        if key not in values:
+            continue
+        rendered.append(template[cursor:start])
+        if kind == 2:
+            rendered.append(json.dumps(values[key], ensure_ascii=False))
+        else:
+            rendered.append(values[key])
+        cursor = end
+    rendered.append(template[cursor:])
+    return "".join(rendered)
 
 
 def _slug(text: str) -> str:
@@ -393,8 +479,12 @@ def _validate(context: Any, params: Params) -> dict[str, Any]:
         return {"ok": True, "diagnostics": [], "skipped": True, "reason": "level=none"}
     uri = project.policy.project_relative(resolved.root_id, resolved.relative)
     diagnostics = context.analyzer_v2.validate([{"uri": uri, "text": text}], level=level)
+    ok = not any(
+        isinstance(item, dict) and item.get("severity") == "error"
+        for item in diagnostics
+    )
     return {
-        "ok": not diagnostics,
+        "ok": ok,
         "level": level,
         "path": uri,
         "diagnostics": diagnostics,
@@ -402,4 +492,3 @@ def _validate(context: Any, params: Params) -> dict[str, Any]:
 
 
 __all__ = ["register"]
-

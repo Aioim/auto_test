@@ -1,15 +1,16 @@
 /** 用例列表的过滤、计数与树聚合。全部是纯函数，页面只管状态。 */
 
-import { MARKER_LABEL, SKIP_KIND_LABEL, SUITE_LABEL } from "../data/case-labels"
-import { matchesGitFilter } from "../../git/lib/git-assets"
-import { SUITE_ORDER, definitionKey, isFailed, isNoMeta } from "./case-health"
+import { MARKER_LABEL, SKIP_KIND_LABEL } from "../data/case-labels.ts"
+import { matchesGitFilter } from "../../git/lib/git-assets.ts"
+import { definitionKey, isFailed, isNoMeta } from "./case-health.ts"
 import type {
   CaseCounts,
   CaseFilters,
   CaseItem,
   CaseQuick,
+  CaseTreeEntry,
   SkipKind,
-  TreeDirNode,
+  TreeFileNode,
 } from "../types"
 
 export interface OptionCount {
@@ -148,36 +149,75 @@ export function countsOf(items: CaseItem[]): CaseCounts {
   }
 }
 
-export function treeOf(items: CaseItem[]): TreeDirNode[] {
-  const files = new Map<string, Map<string, number>>()
-  const gitByFile = new Map<string, CaseItem["git"]>()
+export function treeOf(items: CaseItem[]): CaseTreeEntry[] {
+  const byFile = new Map<string, { count: number; git: CaseItem["git"] }>()
   for (const item of items) {
-    const dir = item.file.split("/").slice(0, 2).join("/")
-    const bucket = files.get(dir) ?? new Map<string, number>()
-    bucket.set(item.file, (bucket.get(item.file) ?? 0) + 1)
-    files.set(dir, bucket)
-    if (!gitByFile.has(item.file)) gitByFile.set(item.file, item.git)
+    const existing = byFile.get(item.file)
+    if (existing) existing.count += 1
+    else byFile.set(item.file, { count: 1, git: item.git })
   }
 
-  return SUITE_ORDER.filter((suite) => files.has(`tests/${suite}`)).map(
-    (suite) => {
-      const entries = [...(files.get(`tests/${suite}`) ?? new Map())].sort(
-        ([left], [right]) => left.localeCompare(right, "en")
-      )
-      const fileNodes = entries.map(([path, count]) => ({
-        path,
-        label: path.split("/").pop() ?? path,
-        count,
-        git: gitByFile.get(path) ?? null,
-      }))
-      return {
-        path: `tests/${suite}`,
-        label: SUITE_LABEL[suite],
-        count: fileNodes.reduce((sum, node) => sum + node.count, 0),
-        files: fileNodes,
+  interface Bucket {
+    files: TreeFileNode[]
+    dirs: Map<string, Bucket>
+  }
+  const root: Bucket = { files: [], dirs: new Map() }
+
+  for (const [path, info] of [...byFile].sort(([left], [right]) =>
+    left.localeCompare(right, "en")
+  )) {
+    const segments = path.split("/")
+    const label = segments.pop() ?? path
+    let bucket = root
+    for (const segment of segments) {
+      let child = bucket.dirs.get(segment)
+      if (!child) {
+        child = { files: [], dirs: new Map() }
+        bucket.dirs.set(segment, child)
       }
+      bucket = child
     }
-  )
+    bucket.files.push({
+      kind: "file",
+      path,
+      label,
+      count: info.count,
+      git: info.git,
+    })
+  }
+
+  const serialize = (bucket: Bucket, prefix: string): CaseTreeEntry[] => {
+    const dirs: CaseTreeEntry[] = [...bucket.dirs]
+      .sort(([left], [right]) => left.localeCompare(right, "en"))
+      .map(([name, child]) => {
+        const path = prefix ? `${prefix}/${name}` : name
+        const children = serialize(child, path)
+        return {
+          kind: "dir",
+          path,
+          label: name,
+          count: children.reduce((sum, entry) => sum + entry.count, 0),
+          children,
+        }
+      })
+    const files = [...bucket.files].sort((left, right) =>
+      left.label.localeCompare(right.label, "en")
+    )
+    return [...dirs, ...files]
+  }
+  return serialize(root, "")
+}
+
+/** Label for the current scope, searching nested directory/file nodes. */
+export function scopeLabelOf(entries: CaseTreeEntry[], scope: string): string {
+  for (const entry of entries) {
+    if (entry.path === scope) return entry.label
+    if (entry.kind === "dir") {
+      const nested = scopeLabelOf(entry.children, scope)
+      if (nested !== scope) return nested
+    }
+  }
+  return scope
 }
 
 export function markerOptions(items: CaseItem[]): OptionCount[] {

@@ -19,8 +19,13 @@ import {
   type ConfigRootDraft,
 } from "./project-view.ts"
 
-/** 三类路径字段；`root` 是项目根，不属于根清单。 */
-export type AddPathField = "casePath" | "dataPath" | "codePath"
+/**
+ * 四类路径字段；`root` 是测试路径（项目根），不属于根清单。
+ *
+ * `pagePath` 是测试路径下约定俗成的 Page Object 目录。项目配置里没有单独的
+ * page 根类型，页面对象也是测试引用的源码，所以保存时归入 `code`。
+ */
+export type AddPathField = "casePath" | "dataPath" | "codePath" | "pagePath"
 
 /** 弹窗里的一份草稿；每类路径都可以有多行。 */
 export interface AddProjectForm {
@@ -28,18 +33,28 @@ export interface AddProjectForm {
   casePaths: string[]
   dataPaths: string[]
   codePaths: string[]
+  pagePaths: string[]
 }
 
 const FIELD_KIND: Record<AddPathField, string> = {
   casePath: "testCase",
   dataPath: "testData",
   codePath: "code",
+  pagePath: "code",
 }
 
 const FIELD_VALUES: Record<AddPathField, keyof AddProjectForm> = {
   casePath: "casePaths",
   dataPath: "dataPaths",
   codePath: "codePaths",
+  pagePath: "pagePaths",
+}
+
+const FIELD_LABEL: Record<AddPathField, string> = {
+  casePath: "测试用例路径",
+  dataPath: "测试数据路径",
+  codePath: "代码路径",
+  pagePath: "Page 目录",
 }
 
 export type AddFormError = {
@@ -68,6 +83,7 @@ export function emptyAddForm(): AddProjectForm {
     casePaths: [""],
     dataPaths: [""],
     codePaths: [""],
+    pagePaths: [""],
   }
 }
 
@@ -87,6 +103,16 @@ export function setPath(
     ...form,
     [key]: values.map((item, itemIndex) => (itemIndex === index ? value : item)),
   }
+}
+
+/** 整组替换多值路径；传空数组时保留一个空行。 */
+export function setPaths(
+  form: AddProjectForm,
+  field: AddPathField,
+  values: string[]
+): AddProjectForm {
+  const key = FIELD_VALUES[field]
+  return { ...form, [key]: values.length > 0 ? values : [""] }
 }
 
 export function addPath(form: AddProjectForm, field: AddPathField): AddProjectForm {
@@ -162,6 +188,7 @@ export function addFormDrafts(form: AddProjectForm): ConfigRootDraft[] {
   collect("casePath")
   collect("dataPath")
   collect("codePath")
+  collect("pagePath")
 
   const taken = new Set<string>()
   return entries.map((entry) => {
@@ -194,7 +221,7 @@ function relativePathMessage(field: AddPathField, value: string): string | null 
 }
 
 /**
- * 表单校验：项目根必须是绝对路径（sidecar 的 `project.open` 也这么要求），
+ * 表单校验：测试路径（项目根）必须是绝对路径（`project.open` 也这么要求），
  * 三类相对路径复用配置页的规则，同类里不许出现重复目录。
  */
 export function validateAddForm(form: AddProjectForm): AddFormError[] {
@@ -202,7 +229,7 @@ export function validateAddForm(form: AddProjectForm): AddFormError[] {
 
   const root = form.root.trim()
   if (!root) {
-    errors.push({ field: "root", message: "请填写项目根目录" })
+    errors.push({ field: "root", message: "请填写测试路径（项目根目录）" })
   } else if (!isAbsolutePath(root)) {
     errors.push({
       field: "root",
@@ -210,7 +237,18 @@ export function validateAddForm(form: AddProjectForm): AddFormError[] {
     })
   }
 
-  const fields: AddPathField[] = ["casePath", "dataPath", "codePath"]
+  const fields: AddPathField[] = [
+    "casePath",
+    "dataPath",
+    "codePath",
+    "pagePath",
+  ]
+  // 用例/数据/代码的 kind 不同，同一条路径可以按不同用途登记；但代码路径与
+  // Page 目录最终都会写成 `code` 根，所以还要跨字段查重，避免生成重复根。
+  const seenRoots = new Map<
+    string,
+    { field: AddPathField; index: number }
+  >()
   for (const field of fields) {
     const seen = new Map<string, number>()
     pathsOf(form, field).forEach((value, index) => {
@@ -231,6 +269,20 @@ export function validateAddForm(form: AddProjectForm): AddFormError[] {
         return
       }
       seen.set(path, index)
+      const rootKey = `${FIELD_KIND[field]}\u0000${path}`
+      const earlier = seenRoots.get(rootKey)
+      if (earlier !== undefined) {
+        errors.push({
+          field,
+          index,
+          message:
+            earlier.field === field
+              ? `与第 ${earlier.index + 1} 条重复`
+              : `与「${FIELD_LABEL[earlier.field]}」第 ${earlier.index + 1} 条重复`,
+        })
+        return
+      }
+      seenRoots.set(rootKey, { field, index })
     })
   }
 
@@ -245,13 +297,15 @@ export function addErrorsByField(
   casePaths: Record<number, string>
   dataPaths: Record<number, string>
   codePaths: Record<number, string>
+  pagePaths: Record<number, string>
 } {
   const result: {
     root?: string
     casePaths: Record<number, string>
     dataPaths: Record<number, string>
     codePaths: Record<number, string>
-  } = { casePaths: {}, dataPaths: {}, codePaths: {} }
+    pagePaths: Record<number, string>
+  } = { casePaths: {}, dataPaths: {}, codePaths: {}, pagePaths: {} }
   for (const error of errors) {
     if (error.field === "root") {
       result.root = error.message
@@ -262,7 +316,9 @@ export function addErrorsByField(
         ? "casePaths"
         : error.field === "dataPath"
           ? "dataPaths"
-          : "codePaths"
+          : error.field === "codePath"
+            ? "codePaths"
+            : "pagePaths"
     if (error.index !== undefined) result[key][error.index] = error.message
   }
   return result

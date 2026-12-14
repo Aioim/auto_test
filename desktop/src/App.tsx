@@ -38,7 +38,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 
 type View = ShellView
 
-/** 项目配置页与运行中心没有 AI 面板；标题栏据此隐藏入口，其余页面保持原行为。 */
+/** 项目配置页与运行中心没有 AI 面板；标题栏入口仍显示，但置灰不可用。 */
 const AI_PANEL_ID: Record<View, string | null> = {
   cases: "case-ai-panel",
   catalog: "catalog-ai-panel",
@@ -345,11 +345,8 @@ export default function App() {
               onToggleAi={
                 AI_PANEL_ID[view] ? () => setAiOpen((open) => !open) : undefined
               }
-              onOpenProjects={() => setView("projects")}
-              projects={projectList}
-              currentProject={currentRoot}
-              onSelectProject={selectProject}
-              onAddProject={() => setPickerOpen(true)}
+              runsActive={view === "runs"}
+              onOpenRuns={() => openRuns()}
             />
 
             <div className="relative flex min-h-0 flex-1 bg-muted/40">
@@ -360,7 +357,11 @@ export default function App() {
                 projectCount={projectList.length}
                 runCount={runCount}
                 recentRuns={recentRuns}
+                projects={projectList}
+                currentProject={currentRoot}
                 status={navStatus[view]}
+                onSelectProject={selectProject}
+                onAddProject={() => setPickerOpen(true)}
                 onNavigate={navigate}
                 onOpenRun={(runId) => openRuns(runId)}
                 onOpenRuns={() => openRuns()}

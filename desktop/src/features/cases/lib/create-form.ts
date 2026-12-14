@@ -2,7 +2,7 @@
  * 新建用例表单的纯逻辑。
  *
  * 字段来自引擎清单（`authoring.create[].fields`），这里只做三件事：给默认值、
- * 找出缺的必填项、按 `target` 拼出路径预览。真正的路径校验与写入在 sidecar。
+ * 找出缺的必填项、按 `target` 拼出路径预览。真正的路径校验与写入在宿主。
  */
 
 import type { CreateField, CreateTemplate } from "../../editing/client"
@@ -48,7 +48,7 @@ export function defaultRoot(template: CreateTemplate): string | null {
   return writable.length === 1 ? writable[0].id : null
 }
 
-/** 模板字段的展示标签：`snake_case` 保持原样，UI 只做首字母大写兜底。 */
+/** 模板字段的展示标签：引擎没有提供 label 时退回字段名。 */
 export function fieldLabel(field: CreateField): string {
-  return field.name
+  return field.label?.trim() || field.name
 }

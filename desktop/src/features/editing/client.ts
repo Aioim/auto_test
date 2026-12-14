@@ -65,6 +65,10 @@ export interface CreateField {
   type: string
   required: boolean
   default?: unknown
+  /** Engine-provided label; absent means the UI falls back to `name`. */
+  label?: string
+  /** Optional one-line explanation shown under the input. */
+  help?: string
 }
 
 export interface CreateRoot {

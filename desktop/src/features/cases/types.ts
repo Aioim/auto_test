@@ -1,7 +1,7 @@
 /**
  * 用例管理页的领域类型。
  *
- * 一行 = 一个 pytest nodeid。数据不是手写的演示值，而是 sidecar 的
+ * 一行 = 一个 pytest nodeid。数据不是手写的演示值，而是 host-core 的
  * `workspace.get(cases)` 投影：pytest 收集的事实按文件缓存，并合并最近一次运行结果。
  *
  * Git 状态不写进 case 行：同一文件的多条用例共享文件级状态，运行时按文件查
@@ -10,7 +10,7 @@
 
 import type { GitFileState, GitFilter } from "../git/types"
 
-export type CaseSuite = "api" | "e2e" | "unit"
+export type CaseSuite = "api" | "e2e" | "unit" | "other"
 export type CaseState = "passed" | "failed" | "skipped" | "error"
 
 /** 跳过归因：静态条件与运行期 skip 走同一套分类，便于筛选与统计。 */
@@ -62,12 +62,12 @@ export interface CaseRun {
   message: string | null
 }
 
-/** 用例行；字段与 sidecar `workspace.get(cases)` 还原出的行一致。 */
+/** 用例行；字段与 host-core `workspace.get(cases)` 还原出的行一致。 */
 export interface CaseRow {
   id: string
   /** 相对 `engine/` 的路径，例如 `tests/unit/test_cache_utils.py`。 */
   file: string
-  /** `def` 所在行（1-based）。 */
+  /** 定义首行（含装饰器，1-based）。 */
   line: number
   /** `def` 块各行原文（多行签名会一直读到 `:` 结尾那行），源码片段用。 */
   defLine: string[]
@@ -132,7 +132,7 @@ export interface CaseFilters {
 
 export interface CaseCounts {
   all: number
-  /** 唯一 (file, class, func) 数；539 个 nodeid 里只有 461 个定义。 */
+  /** 唯一 (file, class, func) 数。 */
   definitions: number
   business: number
   sample: number
@@ -146,18 +146,23 @@ export interface CaseCounts {
 }
 
 export interface TreeFileNode {
+  kind: "file"
   path: string
   label: string
   count: number
   git: GitFileState | null
 }
 
+/** Directory nodes can nest and contain both files and subdirectories. */
 export interface TreeDirNode {
+  kind: "dir"
   path: string
   label: string
   count: number
-  files: TreeFileNode[]
+  children: CaseTreeEntry[]
 }
+
+export type CaseTreeEntry = TreeFileNode | TreeDirNode
 
 /** 索引元信息：只保留 v2 投影真实提供的计数。 */
 export interface CaseIndexMeta {

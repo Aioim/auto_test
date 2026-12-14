@@ -66,7 +66,7 @@ export function GitFileSection({
   if (draft) {
     return (
       <div className="rounded-md border border-border bg-muted/20 px-2.5 py-2 text-xs text-muted-foreground">
-        本地草稿：尚未写盘、尚未提交到 Git。保存并走分支 + PR 后才会出现提交状态。
+        本地草稿：尚未写盘、尚未提交到 Git。写盘后文件状态会出现在这里，提交仍需在 Git 中完成。
       </div>
     )
   }

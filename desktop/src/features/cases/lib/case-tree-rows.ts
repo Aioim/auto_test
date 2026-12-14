@@ -1,67 +1,88 @@
-import type { TreeDirNode, TreeFileNode } from "../types"
+import type { CaseTreeEntry } from "../types"
 
-/** 用例模块树的一行：全部用例 / 目录 / 文件。 */
+/** One row of the case module tree. */
 export interface CaseTreeRow {
-  /** "all" / 目录 path / 文件 path。 */
+  /** "all" or the entry path. */
   key: string
   kind: "all" | "dir" | "file"
-  /** `aria-level`：全部用例与顶层目录是 1，文件是 2。 */
+  /** 0 = all; top-level entries are depth 0. */
+  depth: number
+  /** `aria-level`: 全部用例 is 1, top-level entries are 2. */
   level: number
   label: string
   count: number
-  dir: TreeDirNode | null
-  file: TreeFileNode | null
+  entry: CaseTreeEntry | null
   expanded: boolean
 }
 
 /**
- * 把「展开状态下可见的模块树」压平成行列表，供左侧栏虚拟滚动使用。
+ * Flatten the visible case module tree for the virtualized sidebar.
  *
- * 目录只有一层，但文件可能上万（每个 test 文件一行），全量渲染会
- * 变成上万行 DOM；压平后组件只挂视口内的十几行。
+ * Directories may be nested and files can appear at any level, including the
+ * project root. The row count is still small enough to window because only
+ * expanded directories contribute children.
  */
 export function flattenCaseTree(
-  tree: TreeDirNode[],
+  entries: CaseTreeEntry[],
   expanded: ReadonlySet<string>
 ): CaseTreeRow[] {
   const rows: CaseTreeRow[] = [
     {
       key: "all",
       kind: "all",
+      depth: 0,
       level: 1,
       label: "全部用例",
       count: 0,
-      dir: null,
-      file: null,
+      entry: null,
       expanded: false,
     },
   ]
 
-  for (const dir of tree) {
-    const isExpanded = expanded.has(dir.path)
-    rows.push({
-      key: dir.path,
-      kind: "dir",
-      level: 1,
-      label: dir.label,
-      count: dir.count,
-      dir,
-      file: null,
-      expanded: isExpanded,
-    })
-    if (!isExpanded) continue
-    for (const file of dir.files) {
+  const walk = (list: CaseTreeEntry[], depth: number) => {
+    for (const entry of list) {
+      if (entry.kind === "dir") {
+        const isExpanded = expanded.has(entry.path)
+        rows.push({
+          key: entry.path,
+          kind: "dir",
+          depth,
+          level: depth + 2,
+          label: entry.label,
+          count: entry.count,
+          entry,
+          expanded: isExpanded,
+        })
+        if (isExpanded) walk(entry.children, depth + 1)
+        continue
+      }
       rows.push({
-        key: file.path,
+        key: entry.path,
         kind: "file",
-        level: 2,
-        label: file.label,
-        count: file.count,
-        dir: null,
-        file,
+        depth,
+        level: depth + 2,
+        label: entry.label,
+        count: entry.count,
+        entry,
         expanded: false,
       })
     }
   }
+
+  walk(entries, 0)
   return rows
+}
+
+/** Every directory path in the tree, used to expand new/initial directories. */
+export function allCaseDirKeys(entries: CaseTreeEntry[]): string[] {
+  const keys: string[] = []
+  const walk = (list: CaseTreeEntry[]) => {
+    for (const entry of list) {
+      if (entry.kind !== "dir") continue
+      keys.push(entry.path)
+      walk(entry.children)
+    }
+  }
+  walk(entries)
+  return keys
 }

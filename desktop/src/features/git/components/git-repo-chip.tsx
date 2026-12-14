@@ -84,7 +84,7 @@ export type GitRepoChipProps = {
   /** “条用例” / “个数据组”。 */
   scopeLabel: string
   counts: GitFilterCounts
-  /** 可选用例文件数：用例页用来区分“539 条用例”和“43 个文件”。 */
+  /** 可选用例文件数：用例页用来区分实例数和文件数。 */
   fileCount?: number
   activeGit: GitFilter[]
   onToggleGit: (filter: GitFilter) => void

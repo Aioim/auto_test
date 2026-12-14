@@ -8,7 +8,7 @@ This adapter only implements the former:
 * ``hello``    -- protocol/features/capabilities;
 * ``analyze``  -- pytest collection + YAML data scan, emitted as v2 units;
 * ``rows``     -- lazy data rows for the groups the UI asks for;
-* ``validate`` -- syntax-only diagnostics (never imports user code);
+* ``validate`` -- syntax diagnostics (never imports user code);
 * ``doctor``   -- toolchain self-check;
 * ``shutdown`` -- exit.
 
@@ -157,6 +157,9 @@ def _case_unit(unit: Any) -> dict[str, Any] | None:
     rows = payload.get("rows")
     if not isinstance(rows, list):
         return None
+    ranges = payload.get("ranges")
+    if not isinstance(ranges, dict):
+        ranges = {}
     junit_keys = payload.get("junitKeys") or {}
     cases: list[dict[str, Any]] = []
     for row in rows:
@@ -175,14 +178,27 @@ def _case_unit(unit: Any) -> dict[str, Any] | None:
         ]
         line = int(row.get("line") or 0)
         # ``defLine`` is the source block (``def``/signature lines), not line
-        # numbers; the locator's end is the last line of that block.
+        # numbers. The semantic layer has a complete definition range, including
+        # decorators, under ``payload.ranges``; prefer it so the case page can
+        # show the whole test and not just its signature.
         block = row.get("defLine") or []
-        end_line = line + max(0, len(block) - 1)
+        definition_key = f"{relative}::{row.get('className') or ''}::{row.get('func') or ''}"
+        source_range = ranges.get(definition_key)
+        if (
+            isinstance(source_range, list)
+            and len(source_range) == 2
+            and all(isinstance(value, int) and not isinstance(value, bool) for value in source_range)
+        ):
+            start_line = max(0, source_range[0])
+            end_line = max(start_line, source_range[1])
+        else:
+            start_line = max(0, line)
+            end_line = start_line + max(0, len(block) - 1)
         cases.append(
             {
                 "key": key,
                 "title": str(row.get("title") or row.get("func") or key.rsplit("::", 1)[-1]),
-                "locator": {"uri": relative, "line": line, "endLine": end_line},
+                "locator": {"uri": relative, "line": start_line, "endLine": end_line},
                 "resultKeys": result_keys,
                 "runTarget": key,
                 "traits": {
@@ -191,6 +207,20 @@ def _case_unit(unit: Any) -> dict[str, Any] | None:
                     "tags": [str(item) for item in row.get("markers") or []],
                     "params": [str(row["param"])] if row.get("param") is not None else [],
                     "skip": row.get("skip"),
+                    "feature": row.get("feature"),
+                    "story": row.get("story"),
+                    "severity": row.get("severity"),
+                    "doc": row.get("doc"),
+                    "fixtures": [
+                        str(item) for item in row.get("fixtures") or [] if isinstance(item, str)
+                    ],
+                    "decorators": [
+                        str(item) for item in row.get("decorators") or [] if isinstance(item, str)
+                    ],
+                    "signature": str(row.get("signature") or ""),
+                    "defLine": [
+                        str(item) for item in row.get("defLine") or [] if isinstance(item, str)
+                    ],
                 },
             }
         )
@@ -497,7 +527,48 @@ def _rows(request_id: Any, params: dict[str, Any]) -> None:
 def _validate(request_id: Any, params: dict[str, Any]) -> None:
     import ast
 
+    level = str(params.get("level") or "syntax").strip().lower()
     diagnostics: list[dict[str, Any]] = []
+    if level == "none":
+        _result(request_id, {"diagnostics": []})
+        return
+    if level not in ("syntax", "collect"):
+        for item in params.get("files") or []:
+            if not isinstance(item, dict):
+                continue
+            uri = str(item.get("uri") or "")
+            diagnostics.append(
+                {
+                    "uri": uri,
+                    "line": 0,
+                    "column": 0,
+                    "severity": "error",
+                    "code": "PY_VALIDATE_LEVEL",
+                    "message": f"unknown validate level: {level}",
+                }
+            )
+        _result(request_id, {"diagnostics": diagnostics})
+        return
+    if level == "collect":
+        # Collection executes user code. The builtin engine declares only
+        # ``syntax``; do not silently downgrade a requested collect check into
+        # a syntax check that cannot catch import/collection failures.
+        for item in params.get("files") or []:
+            if not isinstance(item, dict):
+                continue
+            uri = str(item.get("uri") or "")
+            diagnostics.append(
+                {
+                    "uri": uri,
+                    "line": 0,
+                    "column": 0,
+                    "severity": "error",
+                    "code": "PY_VALIDATE_UNSUPPORTED",
+                    "message": "内置 pytest 引擎只支持 syntax 级校验",
+                }
+            )
+        _result(request_id, {"diagnostics": diagnostics})
+        return
     for item in params.get("files") or []:
         if not isinstance(item, dict):
             continue

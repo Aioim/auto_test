@@ -26,6 +26,7 @@ import type { CreateTemplate } from "@/features/editing/client"
 
 import {
   defaultRoot,
+  fieldLabel,
   initialValues,
   missingRequired,
   previewTarget,
@@ -168,7 +169,7 @@ export function CreateCaseDialog({
                   className="text-[11px] text-muted-foreground"
                   htmlFor={`create-field-${field.name}`}
                 >
-                  {field.name}
+                  {fieldLabel(field)}
                   {field.required ? (
                     <span className="ml-0.5 text-destructive">*</span>
                   ) : null}
@@ -181,11 +182,22 @@ export function CreateCaseDialog({
                   aria-invalid={
                     field.required && !(values[field.name] ?? "").trim()
                   }
+                  aria-describedby={
+                    field.help ? `create-field-${field.name}-help` : undefined
+                  }
                   onChange={(event) => {
                     const next = event.target.value
                     setValues((prev) => ({ ...prev, [field.name]: next }))
                   }}
                 />
+                {field.help ? (
+                  <p
+                    id={`create-field-${field.name}-help`}
+                    className="m-0 text-[10px] leading-relaxed text-muted-foreground/70"
+                  >
+                    {field.help}
+                  </p>
+                ) : null}
               </div>
             ))}
 

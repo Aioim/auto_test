@@ -16,6 +16,9 @@ Design rules:
   ``dataPatterns``), otherwise from a generic multi-language fallback list —
   different teams structure projects differently, so nothing is hard-coded to
   ``tests/``;
+* Page Object directories are the exception the user explicitly asked for:
+  ``page`` / ``pages`` are returned as the separate ``pages`` suggestion kind,
+  and the dialog decides whether to save them as ``code`` roots;
 * an engine package may live *inside* the project (a checked-out engine repo, a
   vendored ``engine/``, a CI copy). Its directory is recognised by
   ``autotest.engine.yaml``, reported as ``engines`` and never counted as project
@@ -37,6 +40,7 @@ from ..project.file import ProjectFileV2Error, normalize_root_path
 __all__ = [
     "GENERIC_DATA_PATTERNS",
     "GENERIC_TEST_PATTERNS",
+    "PAGE_DIR_NAMES",
     "PYTEST_CONFIG_FILES",
     "PYTEST_MARKERS",
     "check_paths",
@@ -69,6 +73,11 @@ GENERIC_TEST_PATTERNS: tuple[str, ...] = (
 )
 
 GENERIC_DATA_PATTERNS: tuple[str, ...] = ("*.yaml", "*.yml", "*.json", "*.csv")
+
+#: Conventional Page Object directories. The add-project dialog treats them as
+#: code roots (page objects are source the tests import), but shows them
+#: separately so they are easy to verify.
+PAGE_DIR_NAMES: frozenset[str] = frozenset({"page", "pages"})
 
 #: JSON/YAML files that are project metadata, never test data.
 DATA_IGNORE: frozenset[str] = frozenset(
@@ -250,6 +259,10 @@ def _matches(name: str, patterns: Sequence[str]) -> bool:
     return False
 
 
+def _is_page_dir(relative: str) -> bool:
+    return relative.rsplit("/", 1)[-1].lower() in PAGE_DIR_NAMES
+
+
 def _describe_dir(
     path: Path,
     relative: str,
@@ -390,6 +403,10 @@ def _reason_for(record: dict[str, Any], kind: str) -> str:
             parts.append("git 仓库")
         parts.extend(record["markers"][:2])
         return " · ".join(parts) or "代码目录"
+    if kind == "page":
+        count = record["files"]
+        suffix = f"（{count} 个文件）" if count else ""
+        return f"Page 对象目录{suffix}"
     if kind == "testCase":
         label = "个用例文件"
         sample = record["sampleTest"]
@@ -420,7 +437,11 @@ def _candidates(
     own: dict[str, int] = {}
     reasons: dict[str, str] = {}
     for record in records:
-        if kind == "testCase":
+        if kind == "page":
+            if not _is_page_dir(record["path"]):
+                continue
+            count = record["files"]
+        elif kind == "testCase":
             count = record["testFiles"]
         elif kind == "testData":
             count = record["dataFiles"]
@@ -429,7 +450,9 @@ def _candidates(
                 continue
             # 仓库根可能只有子目录、没有文件：仍然算一个候选。
             count = record["files"] or 1
-        if count == 0:
+        # 空的 Page 目录也要能选到（页面对象可能还没写文件）；用例/数据/代码
+        # 仍以真实文件作为证据。
+        if count == 0 and kind != "page":
             continue
         own[record["path"]] = count
         reasons[record["path"]] = _reason_for(record, kind)
@@ -438,7 +461,7 @@ def _candidates(
     entries: dict[str, tuple[int, str]] = {
         path: (count, reasons[path]) for path, count in own.items()
     }
-    if kind != "code":
+    if kind in ("testCase", "testData"):
         descendant_total: dict[str, int] = {}
         descendant_count: dict[str, int] = {}
         for path, count in own.items():
@@ -526,6 +549,7 @@ def scan_tree(
     suggestions = {
         "testCase": _candidates(records, "testCase"),
         "testData": _candidates(records, "testData"),
+        "pages": _candidates(records, "page"),
         "code": _candidates(records, "code"),
     }
     engines.sort(key=lambda item: (item["path"] != ".", item["path"]))

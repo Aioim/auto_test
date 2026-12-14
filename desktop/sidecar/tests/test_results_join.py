@@ -116,7 +116,7 @@ def test_parameterized_results_share_one_case() -> None:
     assert [entry["status"] for entry in entries] == ["passed", "failed"]
 
 
-def test_heuristic_ambiguous_warns_and_picks_first() -> None:
+def test_heuristic_ambiguous_warns_and_leaves_unmatched() -> None:
     cases = [
         {"key": "a", "title": "Same", "locator": {"uri": "f.go"}},
         {"key": "b", "title": "Same", "locator": {"uri": "f.go"}},
@@ -124,5 +124,6 @@ def test_heuristic_ambiguous_warns_and_picks_first() -> None:
     outcome = join_results(
         cases, [{"resultKeys": ["junit:#Same"], "title": "Same", "file": "f.go"}]
     )
-    assert outcome.matched[0]["key"] == "a"
+    assert outcome.matched == []
+    assert len(outcome.unmatched) == 1
     assert outcome.warnings

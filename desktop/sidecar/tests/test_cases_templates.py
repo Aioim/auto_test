@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+
 from autotest_core.methods import build_registry
 from autotest_core.services.project import open_project
 
@@ -38,9 +40,9 @@ authoring:
       target: "{module}/test_{name}.py"
       rootKind: "testCase"
       fields:
-        - { name: module, type: string, required: true }
-        - { name: name, type: string, required: true }
-        - { name: title, type: string, default: "未命名" }
+        - { name: module, label: "模块", help: "用例目录", type: string, required: true }
+        - { name: name, label: "名称", type: string, required: true }
+        - { name: title, label: "标题", type: string, default: "未命名" }
 """
 
 
@@ -79,6 +81,8 @@ def test_v2_templates_list_fields_and_roots() -> None:
             "name",
             "title",
         ]
+        assert template["fields"][0]["label"] == "模块"
+        assert template["fields"][0]["help"] == "用例目录"
         assert template["fields"][2]["default"] == "未命名"
         assert [root_item["id"] for root_item in template["roots"]] == ["cases", "more"]
         assert all(root_item["writable"] for root_item in template["roots"])
@@ -112,6 +116,41 @@ def test_create_uses_the_declared_template() -> None:
         context.close()
 
 
+def test_create_escapes_a_quoted_title_literal() -> None:
+    root = new_temp_dir() / "project"
+    write_v2_project(root)
+    (root / "templates" / "case.py.tmpl").write_text(
+        'def test_{name}():\n    {{title}}\n    assert True\n',
+        encoding="utf-8",
+    )
+    context = make_context(new_temp_dir())
+    try:
+        open_project(context, str(root))
+        registry = build_registry()
+        registry.invoke("workspace.open", context, {})
+        trust_engine(context)
+        result = registry.invoke(
+            "cases.create",
+            context,
+            {
+                "templateId": "new-case",
+                "fields": {
+                    "module": "api",
+                    "name": "quoted",
+                    "title": '含 "引号" 与 {module}',
+                },
+                "rootId": "cases",
+            },
+        )
+        assert result["path"] == "tests/api/test_quoted.py"
+        text = (root / "tests" / "api" / "test_quoted.py").read_text(encoding="utf-8")
+        ast.parse(text)
+        assert '{module}' in text
+        assert '\\"引号\\"' in text
+    finally:
+        context.close()
+
+
 def test_no_engine_means_no_templates() -> None:
     root = new_temp_dir() / "project"
     root.mkdir(parents=True, exist_ok=True)
@@ -126,5 +165,4 @@ def test_no_engine_means_no_templates() -> None:
         assert payload == {"schemaVersion": 2, "create": False, "templates": []}
     finally:
         context.close()
-
 

@@ -11,9 +11,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+
 from autotest_core.methods import build_registry
 from autotest_core.services.scan import GENERIC_TEST_PATTERNS, check_paths, scan_tree
-
 from tests.helpers import ENGINE_FILE, make_context, new_temp_dir, write_script
 
 ENGINE_WITH_PATTERNS = """schemaVersion: 2
@@ -96,6 +96,21 @@ def test_scan_offers_the_shallow_ancestor_of_split_suites() -> None:
     reason = result["suggestions"]["testCase"][0]["reason"]
     assert "含 2 个子目录" in reason and "3 个用例文件" in reason
     assert "solo" not in paths
+
+
+def test_scan_finds_page_object_directories() -> None:
+    root = new_temp_dir() / "workspace"
+    write_script(root, "pages/base_page.py", "class BasePage: pass\n")
+    write_script(root, "pages/components/login_page.py", "class LoginPage: pass\n")
+    write_script(root, "tests/test_login.py", "")
+    write_script(root, "test_data/login.yaml", "user: admin\n")
+
+    result = scan_tree(root)
+
+    assert paths_of(result["suggestions"], "pages") == ["pages"]
+    page = result["suggestions"]["pages"][0]
+    assert "Page" in page["reason"]
+    assert "1 个文件" in page["reason"]
 
 
 def test_scan_skips_run_output_directories() -> None:

@@ -96,13 +96,13 @@ def join_results(
             title = entry.get("title")
             if isinstance(file, str) and isinstance(title, str):
                 candidates = title_index.get((file, normalize_title(title))) or []
-                if candidates:
+                if len(candidates) == 1:
                     matched_case = candidates[0]
                     matched_by = "heuristic"
-                    if len(candidates) > 1:
-                        outcome.warnings.append(
-                            f"标题启发式命中多个用例：{title} ({file})"
-                        )
+                elif candidates:
+                    outcome.warnings.append(
+                        f"标题启发式命中多个用例，未关联：{title} ({file})"
+                    )
         if matched_case is None:
             outcome.unmatched.append(_unmatched_entry(entry))
             continue

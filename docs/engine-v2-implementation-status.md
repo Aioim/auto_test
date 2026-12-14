@@ -1,7 +1,7 @@
 # 引擎可扩展 v2.1 实现状态
 
 > 对照 [engine-extensibility-v2.md](engine-extensibility-v2.md) 的落地清单。
-> 更新于 2026-12-12。
+> 更新于 2026-12-14。
 
 ## 总览
 
@@ -13,6 +13,15 @@
 | P3 UI | 瘦投影直读、运行详情（兼容桥后来已删除） | 基本完成（见差异） |
 | P4 Go/Java | 参考 Analyzer + conformance | 完成（静态解析） |
 | P5 数据/编辑/Executor | rows、create 入口、Executor steps | 完成（数据组结构化编辑 UX 仍缺；YAML 源已支持整文件文本编辑） |
+
+## 用例链路优化（2026-12-14）
+
+- 引擎 case payload 投影 `locator` 的完整定义范围（装饰器首行到函数末行），并在 traits 中携带 feature / story / severity / doc / fixtures / skip；源码细字段（decorators / signature / defLine）留在完整 unit。
+- 宿主瘦投影与前端映射恢复上述元数据；源码切片与高亮改用完整范围。
+- 用例模块树按真实相对目录递归生成（支持任意根/根级文件）；套件由 marker 优先推导，未知归 `other`。
+- 新建模板改为纯 pytest，支持 `label` / `help`、显式 `name`、`{{field}}` 字符串字面量转义与创建前 syntax 校验；内置清单移除无效 tags。
+- 内置 validate 对 collect 返回明确不支持；用例代码保存后做非阻断语法提示。
+- 批量运行前后端限制 100 条；标题启发式仅唯一命中，歧义结果进 unmatched。
 
 ## 模块落点
 

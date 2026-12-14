@@ -338,10 +338,12 @@ poetry / conda / pyenv 的发现只在这次显式探测里发生（`poetry env 
   共同父目录（如 `tests`，`reason` 里写「含 3 个子目录共 50 个用例文件」），叶子目录仍然保留；
 - 数据候选：引擎 `language.dataPatterns`，或通用 `*.yaml/*.yml/*.json/*.csv`；`package.json`、
   `tsconfig.json` 这类工程元数据不算数据；父目录聚合规则同上；
+- Page 候选：目录末级名称为 `page` / `pages`（大小写不敏感；即使目录为空也会列出，`files`
+  为 0）。它们在配置里没有单独的根类型，采用后按 `code` 根保存。
 - 代码候选：目录里有 `.git` 或 `pyproject.toml` / `package.json` / `Cargo.toml` / `go.mod` 等标记。
 
 **引擎目录不算项目内容**：目录里有 `autotest.engine.yaml` 就是引擎包。项目里带着引擎（引擎
-仓库里的 `engine/`、随项目附带的 `vendor/engine`、CI 副本）时，该目录既不下探、也不参与三类
+仓库里的 `engine/`、随项目附带的 `vendor/engine`、CI 副本）时，该目录既不下探、也不参与各类
 候选——引擎自己的 `tests/`、`test_data/` 不是这个项目的根；根目录本身是引擎包时不受此限
 （引擎仓库就是项目，它自己的 `tests/` 仍是项目用例），但根里嵌套的分析器清单会被静默跳过。
 引擎包始终只读：即使项目根（常见的是 `.`）覆盖了引擎目录，写入仍以 `E_READONLY` 拒绝
@@ -351,7 +353,7 @@ poetry / conda / pyenv 的发现只在这次显式探测里发生（`poetry env 
 `output` / `results` / `allure-results` / `junit` 这类运行产物目录——它们不是测试数据；隐藏
 文件（`.env`、`.pre-commit-config.yaml`）与引擎清单本身也按元数据处理，不会算成测试数据。
 
-返回 `{schemaVersion, path, engineId, scanned, truncated, suggestions: {testCase, testData, code},
+返回 `{schemaVersion, path, engineId, scanned, truncated, suggestions: {testCase, testData, pages, code},
 pytest, engines, warnings?}`，每条建议是 `{path, files, reason}`（`path` 为项目相对路径，`.` 表示根）。
 `pytest` 是框架识别证据 `{detected, confidence, evidence[], testFiles, testDirs[]}`：
 `confidence` ∈ `none / medium / high`（`high` 来自 `pytest.ini`/`conftest.py`/配置里的 pytest

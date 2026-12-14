@@ -5,7 +5,6 @@ import type {
   CaseQuickFilter,
   CaseState,
   CaseSuite,
-  CaseTab,
   SkipKind,
 } from "../types"
 
@@ -13,6 +12,7 @@ export const SUITE_LABEL: Record<CaseSuite, string> = {
   api: "API",
   e2e: "E2E",
   unit: "单元",
+  other: "其他",
 }
 
 export const ASSET_LABEL: Record<CaseAsset, string> = {
@@ -49,34 +49,6 @@ export const STATE_LABEL: Record<CaseState, string> = {
   error: "错误",
 }
 
-export const TAB_META: {
-  key: CaseTab
-  label: string
-  hint: string
-  tone?: "warn" | "bad"
-}[] = [
-  {
-    key: "all",
-    label: "全部",
-    hint: "索引里的全部用例（461 个定义 / 539 个执行实例）",
-  },
-  {
-    key: "business",
-    label: "业务标签",
-    hint: "有 allure feature/story 的用例；不等于已验证业务覆盖",
-  },
-  {
-    key: "sample",
-    label: "示例",
-    hint: "e2e 示例/演示资产",
-  },
-  {
-    key: "framework",
-    label: "框架自测",
-    hint: "unit + API Client 离线测试",
-  },
-]
-
 /** 智能视图：与资产 tab 正交，计数可重叠。 */
 export const QUICK_META: {
   key: CaseQuickFilter
@@ -98,7 +70,7 @@ export const QUICK_META: {
   {
     key: "unrun",
     label: "未运行",
-    hint: "当前数据没有这条用例的结果；e2e 默认不执行",
+    hint: "当前数据没有这条用例的结果；可在用例页运行，或由外部/CI 写入账本",
   },
   {
     key: "failed",
