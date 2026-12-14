@@ -356,7 +356,13 @@ export interface ProjectValidation {
  * 不在打开页面时自动跑。`path` 省略时校验当前打开的项目。
  */
 export function validateProject(path?: string | null): Promise<ProjectValidation> {
-  return call<ProjectValidation>("project.validate", { path: path ?? null }, SCAN_TIMEOUT_MS)
+  return hostOrRpc<ProjectValidation>(
+    "host_project_validate",
+    { path: path ?? null },
+    "project.validate",
+    { path: path ?? null },
+    SCAN_TIMEOUT_MS
+  )
 }
 
 /** 当前项目的绑定事实（引擎、根、警告），「项目」页与只读降级用。 */

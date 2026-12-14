@@ -1197,6 +1197,152 @@ impl Workspace {
         }))
     }
 
+    /// `project.validate` for the currently open project (read-only checks).
+    pub fn validate_project(&self) -> Value {
+        let mut checks: Vec<Value> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+        macro_rules! check {
+            ($name:expr, $ok:expr, $message:expr, $detail:expr, $fail:expr, $warn:expr $(,)?) => {{
+                let mut item = Map::new();
+                item.insert("name".into(), json!($name));
+                item.insert(
+                    "status".into(),
+                    json!(if $ok { "ok" } else if $warn { "warn" } else { "error" }),
+                );
+                item.insert(
+                    "message".into(),
+                    json!(if $ok { $message } else { $fail.unwrap_or($message) }),
+                );
+                if let Some(detail) = $detail.filter(|detail: &String| !detail.is_empty()) {
+                    item.insert("detail".into(), json!(detail));
+                }
+                checks.push(Value::Object(item));
+            }};
+        }
+        check!(
+            "root",
+            true,
+            "项目目录存在".to_string(),
+            Some(self.project.root.to_string_lossy().into_owned()),
+            None,
+            false,
+        );
+        check!(
+            "projectFile",
+            true,
+            format!("{} 可读", super::project::PROJECT_RELATIVE),
+            Some(self.project.file.path.to_string_lossy().into_owned()),
+            None,
+            false,
+        );
+        let manifest = self.project.engine.as_ref();
+        let mut python: Option<String> = None;
+        if let Some(manifest) = manifest {
+            let where_text = if manifest.root() != self.project.root
+                && manifest.root().starts_with(&self.project.root)
+            {
+                "（项目内）"
+            } else {
+                ""
+            };
+            check!(
+                "engine",
+                true,
+                format!("引擎 {} {}{where_text}", manifest.id, manifest.version),
+                Some(manifest.root().to_string_lossy().into_owned()),
+                None,
+                false,
+            );
+            let resolved = self.python_string();
+            check!(
+                "python",
+                Path::new(&resolved).is_file(),
+                format!("解释器 {resolved}"),
+                Some(resolved.clone()),
+                Some(format!("解释器不存在：{resolved}")),
+                false,
+            );
+            for tool in super::preflight::check_tools(
+                manifest,
+                &resolved,
+                Duration::from_secs(8),
+            ) {
+                check!(
+                    &format!("tool:{}", tool.name),
+                    tool.ok,
+                    tool.message.clone(),
+                    tool.detail.clone(),
+                    None,
+                    false,
+                );
+            }
+            python = Some(resolved);
+        } else {
+            checks.push(json!({
+                "name": "engine",
+                "status": "warn",
+                "message": "项目没有绑定引擎：按 L0/L1（命令 + 结果）打开",
+            }));
+        }
+        for root in &self.project.file.roots {
+            let target = self.project.root.join(&root.path);
+            check!(
+                &format!("root:{}", root.id),
+                target.is_dir(),
+                format!("根 {} 存在", root.id),
+                Some(target.to_string_lossy().into_owned()),
+                Some(format!("根 {} 不存在", root.id)),
+                false,
+            );
+        }
+        if self.project.file.roots.is_empty() {
+            checks.push(json!({
+                "name": "roots",
+                "status": "warn",
+                "message": "项目没有声明任何根",
+            }));
+        }
+        let legacy = super::project::legacy_project_file_path(&self.project.root);
+        if legacy.is_file() {
+            checks.push(json!({
+                "name": "legacyProjectFile",
+                "status": "warn",
+                "message": format!("根目录的 {} 已不再读取（配置生成在 {}）", super::project::PROJECT_FILE, super::project::PROJECT_RELATIVE),
+                "detail": legacy.to_string_lossy(),
+            }));
+        }
+        let git = self.project.git_status();
+        let available = git.get("available").and_then(Value::as_bool).unwrap_or(false);
+        check!(
+            "git",
+            available,
+            "Git 仓库可读".to_string(),
+            (!available)
+                .then(|| git.get("reason").and_then(Value::as_str).unwrap_or("").to_string())
+                .filter(|reason| !reason.is_empty()),
+            Some("不是 Git 仓库（不阻断）".to_string()),
+            true,
+        );
+        let valid = checks
+            .iter()
+            .all(|check| check.get("status").and_then(Value::as_str) != Some("error"));
+        if !self.project.trust.ok {
+            warnings.push("引擎未受信任".to_string());
+        }
+        json!({
+            "valid": valid,
+            "root": self.project.root.to_string_lossy(),
+            "schemaVersion": 2,
+            "projectFile": Value::Null,
+            "projectFileV2": self.project.file.describe(),
+            "engine": manifest.map(|manifest| manifest.describe()),
+            "python": python,
+            "checks": checks,
+            "warnings": warnings,
+            "git": git,
+        })
+    }
+
     /// The engine id that scopes trust, analyzer and ledger.
     pub fn engine_id(&self) -> String {
         self.project

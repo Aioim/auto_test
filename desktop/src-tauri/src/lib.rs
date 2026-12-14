@@ -217,6 +217,7 @@ pub fn run() {
             host::host_project_info,
             host::host_project_config_set,
             host::host_project_paths,
+            host::host_project_validate,
             host::host_fs_stat,
             host::host_fs_read_text,
             host::host_fs_list,

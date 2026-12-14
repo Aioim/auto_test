@@ -357,6 +357,15 @@ impl HostState {
                     paths,
                 ))
             }
+            "project.validate" => {
+                if let Some(path) = params.get("path").and_then(Value::as_str) {
+                    let current = workspace.project().root.to_string_lossy();
+                    if path != current {
+                        return None;
+                    }
+                }
+                Some(Ok(workspace.validate_project()))
+            }
             "run.import" => {
                 let dir = required_str(params, "dir")?;
                 let format = params.get("format").and_then(Value::as_str);
@@ -588,6 +597,24 @@ pub fn host_project_config_set(
 #[tauri::command]
 pub fn host_project_paths(path: String, paths: Vec<Value>) -> Result<Value, HostError> {
     autotest_host_core::project::check_project_paths(std::path::Path::new(&path), &paths)
+}
+
+#[tauri::command]
+pub fn host_project_validate(
+    state: State<'_, HostState>,
+    path: Option<String>,
+) -> Result<Value, HostError> {
+    let workspace = workspace_or_error(&state)?;
+    if let Some(path) = path.as_deref() {
+        let current = workspace.project().root.to_string_lossy();
+        if path != current {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                "project.validate 只能校验当前打开的项目",
+            ));
+        }
+    }
+    Ok(workspace.validate_project())
 }
 
 #[tauri::command]

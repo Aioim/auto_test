@@ -777,6 +777,14 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         assert_eq!(py_info[key], host_info[key], "project.info.{key}");
     }
     assert_eq!(
+        sidecar.result(
+            "project.validate",
+            json!({ "path": project.to_string_lossy() })
+        ),
+        workspace.validate_project(),
+        "project.validate"
+    );
+    assert_eq!(
         py_info["state"]["path"], host_info["state"]["path"],
         "project.info.state.path"
     );

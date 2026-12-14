@@ -743,10 +743,12 @@ impl EngineManifest {
                     "join": targets.join,
                     "default": targets.default,
                 })),
-                "filters": self.execution.filters.iter().map(|filter| json!({
-                    "name": filter.name,
-                    "argv": filter.argv,
-                })).collect::<Vec<_>>(),
+                "filters": self
+                    .execution
+                    .filters
+                    .iter()
+                    .map(|filter| (filter.name.clone(), json!(filter.argv)))
+                    .collect::<serde_json::Map<String, Value>>(),
                 "env": { "argv": self.execution.env_argv },
                 "results": self.execution.results.as_ref().map(|results| json!({
                     "format": results.format,
