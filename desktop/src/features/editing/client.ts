@@ -202,7 +202,9 @@ export function validateCase(
   text?: string,
   options: { level?: "syntax" | "collect" | "none" | null } = {}
 ): Promise<ValidateResult> {
-  return call<ValidateResult>(
+  return hostOrCall<ValidateResult>(
+    "host_case_validate",
+    { path, text: text ?? null, level: options.level ?? null },
     "cases.validate",
     { path, text: text ?? null, level: options.level ?? null },
     EDIT_TIMEOUT_MS
@@ -211,7 +213,13 @@ export function validateCase(
 
 /** 新建入口的模板清单；没有引擎或引擎声明 `create` 能力时为空。 */
 export function caseTemplates(): Promise<CreateTemplatesResult> {
-  return call<CreateTemplatesResult>("cases.templates", {}, EDIT_TIMEOUT_MS)
+  return hostOrCall<CreateTemplatesResult>(
+    "host_case_templates",
+    {},
+    "cases.templates",
+    {},
+    EDIT_TIMEOUT_MS
+  )
 }
 
 export function createCase(
@@ -219,7 +227,14 @@ export function createCase(
   fields: Record<string, unknown>,
   options: { target?: string | null; rootId?: string | null } = {}
 ): Promise<CreateResult> {
-  return call<CreateResult>(
+  return hostOrCall<CreateResult>(
+    "host_case_create",
+    {
+      templateId,
+      fields,
+      target: options.target ?? null,
+      rootId: options.rootId ?? null,
+    },
     "cases.create",
     {
       templateId,

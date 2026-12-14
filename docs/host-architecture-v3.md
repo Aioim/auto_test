@@ -154,8 +154,10 @@ watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_
 pytest 目录自动绑定内置引擎并签信任记录，其余可写目录生成空 descriptor；不可写目录或
 内置引擎缺失时以只读方式打开，只有非法 descriptor/路径才回落 sidecar。前端
 `openProject` 已优先走 `host_project_open`。
-编辑链路（`fs.writeText`、`edit.undo`、`git.diff`、`draft.*`）已切到类型化命令，
-只有 `cases.create/templates/validate` 仍走 sidecar。
+编辑链路（`fs.writeText`、`edit.undo`、`git.diff`、`draft.*`、
+`cases.create/templates/validate`）已切到类型化命令；`cases.validate` 由宿主调用
+适配器 `validate`，`cases.create` 用引擎模板渲染后走宿主写入。legacy `rpc` 只剩
+项目打开等错误场景的回落。
 `project.scan`、`project.python.detect` 已逐字段对拍，`project.python.repair` 已由宿主实现（当前项目）。
 legacy `rpc` 的 `workspace.*` 默认仍由 Python 回答；
 `AUTOTEST_HOST_WORKSPACE=1` 供旧客户端/测试走宿主网关，前端已不依赖它。

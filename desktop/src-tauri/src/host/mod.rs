@@ -869,6 +869,40 @@ pub fn host_git_diff(
 }
 
 #[tauri::command]
+pub fn host_case_templates(state: State<'_, HostState>) -> Result<Value, HostError> {
+    Ok(workspace_or_error(&state)?.case_templates())
+}
+
+#[tauri::command]
+pub fn host_case_create(
+    state: State<'_, HostState>,
+    template_id: String,
+    fields: Option<serde_json::Map<String, Value>>,
+    target: Option<String>,
+    root_id: Option<String>,
+) -> Result<Value, HostError> {
+    let workspace = workspace_or_error(&state)?;
+    workspace.case_create(
+        &template_id,
+        &fields.unwrap_or_default(),
+        target.as_deref(),
+        root_id.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn host_case_validate(
+    state: State<'_, HostState>,
+    path: String,
+    text: Option<String>,
+    level: Option<String>,
+    root_id: Option<String>,
+) -> Result<Value, HostError> {
+    let workspace = workspace_or_error(&state)?;
+    workspace.case_validate(&path, text.as_deref(), level.as_deref(), root_id.as_deref())
+}
+
+#[tauri::command]
 pub async fn host_git_status(state: State<'_, HostState>) -> Result<Value, HostError> {
     let project = project_or_error(&state)?;
     run_blocking(move || Ok(project.git_status())).await

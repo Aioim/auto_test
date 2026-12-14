@@ -261,7 +261,7 @@ struct RawCreateField {
     #[serde(default)]
     required: bool,
     #[serde(rename = "default", default)]
-    _default: Option<Yaml>,
+    default: Option<Yaml>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -436,6 +436,7 @@ pub struct CreateField {
     pub name: String,
     pub type_name: String,
     pub required: bool,
+    pub default: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -787,11 +788,16 @@ impl EngineManifest {
                     "template": create.template,
                     "target": create.target,
                     "rootKind": create.root_kind,
-                    "fields": create.fields.iter().map(|field| json!({
-                        "name": field.name,
-                        "type": field.type_name,
-                        "required": field.required,
-                    })).collect::<Vec<_>>(),
+                    "fields": create.fields.iter().map(|field| {
+                        let mut map = serde_json::Map::new();
+                        map.insert("name".into(), json!(field.name));
+                        map.insert("type".into(), json!(field.type_name));
+                        map.insert("required".into(), json!(field.required));
+                        if let Some(default) = &field.default {
+                            map.insert("default".into(), default.clone());
+                        }
+                        Value::Object(map)
+                    }).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
             },
             "watch": {
@@ -1057,6 +1063,7 @@ fn validate_manifest(raw: RawManifest, path: &Path) -> Result<EngineManifest, Ma
                         name: item.name.clone(),
                         type_name: item.type_name.clone(),
                         required: item.required,
+                        default: item.default.as_ref().map(yaml_to_json),
                     });
                 }
                 create.push(CreateSpec {
@@ -1496,6 +1503,33 @@ fn is_token(text: &str) -> bool {
 fn is_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn yaml_to_json(value: &Yaml) -> Value {
+    match value {
+        Yaml::Null => Value::Null,
+        Yaml::Bool(value) => json!(value),
+        Yaml::Number(number) => number
+            .as_i64()
+            .map(|value| json!(value))
+            .or_else(|| number.as_u64().map(|value| json!(value)))
+            .or_else(|| number.as_f64().map(|value| json!(value)))
+            .unwrap_or(Value::Null),
+        Yaml::String(value) => json!(value),
+        Yaml::Sequence(items) => Value::Array(items.iter().map(yaml_to_json).collect()),
+        Yaml::Mapping(mapping) => {
+            let mut object = serde_json::Map::new();
+            for (key, item) in mapping {
+                let key = match key {
+                    Yaml::String(key) => key.clone(),
+                    other => format!("{other:?}"),
+                };
+                object.insert(key, yaml_to_json(item));
+            }
+            Value::Object(object)
+        }
+        Yaml::Tagged(tagged) => yaml_to_json(&tagged.value),
+    }
 }
 
 #[cfg(test)]

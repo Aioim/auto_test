@@ -1399,6 +1399,294 @@ impl Workspace {
         value
     }
 
+    pub fn case_templates(&self) -> Value {
+        let Some(manifest) = self.project.engine.as_ref() else {
+            return json!({ "schemaVersion": 2, "create": false, "templates": [] });
+        };
+        if !manifest.has("create") {
+            return json!({ "schemaVersion": 2, "create": false, "templates": [] });
+        }
+        let rules: Vec<_> = self.project.policy.project_rules().collect();
+        let templates: Vec<Value> = manifest
+            .authoring
+            .create
+            .iter()
+            .map(|template| {
+                let roots: Vec<Value> = rules
+                    .iter()
+                    .filter(|rule| rule.kind == template.root_kind)
+                    .map(|rule| {
+                        json!({
+                            "id": rule.id,
+                            "path": rule.relative,
+                            "writable": rule.writable,
+                        })
+                    })
+                    .collect();
+                let fields: Vec<Value> = template
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        let mut map = Map::new();
+                        map.insert("name".into(), json!(field.name));
+                        map.insert("type".into(), json!(field.type_name));
+                        map.insert("required".into(), json!(field.required));
+                        if let Some(default) = &field.default {
+                            map.insert("default".into(), default.clone());
+                        }
+                        Value::Object(map)
+                    })
+                    .collect();
+                json!({
+                    "id": template.id,
+                    "name": template.name,
+                    "template": template.template,
+                    "target": template.target,
+                    "rootKind": template.root_kind,
+                    "roots": roots,
+                    "fields": fields,
+                })
+            })
+            .collect();
+        json!({
+            "schemaVersion": 2,
+            "create": !templates.is_empty(),
+            "engineId": manifest.id,
+            "templates": templates,
+        })
+    }
+
+    fn authoring_trusted(&self) -> Result<(), HostError> {
+        if !self.trusted() {
+            return Err(HostError::new(
+                "E_ENGINE_UNTRUSTED",
+                "引擎未受信任，不能新建用例",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn case_create(
+        &self,
+        template_id: &str,
+        fields: &Map<String, Value>,
+        target: Option<&str>,
+        root_id: Option<&str>,
+    ) -> Result<Value, HostError> {
+        self.authoring_trusted()?;
+        let Some(manifest) = self.project.engine.as_ref() else {
+            return Err(HostError::new("E_NO_PROVIDER", "项目没有绑定引擎"));
+        };
+        if !manifest.has("create") {
+            return Err(HostError::new(
+                "E_NOT_AUTHORABLE",
+                "该引擎没有提供 authoring.create",
+            ));
+        }
+        let Some(template) = manifest
+            .authoring
+            .create
+            .iter()
+            .find(|template| template.id == template_id)
+        else {
+            return Err(HostError::new(
+                "E_NOT_AUTHORABLE",
+                format!("引擎没有提供模板：{template_id}"),
+            ));
+        };
+        let mut values: BTreeMap<String, String> = BTreeMap::new();
+        for (key, value) in fields {
+            if let Some(value) = value.as_str() {
+                values.insert(key.clone(), value.to_string());
+            } else if value.is_number() {
+                values.insert(key.clone(), value.to_string());
+            }
+        }
+        for field in &template.fields {
+            if !values.contains_key(&field.name) {
+                if let Some(default) = &field.default {
+                    let value = default
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| default.to_string());
+                    values.insert(field.name.clone(), value);
+                }
+            }
+            if field.required && values.get(&field.name).is_none_or(|v| v.is_empty()) {
+                return Err(HostError::new(
+                    "E_VALIDATION",
+                    format!("缺少模板字段：{}", field.name),
+                ));
+            }
+        }
+        let title = values
+            .get("title")
+            .cloned()
+            .unwrap_or_else(|| template.name.clone());
+        let name = values.get("name").cloned().unwrap_or_else(|| {
+            let slug = slug(&title);
+            if slug.is_empty() {
+                "case".to_string()
+            } else {
+                slug
+            }
+        });
+        values
+            .entry("title".into())
+            .or_insert_with(|| title.clone());
+        values.entry("name".into()).or_insert_with(|| name.clone());
+        let target_text = target.unwrap_or(&template.target);
+        let relative = render(target_text, &values);
+        let candidates: Vec<_> = self
+            .project
+            .policy
+            .project_rules()
+            .filter(|rule| rule.kind == template.root_kind)
+            .collect();
+        let root_id = match root_id {
+            Some(root_id) => root_id.to_string(),
+            None => match candidates.len() {
+                0 => {
+                    return Err(HostError::new(
+                        "E_NOT_AUTHORABLE",
+                        format!("项目没有 {} 根，无法新建", template.root_kind),
+                    ))
+                }
+                1 => candidates[0].id.clone(),
+                _ => {
+                    return Err(HostError::new(
+                        "E_NOT_AUTHORABLE",
+                        format!("存在多个 {} 根，请指定 rootId", template.root_kind),
+                    )
+                    .with_detail(
+                        serde_json::to_string(
+                            &candidates.iter().map(|rule| &rule.id).collect::<Vec<_>>(),
+                        )
+                        .unwrap_or_default(),
+                    ))
+                }
+            },
+        };
+        let resolved = self
+            .project
+            .policy
+            .resolve_write(Some(&root_id), relative.trim_start_matches("./"))
+            .map_err(|error| error.to_host_error())?;
+        if resolved.path.exists() {
+            return Err(HostError::new(
+                "E_CONFLICT",
+                format!("目标已存在：{relative}"),
+            ));
+        }
+        let template_path = manifest.root().join(&template.template);
+        if !template_path.starts_with(manifest.root()) {
+            return Err(HostError::new("E_OUTSIDE_ROOT", "模板路径越界"));
+        }
+        let source = std::fs::read_to_string(&template_path).map_err(|error| {
+            HostError::new(
+                "E_NOT_FOUND",
+                format!("模板文件不可读：{}（{error}）", template.template),
+            )
+        })?;
+        let payload = render(&source, &values);
+        let payload = self.project.fs_write_text(
+            Some(&resolved.root_id),
+            &resolved.relative,
+            &payload,
+            None,
+            false,
+        )?;
+        let project_path = self
+            .project
+            .policy
+            .project_relative(&resolved.root_id, &resolved.relative)
+            .replace('\\', "/");
+        Ok(json!({
+            "schemaVersion": 2,
+            "rootId": resolved.root_id,
+            "path": project_path,
+            "version": payload.get("version").cloned().unwrap_or(Value::Null),
+            "templateId": template.id,
+        }))
+    }
+
+    pub fn case_validate(
+        &self,
+        path: &str,
+        text: Option<&str>,
+        level: Option<&str>,
+        root_id: Option<&str>,
+    ) -> Result<Value, HostError> {
+        self.authoring_trusted()?;
+        let Some(manifest) = self.project.engine.as_ref() else {
+            return Ok(json!({
+                "ok": true,
+                "diagnostics": [],
+                "skipped": true,
+                "reason": "该引擎没有 validate 能力",
+            }));
+        };
+        if !manifest.has("validate") {
+            return Ok(json!({
+                "ok": true,
+                "diagnostics": [],
+                "skipped": true,
+                "reason": "该引擎没有 validate 能力",
+            }));
+        }
+        let resolved = self
+            .project
+            .policy
+            .resolve(root_id, path)
+            .map_err(|error| error.to_host_error())?;
+        let text = match text {
+            Some(text) => text.to_string(),
+            None => self
+                .project
+                .fs_read_text(Some(&resolved.root_id), &resolved.relative)?
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        };
+        let level = level
+            .filter(|level| ["syntax", "collect", "none"].contains(level))
+            .map(str::to_string)
+            .unwrap_or_else(|| manifest.authoring.validate_level.clone());
+        if level == "none" {
+            return Ok(json!({
+                "ok": true,
+                "diagnostics": [],
+                "skipped": true,
+                "reason": "level=none",
+            }));
+        }
+        let uri = self
+            .project
+            .policy
+            .project_relative(&resolved.root_id, &resolved.relative);
+        let Some(client) = self.client()? else {
+            return Err(HostError::new("E_NO_PROVIDER", "引擎适配器不可用"));
+        };
+        let response = client
+            .call(
+                "validate",
+                json!({ "files": [{ "uri": uri, "text": text }], "level": level }),
+            )
+            .map_err(adapter_error)?;
+        let diagnostics = response
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(json!({
+            "ok": diagnostics.is_empty(),
+            "level": level,
+            "path": uri,
+            "diagnostics": diagnostics,
+        }))
+    }
+
     /// Save an unsaved-editor draft; requires a trusted engine.
     pub fn draft_save(
         &self,
@@ -2297,6 +2585,34 @@ impl Workspace {
     }
 }
 
+fn render(template: &str, values: &BTreeMap<String, String>) -> String {
+    let mut rendered = template.to_string();
+    for (key, value) in values {
+        rendered = rendered.replace(&format!("{{{key}}}"), value);
+    }
+    rendered
+}
+
+fn slug(text: &str) -> String {
+    let cleaned: String = text
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    cleaned
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
 fn project_invalid(message: String, field: Option<&str>) -> HostError {
     let mut data = Map::new();
     data.insert("code".into(), json!("E_PROJECT_INVALID"));
@@ -3046,6 +3362,48 @@ authoring:
         assert_eq!(error.code, "E_TOOLCHAIN");
         let data = error.data.expect("toolchain data");
         assert_eq!(data["detail"][0]["name"], "tool:python");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn case_templates_reflect_the_builtin_manifest() {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-templates-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let project = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(project.join("tests")).expect("tests");
+        std::fs::create_dir_all(&app_data).expect("appdata");
+        write_project_file(
+            &project,
+            &[ProjectRoot {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            Some("builtin-pytest"),
+        )
+        .expect("project file");
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("engine");
+        let host = Arc::new(
+            HostProject::open(&project, &app_data, &[engine]).expect("open project"),
+        );
+        let workspace = Workspace::new(host, None);
+        let templates = workspace.case_templates();
+        assert_eq!(templates["create"], true, "{templates}");
+        assert_eq!(templates["engineId"], "builtin-pytest");
+        assert!(templates["templates"]
+            .as_array()
+            .expect("templates")
+            .iter()
+            .any(|template| template["id"] == "pytest-case"
+                && template["roots"][0]["id"] == "tests"));
         let _ = std::fs::remove_dir_all(&base);
     }
 
