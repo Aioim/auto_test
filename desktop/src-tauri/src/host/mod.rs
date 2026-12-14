@@ -388,6 +388,15 @@ impl HostState {
                     .unwrap_or(false);
                 Some(workspace.repair_python(install))
             }
+            "project.scan" => {
+                let path = required_str(params, "path")?;
+                let engine_id = params.get("engineId").and_then(Value::as_str);
+                Some(autotest_host_core::scan::scan_project(
+                    std::path::Path::new(path),
+                    engine_id,
+                    &workspace.project().app_data,
+                ))
+            }
             "run.import" => {
                 let dir = required_str(params, "dir")?;
                 let format = params.get("format").and_then(Value::as_str);
@@ -712,6 +721,15 @@ pub fn host_project_python_repair(
         }
     }
     workspace.repair_python(install)
+}
+
+#[tauri::command]
+pub fn host_project_scan(path: String, engine_id: Option<String>) -> Result<Value, HostError> {
+    autotest_host_core::scan::scan_project(
+        std::path::Path::new(&path),
+        engine_id.as_deref(),
+        &autotest_host_core::appdata::default_app_data(),
+    )
 }
 
 #[tauri::command]

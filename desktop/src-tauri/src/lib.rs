@@ -220,6 +220,7 @@ pub fn run() {
             host::host_project_validate,
             host::host_project_python_detect,
             host::host_project_python_repair,
+            host::host_project_scan,
             host::host_fs_stat,
             host::host_fs_read_text,
             host::host_fs_list,

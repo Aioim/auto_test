@@ -798,6 +798,19 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         "project.python.detect"
     );
     assert_eq!(
+        sidecar.result(
+            "project.scan",
+            json!({ "path": project.to_string_lossy(), "engineId": "fake-conformance" })
+        ),
+        crate::scan::scan_project(
+            &project,
+            Some("fake-conformance"),
+            &workspace.project().app_data
+        )
+        .expect("host scan"),
+        "project.scan"
+    );
+    assert_eq!(
         py_info["state"]["path"], host_info["state"]["path"],
         "project.info.state.path"
     );
@@ -880,19 +893,16 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         assert_eq!(py_status[key], host_status[key], "status.{key}");
     }
     assert_eq!(
-        py_status["watch"]["watching"],
-        host_status["watch"]["watching"],
+        py_status["watch"]["watching"], host_status["watch"]["watching"],
         "status.watch.watching"
     );
     assert_eq!(
-        py_status["ledger"]["runs"],
-        host_status["ledger"]["runs"],
+        py_status["ledger"]["runs"], host_status["ledger"]["runs"],
         "status.ledger.runs"
     );
     for key in ["state", "loaded", "engine", "protocol", "diagnostics"] {
         assert_eq!(
-            py_status["analyzer"][key],
-            host_status["analyzer"][key],
+            py_status["analyzer"][key], host_status["analyzer"][key],
             "status.analyzer.{key}"
         );
     }
@@ -919,9 +929,8 @@ fn host_matches_the_sidecar_for_workspace_projections() {
     let py_run_id = py_imported["id"].as_str().expect("python run id");
     let mut py_status = sidecar.result("run.status", json!({ "runId": py_run_id }));
     py_status["runId"] = json!("RUN");
-    let mut host_status =
-        crate::run::run_status(&host_app_data, "fake-conformance", host_run_id)
-            .expect("host run status");
+    let mut host_status = crate::run::run_status(&host_app_data, "fake-conformance", host_run_id)
+        .expect("host run status");
     host_status["runId"] = json!("RUN");
     assert_eq!(
         without_volatile(&py_status),
@@ -930,17 +939,21 @@ fn host_matches_the_sidecar_for_workspace_projections() {
     );
     let mut py_log = sidecar.result("run.log", json!({ "runId": py_run_id }));
     py_log["runId"] = json!("RUN");
-    let mut host_log = crate::run::run_log(&host_app_data, "fake-conformance", host_run_id)
-        .expect("host run log");
+    let mut host_log =
+        crate::run::run_log(&host_app_data, "fake-conformance", host_run_id).expect("host run log");
     host_log["runId"] = json!("RUN");
     assert_eq!(py_log, host_log, "run.log");
     let py_attachment = sidecar.result(
         "run.attachment",
         json!({ "runId": py_run_id, "path": "results/junit.xml" }),
     );
-    let host_attachment =
-        crate::run::run_attachment(&host_app_data, "fake-conformance", host_run_id, "results/junit.xml")
-            .expect("host attachment");
+    let host_attachment = crate::run::run_attachment(
+        &host_app_data,
+        "fake-conformance",
+        host_run_id,
+        "results/junit.xml",
+    )
+    .expect("host attachment");
     assert_eq!(py_attachment, host_attachment, "run.attachment");
 
     // -- run.start (command mode): the live record matches Python ------------
@@ -948,7 +961,10 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         "run.start",
         json!({ "targets": [], "label": "parity-live" }),
     );
-    let py_live_id = py_start["runId"].as_str().expect("python live run id").to_string();
+    let py_live_id = py_start["runId"]
+        .as_str()
+        .expect("python live run id")
+        .to_string();
     let mut py_live = Value::Null;
     for _ in 0..200 {
         let status = sidecar.result("run.status", json!({ "runId": py_live_id }));

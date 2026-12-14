@@ -30,6 +30,7 @@ pub mod python_detect;
 pub mod pytest_config;
 pub mod registry;
 pub mod run;
+pub mod scan;
 pub mod session_state;
 pub mod state;
 pub mod supervisor;

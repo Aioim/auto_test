@@ -606,7 +606,12 @@ export function scanProject(options: {
   path: string
   engineId?: string | null
 }): Promise<ProjectScanResult> {
-  return call<ProjectScanResult>(
+  return hostOrRpc<ProjectScanResult>(
+    "host_project_scan",
+    {
+      path: options.path,
+      engineId: options.engineId?.trim() ? options.engineId.trim() : null,
+    },
     "project.scan",
     {
       path: options.path,
