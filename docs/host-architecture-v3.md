@@ -72,7 +72,7 @@
 | `state.rs` | `HostProject`：项目文件 + 引擎清单 + 信任 + 路径策略合成一个打开的项目；读操作始终可用，写操作要求 `trusted`（否则 `E_UNTRUSTED`） |
 | `edit.rs` | 编辑快照与一步撤销：写前把旧内容存到 `.autotest/edits/<session>/`（索引 + 备份，结构与 Python 完全一致，任一侧都能撤销另一侧的保存）；索引是项目内不可信输入，会话名/备份名与解析后的路径都重新校验 |
 | `python.rs` | `{python}` 解析：`AUTOTEST_PYTHON` → 项目 `.venv/venv/env` → 引擎 `.venv` → `PATH` |
-| `python_detect.rs` | `project.python.detect`：候选解释器（配置/AUTOTEST_PYTHON/项目/引擎 venv/当前/PATH）去重后逐个探测版本与 pytest 可用性 |
+| `python_detect.rs` | `project.python.detect`：候选解释器（配置/AUTOTEST_PYTHON/项目/引擎 venv/当前/PATH）去重后逐个探测版本与 pytest 可用性；`repair_python` 选择可用解释器、可选 pip 安装 pytest 并持久化 |
 | `project_config.rs` | 机器本地项目配置 `projects.json`：规范化项目根键、engineId/python/roots、原子写、损坏降级 warning、失效解释器清理 |
 | `autobind.rs` | pytest 项目自动绑定：无 descriptor/配置时按有界扫描的测试文件推导 testCase/testData 根，配合内置引擎生成配置与 descriptor |
 | `session_state.rs` | 最近项目 `state.json`：current/recent、去重、原子写，路径规则与 sidecar 一致 |
@@ -150,7 +150,7 @@ watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_
 `project.paths`、`project.validate`（当前项目）已由宿主回答并逐字段对拍；`host_project_open`
 已返回与 `project.open` 相同的 `{schemaVersion, project}` 形状（自动绑定/新建 descriptor
 仍回落 sidecar；已有配置可重建 descriptor，pytest 目录可自动绑定内置引擎）。
-`project.scan`、`project.python.repair` 尚未迁移；`project.python.detect` 已由宿主回答并对拍。
+`project.scan` 尚未迁移；`project.python.detect` 已逐字段对拍，`project.python.repair` 已由宿主实现（当前项目）。
 legacy `rpc` 的 `workspace.*` 默认仍由 Python 回答；
 `AUTOTEST_HOST_WORKSPACE=1` 供旧客户端/测试走宿主网关，前端已不依赖它。
 

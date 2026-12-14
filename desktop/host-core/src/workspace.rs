@@ -1401,6 +1401,160 @@ impl Workspace {
         value
     }
 
+    /// `project.python.repair`: pick a working interpreter (and optionally
+    /// install pytest into it), then persist the choice.
+    pub fn repair_python(&self, install: bool) -> Result<Value, HostError> {
+        let store = super::project_config::ProjectConfigStore::new(&self.project.app_data);
+        let config = store.get(&self.project.root);
+        let previous = config.as_ref().and_then(|config| config.python.clone());
+        let detected = self.detect_python();
+        let candidates = detected
+            .get("candidates")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let manifest = self.project.engine.as_ref();
+        let needs_pytest = manifest
+            .map(|manifest| manifest.runtime.tools.iter().any(|tool| tool.name == "pytest"))
+            .unwrap_or(false);
+        let usable: Vec<&Value> = candidates
+            .iter()
+            .filter(|candidate| candidate.get("ok").and_then(Value::as_bool).unwrap_or(false))
+            .collect();
+        let preferred: Vec<&&Value> = if needs_pytest {
+            usable
+                .iter()
+                .filter(|candidate| {
+                    candidate
+                        .get("pytest")
+                        .and_then(Value::as_str)
+                        .is_some()
+                })
+                .collect()
+        } else {
+            usable.iter().collect()
+        };
+        let chosen = preferred
+            .first()
+            .copied()
+            .copied()
+            .or_else(|| usable.first().copied());
+        let Some(chosen) = chosen else {
+            return Ok(json!({
+                "schemaVersion": 2,
+                "ok": false,
+                "root": self.project.root.to_string_lossy(),
+                "engineId": manifest.map(|manifest| manifest.id.clone()),
+                "previousPython": previous,
+                "python": Value::Null,
+                "changed": false,
+                "installed": false,
+                "checks": [],
+                "candidates": candidates,
+                "message": "没有找到可用的 Python 解释器",
+                "hint": "安装 Python 3.11+，或为项目创建 .venv，然后重新点「修复运行环境」",
+                "canInstall": false,
+            }));
+        };
+        let python = chosen
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("python")
+            .to_string();
+        let engine_id = config
+            .as_ref()
+            .and_then(|config| config.engine_id.clone())
+            .or_else(|| manifest.map(|manifest| manifest.id.clone()));
+        let roots = config
+            .as_ref()
+            .map(|config| config.roots.clone())
+            .unwrap_or_else(|| self.project.file.roots.clone());
+        super::project_config::ProjectConfigStore::new(&self.project.app_data).set(
+            &self.project.root,
+            engine_id,
+            roots,
+            super::project_config::PythonChoice(Some(Some(python.clone()))),
+            None,
+        );
+
+        let mut checks = manifest
+            .map(|manifest| {
+                super::preflight::check_tools(manifest, &python, Duration::from_secs(8))
+            })
+            .unwrap_or_default();
+        let mut installed = false;
+        let mut install_output: Option<String> = None;
+        let pytest_failed = checks
+            .iter()
+            .any(|check| check.name == "pytest" && !check.ok);
+        if install && needs_pytest && pytest_failed {
+            let (success, output) = run_pip_install(&python, &self.project.root);
+            installed = success;
+            install_output = output;
+            if let Some(manifest) = manifest {
+                checks = super::preflight::check_tools(manifest, &python, Duration::from_secs(8));
+            }
+        }
+        let ok = checks.iter().all(|check| check.ok);
+        let can_install = manifest.is_some()
+            && needs_pytest
+            && checks
+                .iter()
+                .any(|check| check.name == "pytest" && !check.ok);
+        let mut message = if ok {
+            format!("运行环境可用：{python}")
+        } else if can_install {
+            format!("已选择 {python}，但它的 pytest 不可用（缺失或版本过低）")
+        } else {
+            let failed: Vec<&str> = checks
+                .iter()
+                .filter(|check| !check.ok)
+                .map(|check| check.message.as_str())
+                .collect();
+            if failed.is_empty() {
+                "运行环境检查未通过".to_string()
+            } else {
+                failed.join("；")
+            }
+        };
+        if installed && ok {
+            message.push_str("（已安装 pytest）");
+        }
+        if let Some(output) = install_output.filter(|output| !output.is_empty()) {
+            let tail: String = output
+                .chars()
+                .rev()
+                .take(300)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            message.push_str(&format!("（pip：{tail}）"));
+        }
+        let hint = if ok {
+            Value::Null
+        } else if can_install {
+            json!("点「安装/升级 pytest」把它装进这个解释器，或改选其他解释器")
+        } else {
+            json!("在「项目配置」里改选解释器，或修正该解释器的依赖")
+        };
+        Ok(json!({
+            "schemaVersion": 2,
+            "ok": ok,
+            "root": self.project.root.to_string_lossy(),
+            "engineId": manifest.map(|manifest| manifest.id.clone()),
+            "previousPython": previous,
+            "python": python,
+            "changed": previous.as_deref() != Some(python.as_str()),
+            "installed": installed,
+            "checks": checks.iter().map(|check| check.as_value()).collect::<Vec<_>>(),
+            "candidates": candidates,
+            "message": message,
+            "hint": hint,
+            "canInstall": can_install,
+        }))
+    }
+
     /// The engine id that scopes trust, analyzer and ledger.
     pub fn engine_id(&self) -> String {
         self.project
@@ -2141,6 +2295,77 @@ fn looks_executable(path: &Path) -> bool {
     }
 }
 
+fn run_pip_install(python: &str, cwd: &Path) -> (bool, Option<String>) {
+    let mut command = std::process::Command::new(python);
+    command
+        .args(["-m", "pip", "install", "pytest"])
+        .current_dir(cwd)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return (false, Some(error.to_string())),
+    };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() >= Duration::from_secs(180) {
+                    crate::run::kill_tree(child.id());
+                    let _ = child.wait();
+                    return (false, Some("pip 安装超时".to_string()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return (false, Some(error.to_string())),
+        }
+    }
+    let output = match child.wait_with_output() {
+        Ok(output) => output,
+        Err(error) => return (false, Some(error.to_string())),
+    };
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+    .trim()
+    .to_string();
+    if output.status.success() {
+        return (true, None);
+    }
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(800)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let code = output
+        .status
+        .code()
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "signal".to_string());
+    (
+        false,
+        Some(if tail.is_empty() {
+            format!("pip 退出码 {code}")
+        } else {
+            tail
+        }),
+    )
+}
+
 fn empty_rows(groups: &[Value]) -> Value {
     let mut map = Map::new();
     for group in groups {
@@ -2789,6 +3014,66 @@ authoring:
         assert_eq!(error.code, "E_TOOLCHAIN");
         let data = error.data.expect("toolchain data");
         assert_eq!(data["detail"][0]["name"], "tool:python");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn repair_python_picks_and_persists_a_working_interpreter() {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-repair-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let project = base.join("project");
+        let engine = base.join("engine");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(project.join("tests")).expect("tests");
+        std::fs::create_dir_all(&engine).expect("engine");
+        std::fs::create_dir_all(&app_data).expect("appdata");
+        std::fs::write(
+            engine.join("autotest.engine.yaml"),
+            r#"schemaVersion: 2
+id: "builtin-pytest"
+kind: "installed"
+protocol: "2.1"
+language: { id: "python", extensions: [".py"] }
+runtime:
+  kind: "python"
+  tools:
+    - { name: "python", probe: ["{python}", "--version"], minVersion: "3.11" }
+    - { name: "pytest", probe: ["{python}", "-c", "import pytest; print(pytest.__version__)"], minVersion: "7.0" }
+execution:
+  mode: "command"
+  cwd: "."
+  argv: ["{python}", "-c", "print(1)"]
+authoring:
+  roots:
+    - rootKind: "testCase"
+"#,
+        )
+        .expect("manifest");
+        write_project_file(
+            &project,
+            &[ProjectRoot {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            Some("builtin-pytest"),
+        )
+        .expect("project file");
+        let host = Arc::new(
+            HostProject::open(&project, &app_data, &[engine]).expect("open project"),
+        );
+        let workspace = Workspace::new(host, None);
+        let result = workspace.repair_python(false).expect("repair");
+        assert_eq!(result["ok"], true, "{result}");
+        let python = result["python"].as_str().expect("python");
+        let config = crate::project_config::ProjectConfigStore::new(&app_data)
+            .get(&project)
+            .expect("config");
+        assert_eq!(config.python.as_deref(), Some(python));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

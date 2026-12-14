@@ -523,7 +523,9 @@ export function repairProjectToolchain(
   install = false,
   path?: string | null
 ): Promise<ToolchainRepair> {
-  return call(
+  return hostOrRpc(
+    "host_project_python_repair",
+    { path: path ?? null, install },
     "project.python.repair",
     { path: path ?? null, install },
     REPAIR_TIMEOUT_MS

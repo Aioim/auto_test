@@ -366,6 +366,28 @@ impl HostState {
                 }
                 Some(Ok(workspace.validate_project()))
             }
+            "project.python.detect" => {
+                if let Some(path) = params.get("path").and_then(Value::as_str) {
+                    let current = workspace.project().root.to_string_lossy();
+                    if path != current {
+                        return None;
+                    }
+                }
+                Some(Ok(workspace.detect_python()))
+            }
+            "project.python.repair" => {
+                if let Some(path) = params.get("path").and_then(Value::as_str) {
+                    let current = workspace.project().root.to_string_lossy();
+                    if path != current {
+                        return None;
+                    }
+                }
+                let install = params
+                    .get("install")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                Some(workspace.repair_python(install))
+            }
             "run.import" => {
                 let dir = required_str(params, "dir")?;
                 let format = params.get("format").and_then(Value::as_str);
@@ -653,6 +675,43 @@ pub fn host_project_validate(
         }
     }
     Ok(workspace.validate_project())
+}
+
+#[tauri::command]
+pub fn host_project_python_detect(
+    state: State<'_, HostState>,
+    path: Option<String>,
+) -> Result<Value, HostError> {
+    let workspace = workspace_or_error(&state)?;
+    if let Some(path) = path.as_deref() {
+        let current = workspace.project().root.to_string_lossy();
+        if path != current {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                "project.python.detect 只能检测当前打开的项目",
+            ));
+        }
+    }
+    Ok(workspace.detect_python())
+}
+
+#[tauri::command]
+pub fn host_project_python_repair(
+    state: State<'_, HostState>,
+    install: bool,
+    path: Option<String>,
+) -> Result<Value, HostError> {
+    let workspace = workspace_or_error(&state)?;
+    if let Some(path) = path.as_deref() {
+        let current = workspace.project().root.to_string_lossy();
+        if path != current {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                "project.python.repair 只能修复当前打开的项目",
+            ));
+        }
+    }
+    workspace.repair_python(install)
 }
 
 #[tauri::command]
