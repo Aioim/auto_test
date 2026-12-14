@@ -1,5 +1,6 @@
     use super::*;
     use super::run_command::keep_env;
+    use crate::ledger::Ledger;
     use std::path::PathBuf;
 
     fn temp_dir(label: &str) -> PathBuf {
