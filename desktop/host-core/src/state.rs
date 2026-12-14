@@ -46,6 +46,31 @@ pub struct HostProject {
 }
 
 impl HostProject {
+    /// Open an existing descriptor, or materialize one from `projects.json`
+    /// when the descriptor was removed but the machine-local config remains.
+    pub fn open_or_materialize(
+        project_root: &Path,
+        app_data: &Path,
+        builtin_candidates: &[PathBuf],
+    ) -> Result<Self, HostError> {
+        if super::project::project_file_path(project_root).is_file() {
+            return Self::open(project_root, app_data, builtin_candidates);
+        }
+        let store = super::project_config::ProjectConfigStore::new(app_data);
+        let Some(config) = store.get(project_root) else {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                "项目没有 descriptor，也没有已保存的项目配置",
+            ));
+        };
+        super::project::write_project_file(
+            project_root,
+            &config.roots,
+            config.engine_id.as_deref(),
+        )?;
+        Self::open(project_root, app_data, builtin_candidates)
+    }
+
     /// Open `project_root` with `builtin_candidates` searched for the bundled
     /// engine (environment variable first, then the packaged resource path).
     pub fn open(
@@ -329,6 +354,59 @@ mod tests {
         )
         .expect("write project file");
         Fixture { root, app_data }
+    }
+
+    #[test]
+    fn materializes_a_missing_descriptor_from_project_config() {
+        let base = temp_dir("materialize");
+        let root = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(root.join("tests")).expect("tests");
+        std::fs::create_dir_all(root.join("test_data")).expect("data");
+        let roots = vec![
+            Root {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            },
+            Root {
+                id: "test_data".into(),
+                kind: "testData".into(),
+                path: "test_data".into(),
+            },
+        ];
+        crate::project_config::ProjectConfigStore::new(&app_data)
+            .set(
+                &root,
+                Some("builtin-pytest".into()),
+                roots,
+                crate::project_config::PythonChoice(None),
+                None,
+            );
+        assert!(!crate::project::project_file_path(&root).is_file());
+        let host = HostProject::open_or_materialize(&root, &app_data, &[builtin_engine()])
+            .expect("materialize");
+        assert!(crate::project::project_file_path(&root).is_file());
+        assert_eq!(
+            host.engine.as_ref().map(|manifest| manifest.id.as_str()),
+            Some("builtin-pytest")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn without_descriptor_or_config_open_is_unsupported() {
+        let base = temp_dir("no-config");
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).expect("project");
+        let error = HostProject::open_or_materialize(
+            &root,
+            &base.join("appdata"),
+            &[builtin_engine()],
+        )
+        .expect_err("unsupported");
+        assert_eq!(error.code, "E_UNSUPPORTED");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn repo_engine_manifest() -> EngineManifest {

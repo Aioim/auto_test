@@ -101,7 +101,7 @@ impl HostState {
         builtin_candidates: &[PathBuf],
     ) -> Result<Value, HostError> {
         let app_data = appdata::default_app_data();
-        let project = Arc::new(HostProject::open(
+        let project = Arc::new(HostProject::open_or_materialize(
             Path::new(path),
             &app_data,
             builtin_candidates,
@@ -536,13 +536,6 @@ pub async fn host_project_open(
     let host = state.inner().clone();
     let candidates = builtin_candidates(&app);
     run_blocking(move || {
-        let root = std::path::Path::new(&path);
-        if !autotest_host_core::project::project_file_path(root).is_file() {
-            return Err(HostError::new(
-                "E_UNSUPPORTED",
-                "宿主只打开已有 descriptor 的项目；新建/自动绑定仍由 sidecar 处理",
-            ));
-        }
         host.open_project(&path, &candidates)?;
         let workspace = host
             .workspace()
