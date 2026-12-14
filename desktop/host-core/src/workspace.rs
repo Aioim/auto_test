@@ -949,7 +949,9 @@ impl Workspace {
         self.project
             .engine
             .as_ref()
-            .map(|manifest| manifest.execution.mode == "command")
+            .map(|manifest| {
+                matches!(manifest.execution.mode.as_str(), "command" | "adapter")
+            })
             .unwrap_or(false)
     }
 

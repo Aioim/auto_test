@@ -1122,6 +1122,151 @@ fn guess_mime(name: &str) -> &'static str {
     }
 }
 
+fn write_artifact(
+    app_data: &Path,
+    engine_id: &str,
+    run_id: &str,
+    name: &str,
+    data: &[u8],
+) -> Option<String> {
+    let relative = name.replace('\\', "/");
+    let relative = relative.trim_start_matches('/');
+    if relative.is_empty()
+        || relative.split('/').any(|part| part == ".." || part.is_empty())
+    {
+        return None;
+    }
+    let directory = engine_dir(app_data, engine_id)
+        .join("artifacts")
+        .join(run_id)
+        .join("attachments");
+    let target = directory.join(relative);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    atomic_write(&target, data).ok()?;
+    Some(format!("attachments/{relative}"))
+}
+
+fn copy_attachments(
+    app_data: &Path,
+    engine_id: &str,
+    run_id: &str,
+    project_root: &Path,
+    items: &[Value],
+) -> Vec<Value> {
+    let Ok(root) = canonicalize_lenient(project_root) else {
+        return Vec::new();
+    };
+    let mut copied = Vec::new();
+    for item in items {
+        let Some(name) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let Some(relative) = item.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let relative = relative.replace('\\', "/");
+        let relative = relative.trim_start_matches('/');
+        if relative.is_empty() {
+            continue;
+        }
+        let Ok(target) = canonicalize_lenient(&root.join(relative)) else {
+            continue;
+        };
+        if !target.starts_with(&root) || !target.is_file() {
+            continue;
+        }
+        let Ok(data) = std::fs::read(&target) else {
+            continue;
+        };
+        let Some(stored) = write_artifact(app_data, engine_id, run_id, name, &data) else {
+            continue;
+        };
+        let mime = item
+            .get("mime")
+            .and_then(Value::as_str)
+            .filter(|mime| !mime.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| guess_mime(name).to_string());
+        copied.push(json!({
+            "name": name,
+            "path": stored,
+            "size": data.len(),
+            "mime": mime,
+        }));
+    }
+    copied
+}
+
+fn copy_step_attachments(
+    app_data: &Path,
+    engine_id: &str,
+    run_id: &str,
+    project_root: &Path,
+    steps: &mut [Value],
+    depth: usize,
+) {
+    if depth > 10 {
+        return;
+    }
+    for step in steps {
+        if let Some(items) = step.get("attachments").and_then(Value::as_array).cloned() {
+            step["attachments"] = Value::Array(copy_attachments(
+                app_data,
+                engine_id,
+                run_id,
+                project_root,
+                &items,
+            ));
+        }
+        if let Some(nested) = step.get_mut("steps").and_then(Value::as_array_mut) {
+            copy_step_attachments(
+                app_data,
+                engine_id,
+                run_id,
+                project_root,
+                nested,
+                depth + 1,
+            );
+        }
+    }
+}
+
+fn copy_case_attachments(
+    app_data: &Path,
+    engine_id: &str,
+    run_id: &str,
+    project_root: &Path,
+    cases: &mut [Value],
+) {
+    for case in cases {
+        if let Some(items) = case.get("attachments").and_then(Value::as_array).cloned() {
+            case["attachments"] = Value::Array(copy_attachments(
+                app_data,
+                engine_id,
+                run_id,
+                project_root,
+                &items,
+            ));
+        }
+        if let Some(steps) = case.get_mut("steps").and_then(Value::as_array_mut) {
+            copy_step_attachments(
+                app_data,
+                engine_id,
+                run_id,
+                project_root,
+                steps,
+                0,
+            );
+        }
+    }
+}
+
 fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -1324,7 +1469,7 @@ fn clean_results(directory: &Path, root: &Path) {
     let _ = std::fs::remove_dir_all(&resolved);
 }
 
-fn pathext() -> Vec<String> {
+pub(crate) fn pathext() -> Vec<String> {
     let raw = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
     raw.split(';')
         .map(|item| item.trim().to_string())
@@ -1968,6 +2113,7 @@ impl RunService {
         let worker = AdapterWorker {
             supervisor,
             manifest: self.manifest.clone(),
+            project_root: self.project_root.clone(),
             app_data: self.app_data.clone(),
             python: self.python.clone(),
             cases: self.cases_snapshot(),
@@ -2076,6 +2222,7 @@ struct Worker {
 struct AdapterWorker {
     supervisor: super::supervisor::AdapterSupervisor,
     manifest: EngineManifest,
+    project_root: PathBuf,
     app_data: PathBuf,
     python: String,
     cases: Vec<Value>,
@@ -2231,7 +2378,7 @@ impl AdapterWorker {
             "canceled" => "canceled",
             _ => "failed",
         };
-        let cases: Vec<Value> = outcome
+        let mut cases: Vec<Value> = outcome
             .get("cases")
             .and_then(Value::as_array)
             .map(|items| {
@@ -2295,8 +2442,30 @@ impl AdapterWorker {
         );
         record.insert("counts".into(), Value::Object(counts));
         record.insert("catalogCount".into(), json!(self.cases.len()));
+        copy_case_attachments(
+            &self.app_data,
+            &self.manifest.id,
+            &self.run_id,
+            &self.project_root,
+            &mut cases,
+        );
         record.insert("cases".into(), Value::Array(cases));
         record.insert("unmatched".into(), Value::Array(unmatched));
+        let top_attachments: Vec<Value> = outcome
+            .get("attachments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let copied = copy_attachments(
+            &self.app_data,
+            &self.manifest.id,
+            &self.run_id,
+            &self.project_root,
+            &top_attachments,
+        );
+        if !copied.is_empty() {
+            record.insert("attachments".into(), Value::Array(copied));
+        }
         let mut record = Value::Object(record);
         let tail = tail_text(&self.job.lines);
         if !tail.is_empty() {
@@ -2560,7 +2729,7 @@ fn write_run_log(app_data: &Path, engine_id: &str, run_id: &str, text: &str) -> 
     Some(format!("artifacts/{run_id}/run.log"))
 }
 
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         let _ = Command::new("taskkill")
@@ -3077,6 +3246,7 @@ authoring:
         let base = temp_dir("adapter");
         let project = base.join("project");
         std::fs::create_dir_all(&project).expect("project");
+        std::fs::write(project.join("note.txt"), "adapter note").expect("note");
         let supervisor = crate::supervisor::AdapterSupervisor::default();
         let service = RunService::new(
             project,
@@ -3096,6 +3266,23 @@ authoring:
         assert_eq!(status["mode"], "adapter");
         assert_eq!(status["counts"]["total"], 1);
         assert_eq!(status["cases"][0]["key"], "pkg/user.TestCreateUser");
+        assert_eq!(status["attachments"][0]["path"], "attachments/note.txt");
+        assert_eq!(
+            status["cases"][0]["attachments"][0]["path"],
+            "attachments/case.txt"
+        );
+        assert_eq!(
+            status["cases"][0]["steps"][0]["attachments"][0]["path"],
+            "attachments/body.json"
+        );
+        let attachment = crate::run::run_attachment(
+            &base.join("appdata"),
+            "adapter-demo",
+            run_id,
+            "attachments/note.txt",
+        )
+        .expect("adapter attachment");
+        assert_eq!(attachment["mime"], "text/plain");
         let tail = status["logTail"].as_array().expect("log tail");
         assert!(tail.iter().any(|line| line == "adapter log"));
         let index = Ledger::new(&base.join("appdata"), "adapter-demo").index(50, None);

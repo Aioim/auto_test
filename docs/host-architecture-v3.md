@@ -74,7 +74,7 @@
 | `watch.rs` | 轮询监听：`(mtime_ns,size)` 指纹、防抖合并、扩展名/文件名过滤、`.git`/`__pycache__` 等目录排除、超限截断批、后台线程与 `prime/stop` |
 | `plan.rs` | 变更计划：testCase/数据/代码根与全局输入（`conftest.py`、`**/group-meta.yaml`）→ `analyze(all)` / `analyze(files)`；运行中忽略结果目录；`**/` 与 `fnmatchcase` 语义 |
 | `ledger.rs` | 运行账本**只读**实现：按 Python 的 `ledger/store.py` 路径与记录格式读取 `<appData>/runs/<engineId>`，按 `results/index.py` 组装 `workspace.runs` / `run.history` 文档；空账本、坏记录、`since` 命中、engine 作用域、stats 均与 Python 对拍一致；不写、不删 |
-| `run.rs` | 结果导入（L1）与**命令模式运行**：JUnit XML 解析、`key → resultKeys → 标题启发式` join、计数规则、账本记录写入/保留清理/`artifacts` copy·reference；`RunService` 负责 argv/targets/filters/env 展开、进程组/进程树、超时与取消、有界日志尾、`run.finished` 事件、并发 `E_RUN_BUSY`；`run.status`/`run.log` 对活动运行返回内存尾、对已结束运行读账本；`run.attachment` 读取账本拷贝或 reference 目录（路径越界/大小/空名校验、mime + base64）；与 Python 对拍导入记录、status/log/attachment，以及命令模式**活运行**记录（归一化 id/时间戳/command 后逐字段相等） |
+| `run.rs` | 结果导入（L1）与**命令/适配器模式运行**：JUnit XML 解析、`key → resultKeys → 标题启发式` join、计数规则、账本记录写入/保留清理/`artifacts` copy·reference；`RunService` 负责 argv/targets/filters/env 展开、进程组/进程树、超时与取消、有界日志尾、`run.finished` 事件、并发 `E_RUN_BUSY`；`run.status`/`run.log` 对活动运行返回内存尾、对已结束运行读账本；`run.attachment` 读取账本拷贝或 reference 目录（路径越界/大小/空名校验、mime + base64）；适配器模式的顶层/case/step 附件复制到账本；与 Python 对拍导入记录、status/log/attachment，以及命令模式**活运行**记录（归一化 id/时间戳/command 后逐字段相等） |
 | `error.rs` | `HostError`：`{code, message, data}`，错误码沿用 `E_ENGINE_CRASH / E_ENGINE_TIMEOUT / E_ENGINE_PROTOCOL / E_NO_PROVIDER`，前端 `SidecarError` 可直接复用 |
 | `src-tauri/src/host/mod.rs` | 薄命令层：`HostState`、`host_adapter_*`、`host_project_*`、`host_fs_*`、`host_edit_undo`、`host_git_status`、`host_workspace_*`；工作区事件转发到 `rpc:event` |
 
@@ -128,12 +128,12 @@ Git 状态 / 引擎根回退 / 越界拒绝）。
 watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_cancel`、`host_run_status`、`host_run_log`、`host_run_attachment`；并用同一个 conformance 假适配器与 Python 做逐字段对拍
 （cases/data/unit/open/status/data.rows/refresh）。文件变化经 `watch` → `plan` →
 `analyze(files)` 或 `reload_all` 后通过 `rpc:event` 推送 `workspace.changed` /
-`workspace.build`。`workspace.runs` / `run.history` 已由 Rust 只读账本提供（写入仍
-是 Python 的 `run.start`），`run.import` 也已由 Rust 实现（JUnit → join → 账本记录），
-`run.status`/`run.log` 对已结束的运行也由 Rust 只读账本回答（未入账的运行仍回落到
-Python）。命令模式的 `run.start`/`run.cancel` 已由 `RunService` 执行（适配器模式仍回落
-Python），活动运行状态在宿主内存、结束后落账本。前端 runs 投影、导入、启动/取消/
-状态/日志都已优先走类型化命令，`null` 或 `E_UNSUPPORTED` 时回落 legacy `rpc`。
+`workspace.build`。`workspace.runs` / `run.history` 的账本读写都已由 Rust 承担
+（Python 仅保留 legacy 回落路径），`run.import` 也已由 Rust 实现（JUnit → join →
+账本记录），`run.status`/`run.log` 对已结束的运行由 Rust 账本回答。命令模式与适配器
+模式的 `run.start`/`run.cancel` 都已由 `RunService` 执行：活动运行状态在宿主内存、
+结束后落账本，适配器结果的顶层/case/step 附件会复制到账本。前端 runs 投影、导入、
+启动/取消/状态/日志都已优先走类型化命令（宿主不可用时才回落 legacy `rpc`）。
 附件读取也已切到 `host_run_attachment`。
 `workspace.status` 的可用性/计数/版本/引擎/信任/诊断/watch/ledger 字段已与 Python
 对拍一致；`workspace.runs` 文档、status 与 data.rows/refresh 都有逐字段对拍。
