@@ -361,7 +361,13 @@ export function validateProject(path?: string | null): Promise<ProjectValidation
 
 /** 当前项目的绑定事实（引擎、根、警告），「项目」页与只读降级用。 */
 export function getProjectInfo(): Promise<ProjectInfo> {
-  return call<ProjectInfo>("project.info", {}, READ_TIMEOUT_MS)
+  return hostOrRpc<ProjectInfo>(
+    "host_project_info",
+    {},
+    "project.info",
+    {},
+    READ_TIMEOUT_MS
+  )
 }
 
 export interface ProjectInitResult {

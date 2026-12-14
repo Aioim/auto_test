@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use super::adapter::AdapterError;
 use super::error::HostError;
@@ -28,7 +29,7 @@ use super::plan;
 use super::python;
 use super::state::HostProject;
 use super::supervisor::AdapterSupervisor;
-use super::time::now_iso8601_ms;
+use super::time::{now_iso8601, now_iso8601_ms};
 use super::watch::{
     ChangeKind, FileChange, PollingWatcher, WatchSpec, DEFAULT_DEBOUNCE_MS, DEFAULT_EXCLUDE_DIRS,
     DEFAULT_INTERVAL_MS,
@@ -389,6 +390,7 @@ pub struct Workspace {
     sink: Mutex<Option<Arc<dyn Fn(&str, Value) + Send + Sync>>>,
     watcher: Mutex<Option<Arc<super::watch::PollingWatcher>>>,
     runs: Mutex<Option<Arc<super::run::RunService>>>,
+    opened_at: String,
     analysis_lock: Mutex<()>,
 }
 
@@ -406,6 +408,7 @@ impl Workspace {
             sink: Mutex::new(None),
             watcher: Mutex::new(None),
             runs: Mutex::new(None),
+            opened_at: now_iso8601(),
             analysis_lock: Mutex::new(()),
         }
     }
@@ -503,6 +506,13 @@ impl Workspace {
     pub fn python_string(&self) -> String {
         if let Some(python) = &self.python {
             return python.to_string_lossy().to_string();
+        }
+        let store = super::project_config::ProjectConfigStore::new(&self.project.app_data);
+        if let Some(configured) = store
+            .get(&self.project.root)
+            .and_then(|config| config.python)
+        {
+            return configured;
         }
         let engine_root = self
             .project
@@ -910,6 +920,158 @@ impl Workspace {
                 .iter()
                 .map(|rule| rule.describe())
                 .collect::<Vec<_>>(),
+        })
+    }
+
+    fn project_id(&self) -> String {
+        let mut text = self.project.root.to_string_lossy().into_owned();
+        if cfg!(windows) {
+            text = text.to_lowercase();
+        }
+        let digest = Sha256::digest(text.as_bytes());
+        digest.iter().take(6).map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn engine_summary(&self) -> Option<Value> {
+        let manifest = self.project.engine.as_ref()?;
+        let trusted = self.project.trust.ok;
+        let mut capabilities = manifest.capabilities();
+        capabilities.sort_unstable();
+        Some(json!({
+            "id": manifest.id,
+            "name": manifest.name,
+            "version": manifest.version,
+            "kind": manifest.kind,
+            "source": if manifest.kind == "project" { "project" } else { "registry" },
+            "root": manifest.root().to_string_lossy(),
+            "trusted": trusted,
+            "profile": manifest.profile(trusted),
+            "runnable": trusted && manifest.has("run"),
+            "editable": manifest.has("edit"),
+            "capabilities": capabilities,
+        }))
+    }
+
+    fn project_summary(&self) -> Value {
+        let manifest = self.project.engine.as_ref();
+        let trusted = self.project.trust.ok;
+        let engine = manifest.map(|manifest| json!({
+            "id": manifest.id,
+            "name": manifest.name,
+            "version": manifest.version,
+            "kind": manifest.kind,
+            "root": manifest.root().to_string_lossy(),
+            "trusted": trusted,
+            "profile": manifest.profile(trusted),
+        }));
+        let project_roots: Vec<&super::paths::RootRule> =
+            self.project.policy.project_rules().collect();
+        let warnings = if trusted {
+            Vec::new()
+        } else {
+            let reasons = if self.project.trust.reasons.is_empty() {
+                "需要确认".to_string()
+            } else {
+                self.project.trust.reasons.join("；")
+            };
+            vec![format!("引擎未受信任：{reasons}（不会启动 Analyzer）")]
+        };
+        json!({
+            "id": self.project_id(),
+            "name": self.project.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| self.project.root.to_string_lossy().into_owned()),
+            "root": self.project.root.to_string_lossy(),
+            "projectFileV2": self.project.file.describe(),
+            "schemaVersion": 2,
+            "engine": engine,
+            "engineRoot": manifest.map(|manifest| manifest.root().to_string_lossy().into_owned()),
+            "python": self.python_string(),
+            "roots": project_roots.iter().map(|rule| rule.describe()).collect::<Vec<_>>(),
+            "writableRoots": project_roots.iter().filter(|rule| rule.writable).map(|rule| rule.id.clone()).collect::<Vec<_>>(),
+            "healthy": trusted,
+            "git": self.project.git_status(),
+            "warnings": warnings,
+            "openedAt": self.opened_at,
+        })
+    }
+
+    fn project_config_value(&self) -> Value {
+        let store = super::project_config::ProjectConfigStore::new(&self.project.app_data);
+        let config = store.get(&self.project.root);
+        let file_path = super::project::project_file_path(&self.project.root);
+        let legacy_path = super::project::legacy_project_file_path(&self.project.root);
+        let mut value = json!({
+            "root": self.project.root.to_string_lossy(),
+            "configured": config.is_some(),
+            "engineId": config.as_ref().and_then(|config| config.engine_id.clone()),
+            "python": config.as_ref().and_then(|config| config.python.clone()),
+            "roots": config
+                .as_ref()
+                .map(|config| {
+                    config
+                        .roots
+                        .iter()
+                        .map(|root| json!({ "id": root.id, "kind": root.kind, "path": root.path }))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            "updatedAt": config.as_ref().map(|config| config.updated_at.clone()),
+            "file": {
+                "path": file_path.to_string_lossy(),
+                "relative": super::project::PROJECT_RELATIVE,
+                "exists": file_path.is_file(),
+            },
+            "legacyFile": {
+                "path": legacy_path.to_string_lossy(),
+                "exists": legacy_path.is_file(),
+            },
+            "store": {
+                "path": store.path().to_string_lossy(),
+                "count": store.list().len(),
+            },
+        });
+        if let Some(warning) = store.warning() {
+            value["warning"] = json!(warning);
+        }
+        value
+    }
+
+    /// `project.info`: project + config + engine + registry + recent state.
+    pub fn project_info(&self) -> Value {
+        let registry = super::registry::Registry::new(&self.project.app_data);
+        let engines: Vec<Value> = registry
+            .list()
+            .iter()
+            .map(|entry| {
+                json!({
+                    "id": entry.id,
+                    "root": entry.root.to_string_lossy(),
+                    "enabled": entry.enabled,
+                    "registeredAt": entry.registered_at,
+                })
+            })
+            .collect();
+        let mut state = super::session_state::SessionState::load(
+            super::session_state::default_path(),
+        )
+        .describe();
+        if state
+            .get("warning")
+            .map(Value::is_null)
+            .unwrap_or(false)
+        {
+            state.as_object_mut().map(|object| object.remove("warning"));
+        }
+        json!({
+            "schemaVersion": 2,
+            "project": self.project_summary(),
+            "config": self.project_config_value(),
+            "engine": self.engine_summary(),
+            "registry": {
+                "schemaVersion": 2,
+                "path": registry.path().to_string_lossy(),
+                "engines": engines,
+            },
+            "state": state,
         })
     }
 

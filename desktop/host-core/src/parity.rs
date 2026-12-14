@@ -730,10 +730,7 @@ fn host_matches_the_sidecar_for_workspace_projections() {
             .map(|engine| engine.id.as_str()),
         Some("fake-conformance")
     );
-    let workspace = Arc::new(Workspace::new(
-        host_project,
-        Some(PathBuf::from(&python)),
-    ));
+    let workspace = Arc::new(Workspace::new(host_project, None));
     workspace.start_watching();
     let host_open = workspace.open();
     let host_cases = workspace.get("cases", None).expect("host cases");
@@ -749,6 +746,29 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         sidecar.result("project.roots", json!({})),
         workspace.project_roots(),
         "project.roots"
+    );
+    let py_info = sidecar.result("project.info", json!({}));
+    let host_info = workspace.project_info();
+    let mut py_project = py_info["project"].clone();
+    let mut host_project = host_info["project"].clone();
+    if let Some(object) = py_project.as_object_mut() {
+        object.remove("openedAt");
+    }
+    if let Some(object) = host_project.as_object_mut() {
+        object.remove("openedAt");
+    }
+    for project in [&mut py_project, &mut host_project] {
+        if let Some(git) = project.get_mut("git").and_then(Value::as_object_mut) {
+            git.remove("generatedAt");
+        }
+    }
+    assert_eq!(py_project, host_project, "project.info.project");
+    for key in ["config", "engine", "registry"] {
+        assert_eq!(py_info[key], host_info[key], "project.info.{key}");
+    }
+    assert_eq!(
+        py_info["state"]["path"], host_info["state"]["path"],
+        "project.info.state.path"
     );
 
     assert_eq!(py_open["workspaceId"], host_open["workspaceId"]);
