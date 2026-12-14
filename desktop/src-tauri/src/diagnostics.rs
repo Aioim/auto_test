@@ -2,7 +2,7 @@
 //!
 //! 打包后的客户端没有控制台，用户在界面上只看到一句话（例如「写入失败：…」）。
 //! 支持人员或 AI 拿到这句话只能猜；这份诊断包补齐三样东西：环境（版本/平台/
-//! 路径）、sidecar 状态与启动命令、最近的日志与其中的错误行。
+//! 路径）、宿主适配器状态与启动命令、最近的日志与其中的错误行。
 //!
 //! 导出时整份文本再做一次 `logging::redact`：诊断包默认就是「可以发给别人」的，
 //! 用户名、AppData、临时目录都在 `<home>` / `<appdata>` / `<temp>` 里。
@@ -21,11 +21,11 @@ pub struct Snapshot {
     pub log_path: Option<String>,
     pub app_data: Option<String>,
     pub launch: Option<Value>,
-    pub sidecar: Value,
+    pub host: Value,
     pub log_tail: Vec<String>,
 }
 
-/// 日志尾部里值得单独拎出来的行：sidecar 的 JSON 日志里带 `"level": "ERROR"`，
+/// 日志尾部里值得单独拎出来的行：适配器的 JSON 日志里带 `"level": "ERROR"`，
 /// 宿主自己的行是 `… ERROR target …`。
 fn problem_lines(lines: &[String]) -> Vec<String> {
     lines
@@ -56,8 +56,8 @@ pub fn build(snapshot: &Snapshot) -> Value {
             "log": snapshot.log_path,
             "appData": snapshot.app_data,
         },
-        "sidecar": {
-            "status": snapshot.sidecar,
+        "host": {
+            "status": snapshot.host,
             "launch": snapshot.launch,
         },
         "recentProblems": problem_lines(&snapshot.log_tail),
@@ -79,7 +79,7 @@ fn snapshot_from(app: &tauri::AppHandle) -> Snapshot {
             .ok()
             .map(|path| path.display().to_string()),
         launch: Some(json!({ "kind": "host-adapter" })),
-        sidecar: serde_json::to_value(app.state::<host::HostState>().adapter().status())
+        host: serde_json::to_value(app.state::<host::HostState>().adapter().status())
             .unwrap_or_else(|_| json!({ "status": "unknown" })),
         log_tail: logging::path()
             .map(|path| logging::tail_lines(&path, 200))
@@ -104,7 +104,7 @@ pub fn export_diagnostics(app: tauri::AppHandle) -> Result<Value, String> {
         "path": file.display().to_string(),
         "bytes": text.len(),
         "text": text,
-        "sidecar": snapshot.sidecar,
+        "host": snapshot.host,
         "recentProblems": problem_lines(&snapshot.log_tail),
     }))
 }
@@ -138,7 +138,7 @@ mod tests {
             log_path: Some(r"C:\logs\desktop.log".into()),
             app_data: Some(r"C:\data".into()),
             launch: Some(json!({ "program": "python", "args": ["-m", "autotest_core"] })),
-            sidecar: json!({ "status": "ready", "pid": 42 }),
+            host: json!({ "status": "ready", "pid": 42 }),
             log_tail: vec![
                 "2026-12-13T00:00:00.000Z INFO  sidecar {\"level\":\"INFO\"}".into(),
                 "2026-12-13T00:00:01.000Z ERROR sidecar {\"level\": \"ERROR\", \"msg\": \"boom\"}".into(),
@@ -150,7 +150,7 @@ mod tests {
     fn bundle_carries_environment_and_status() {
         let bundle = build(&snapshot());
         assert_eq!(bundle["app"]["identifier"], "com.autotest.desktop");
-        assert_eq!(bundle["sidecar"]["status"]["status"], "ready");
+        assert_eq!(bundle["host"]["status"]["status"], "ready");
         assert_eq!(bundle["paths"]["log"], r"C:\logs\desktop.log");
     }
 

@@ -18,7 +18,7 @@ import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { canEdit, readonlyReason, type EngineProfile } from "@/lib/engine-profile"
 import { copyDiagnosticsBundle } from "@/lib/diagnostics"
-import { SidecarError } from "@/lib/rpc"
+import { HostError } from "@/lib/rpc"
 import type { FileContent } from "@/features/workspace/types"
 import { loadFileContent } from "@/features/workspace/use-file-source"
 
@@ -183,7 +183,7 @@ export const CodeEditor = React.memo(function CodeEditor({
       }
       const current = conflictVersionOf(reason)
       const isConflict =
-        (reason instanceof SidecarError && reason.code === "E_CONFLICT") ||
+        (reason instanceof HostError && reason.code === "E_CONFLICT") ||
         (current !== null &&
           needsConflictDialog(
             job.force ? null : (versionsRef.current.get(job.path) ?? null),

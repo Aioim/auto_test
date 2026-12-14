@@ -7,7 +7,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core"
 
-import { SidecarError, type SidecarFailure } from "@/lib/rpc"
+import { HostError, type HostFailure } from "@/lib/rpc"
 import type {
   CasesProjection,
   DataPayload,
@@ -77,14 +77,14 @@ function failureOf(raw: unknown): WorkspaceFailure {
   if (
     raw &&
     typeof raw === "object" &&
-    !(raw instanceof SidecarError) &&
+    !(raw instanceof HostError) &&
     typeof (raw as { code?: unknown }).code === "string" &&
     typeof (raw as { message?: unknown }).message === "string"
   ) {
-    const plain = raw as SidecarFailure
-    raw = new SidecarError(plain)
+    const plain = raw as HostFailure
+    raw = new HostError(plain)
   }
-  if (raw instanceof SidecarError) {
+  if (raw instanceof HostError) {
     const data = raw.data as
       | {
           code?: unknown

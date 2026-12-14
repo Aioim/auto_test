@@ -8,7 +8,7 @@
 
 import * as React from "react"
 
-import { SidecarError } from "@/lib/rpc"
+import { HostError } from "@/lib/rpc"
 import { cancelRun, runStatus, startRun } from "@/features/workspace/client"
 import { ensureRuns } from "@/features/workspace/store"
 
@@ -39,7 +39,7 @@ export interface RunController {
 }
 
 function toFailure(reason: unknown, fallback: string): RunFailure {
-  if (reason instanceof SidecarError) {
+  if (reason instanceof HostError) {
     return { code: reason.code, message: reason.message, data: reason.data }
   }
   return {

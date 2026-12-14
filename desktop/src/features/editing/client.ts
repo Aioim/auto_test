@@ -8,7 +8,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core"
 
-import { SidecarError } from "@/lib/rpc"
+import { HostError } from "@/lib/rpc"
 import { workspaceProjectRoot } from "@/features/workspace/client"
 
 export interface EditDiagnostic {
@@ -119,16 +119,16 @@ export interface GitDiff {
 const EDIT_TIMEOUT_MS = 30_000
 const DRAFT_TIMEOUT_MS = 15_000
 
-function hostFailure(raw: unknown): SidecarError {
+function hostFailure(raw: unknown): HostError {
   const record = raw as { code?: unknown; message?: unknown; data?: unknown } | null
   if (record && typeof record.code === "string") {
-    return new SidecarError({
+    return new HostError({
       code: record.code,
       message: typeof record.message === "string" ? record.message : "",
       data: record.data,
     })
   }
-  return new SidecarError({
+  return new HostError({
     code: "E_UNKNOWN",
     message: raw instanceof Error ? raw.message : String(raw),
   })
@@ -148,7 +148,7 @@ async function hostOrCall<T>(
       throw hostFailure(raw)
     }
   }
-  throw new SidecarError({
+  throw new HostError({
     code: "E_NO_PROVIDER",
     message: "当前为浏览器预览，没有宿主通道",
   })
@@ -295,7 +295,7 @@ export function gitDiff(
 
 /** `E_CONFLICT` 的载荷里带当前版本，供冲突对比使用。 */
 export function conflictVersionOf(error: unknown): string | null {
-  if (!(error instanceof SidecarError)) return null
+  if (!(error instanceof HostError)) return null
   if (error.code !== "E_CONFLICT" && error.code !== "CONFLICT") return null
   const data = error.data as { detail?: unknown } | undefined
   return typeof data?.detail === "string" ? data.detail : null
@@ -303,7 +303,7 @@ export function conflictVersionOf(error: unknown): string | null {
 
 /** `E_IO` 携带的写入证据；没有就返回 null（读失败、冲突等都不带）。 */
 export function writeEvidenceOf(error: unknown): WriteEvidence | null {
-  if (!(error instanceof SidecarError)) return null
+  if (!(error instanceof HostError)) return null
   const data = error.data as { evidence?: WriteEvidence } | undefined
   return data?.evidence ?? null
 }

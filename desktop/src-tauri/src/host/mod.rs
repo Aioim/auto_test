@@ -135,7 +135,7 @@ impl HostState {
             let app_for_events = app.clone();
             workspace.set_event_sink(Arc::new(move |_event: &str, payload: Value| {
                 use tauri::Emitter;
-                let _ = app_for_events.emit("rpc:event", payload);
+                let _ = app_for_events.emit("host:event", payload);
             }));
         }
         workspace.start_watching();

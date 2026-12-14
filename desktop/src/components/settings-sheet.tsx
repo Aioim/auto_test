@@ -8,17 +8,9 @@ import {
 } from "lucide-react"
 import { cn } from "cn"
 import { toast } from "sonner"
+import { invoke, isTauri } from "@tauri-apps/api/core"
 
 import { useTheme } from "@/components/theme-provider"
-import {
-  hasSidecarChannel,
-  onSidecarStatus,
-  restartSidecar,
-  rpc,
-  sidecarStatus,
-  type SidecarPing,
-} from "@/lib/rpc"
-
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
@@ -42,8 +34,17 @@ type EnginePhase = "checking" | "idle" | "ready" | "error" | "unavailable"
 
 interface EngineState {
   phase: EnginePhase
-  ping?: SidecarPing
+  status?: AdapterStatus
   message?: string
+}
+
+interface AdapterStatus {
+  status: string
+  pid?: number | null
+  engineId?: string | null
+  engineVersion?: string | null
+  protocol?: string | null
+  error?: { message?: string } | null
 }
 
 const ENGINE_META: Record<
@@ -129,30 +130,29 @@ export type SettingsSheetProps = {
 export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
   const { theme, setTheme } = useTheme()
   const [engine, setEngine] = React.useState<EngineState>(() =>
-    hasSidecarChannel() ? { phase: "checking" } : { phase: "unavailable" }
+    isTauri() ? { phase: "checking" } : { phase: "unavailable" }
   )
   const [restarting, setRestarting] = React.useState(false)
   const engineSeq = React.useRef(0)
 
   const probe = React.useCallback(async () => {
     const seq = ++engineSeq.current
-    if (!hasSidecarChannel()) {
-      return
-    }
+    if (!isTauri()) return
     try {
-      const status = await sidecarStatus()
+      const status = await invoke<AdapterStatus>("host_adapter_status")
       if (seq !== engineSeq.current) return
-      if (status.status !== "ready") {
-        setEngine(
-          status.status === "idle"
+      setEngine(
+        status.status === "ready"
+          ? { phase: "ready", status }
+          : status.status === "idle"
             ? { phase: "idle" }
-            : { phase: "error", message: status.reason ?? "sidecar 未运行" }
-        )
-        return
-      }
-      const ping = await rpc<SidecarPing>("ping", {}, 5000)
-      if (seq !== engineSeq.current) return
-      setEngine({ phase: "ready", ping })
+            : status.status === "starting"
+              ? { phase: "checking" }
+              : {
+                  phase: "error",
+                  message: status.error?.message ?? "适配器未运行",
+                }
+      )
     } catch (error) {
       if (seq === engineSeq.current) {
         setEngine({ phase: "error", message: errorMessage(error) })
@@ -173,40 +173,17 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
     }
   }, [open, probe])
 
-  React.useEffect(() => {
-    if (!open || !hasSidecarChannel()) return
-    let cancelled = false
-    let unlisten: (() => void) | undefined
-    void onSidecarStatus((status) => {
-      if (cancelled || status.status !== "down") return
-      setEngine((current) =>
-        current.phase === "ready"
-          ? { phase: "error", message: status.reason ?? "sidecar 已退出" }
-          : current
-      )
-    }).then((fn) => {
-      if (cancelled) fn()
-      else unlisten = fn
-    })
-    return () => {
-      cancelled = true
-      unlisten?.()
-    }
-  }, [open])
-
   const restart = React.useCallback(async () => {
-    if (!hasSidecarChannel() || restarting) return
+    if (!isTauri() || restarting) return
     const seq = ++engineSeq.current
     setRestarting(true)
     setEngine({ phase: "checking" })
     try {
-      await restartSidecar()
+      const status = await invoke<AdapterStatus>("host_adapter_restart")
       if (seq !== engineSeq.current) return
-      const ping = await rpc<SidecarPing>("ping", {}, 15000)
-      if (seq !== engineSeq.current) return
-      setEngine({ phase: "ready", ping })
+      setEngine({ phase: "ready", status })
       toast.success("引擎已就绪", {
-        description: `pid ${ping.pid} · protocol ${ping.protocolVersion}`,
+        description: `pid ${status.pid ?? "-"} · protocol ${status.protocol ?? "-"}`,
       })
     } catch (error) {
       const message = errorMessage(error)
@@ -221,15 +198,15 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
 
   const engineMeta = ENGINE_META[engine.phase]
   const engineDetail =
-    engine.phase === "ready" && engine.ping
-      ? `pid ${engine.ping.pid} · protocol ${engine.ping.protocolVersion} · v${engine.ping.appVersion}`
+    engine.phase === "ready" && engine.status
+      ? `pid ${engine.status.pid ?? "-"} · protocol ${engine.status.protocol ?? "-"} · ${engine.status.engineId ?? "engine"} ${engine.status.engineVersion ?? ""}`.trim()
       : engine.phase === "checking"
         ? "正在检查…"
         : engine.phase === "idle"
           ? "首次调用时自动启动"
           : engine.phase === "unavailable"
-            ? "浏览器预览没有 stdio 通道"
-            : engine.message ?? "sidecar 未运行"
+            ? "浏览器预览没有宿主通道"
+            : engine.message ?? "适配器未运行"
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -276,9 +253,9 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
           <Section title="引擎" description="本地 Python 引擎通过 stdio 与客户端通信">
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/30 px-3 py-2.5">
               <div className="min-w-0 space-y-0.5">
-                <p className="text-sm font-medium">Sidecar 引擎</p>
+                <p className="text-sm font-medium">引擎适配器</p>
                 <p className="truncate font-mono text-xs text-muted-foreground">
-                  autotest-core · JSON-RPC 2.0
+                  宿主直连 · JSON-RPC 2.0
                 </p>
                 <p
                   className="truncate font-mono text-[11px] text-muted-foreground/80"
@@ -286,14 +263,6 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
                 >
                   {engineDetail}
                 </p>
-                {engine.phase === "ready" && engine.ping?.project?.engineRoot ? (
-                  <p
-                    className="truncate font-mono text-[11px] text-muted-foreground/60"
-                    title={engine.ping.project.engineRoot}
-                  >
-                    {engine.ping.project.engineRoot}
-                  </p>
-                ) : null}
               </div>
               <Badge
                 variant="outline"
@@ -311,11 +280,11 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={!hasSidecarChannel() || restarting}
+                disabled={!isTauri() || restarting}
                 title={
-                  hasSidecarChannel()
-                    ? "重启 autotest-core sidecar"
-                    : "浏览器预览没有 sidecar 通道"
+                  isTauri()
+                    ? "重启引擎适配器"
+                    : "浏览器预览没有宿主通道"
                 }
                 onClick={() => void restart()}
               >
@@ -347,9 +316,9 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
           <Section title="关于">
             <dl className="space-y-1.5 text-sm">
               <div className="flex items-center justify-between">
-                <dt className="text-muted-foreground">版本</dt>
+                <dt className="text-muted-foreground">引擎版本</dt>
                 <dd className="font-mono text-xs">
-                  {engine.ping?.appVersion ?? "—"}
+                  {engine.status?.engineVersion ?? "—"}
                 </dd>
               </div>
               <div className="flex items-center justify-between">
@@ -358,7 +327,7 @@ export function SettingsSheet({ open, onOpenChange }: SettingsSheetProps) {
               </div>
               <div className="flex items-center justify-between">
                 <dt className="text-muted-foreground">引擎</dt>
-                <dd className="text-xs">Python 侧车 · v2 分析器协议</dd>
+                <dd className="text-xs">Python 适配器 · v2 分析器协议</dd>
               </div>
             </dl>
           </Section>

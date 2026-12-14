@@ -11,7 +11,7 @@
 
 import * as React from "react"
 
-import { onSidecarEvent, onSidecarStatus } from "@/lib/rpc"
+import { onHostEvent } from "@/lib/rpc"
 import { setActiveCaseRows } from "../cases/lib/case-lookup"
 import {
   markGitUnavailable,
@@ -93,10 +93,8 @@ let inflightKey: string | null = null
 let bootstrapQueue: Promise<void> = Promise.resolve()
 let bootstrapSeq = 0
 let eventsInstalled = false
-let statusEventsInstalled = false
 let eventRetryTimer: number | null = null
 let unlistenEvent: (() => void) | null = null
-let unlistenStatus: (() => void) | null = null
 let lastFocusSync = 0
 let activeRoot: string | null = null
 /** Per-domain in-flight state: a force read that arrives mid-flight re-runs once. */
@@ -285,7 +283,7 @@ function scheduleEventRetry(): void {
 function installEvents(): void {
   if (!eventsInstalled) {
     eventsInstalled = true
-    void onSidecarEvent((event) => {
+    void onHostEvent((event) => {
       if (event.type === "workspace.changed") {
         const delta = event as unknown as WorkspaceDelta
         if (typeof delta.workspaceId !== "string") return
@@ -335,39 +333,6 @@ function installEvents(): void {
         eventsInstalled = false
         console.warn("workspace events unavailable", error)
         scheduleEventRetry()
-      })
-  }
-  if (!statusEventsInstalled) {
-    statusEventsInstalled = true
-    void onSidecarStatus((status) => {
-      if (status.status !== "down") return
-      if (
-        state.phase === "ready" ||
-        state.phase === "building" ||
-        state.phase === "error" ||
-        state.phase === "unconfigured"
-      ) {
-        setState((current) => ({
-          ...markError(current, {
-            code: "E_NO_PROVIDER",
-            stage: "sidecar",
-            message: "数据引擎已断开",
-            detail: status.reason ?? null,
-          }),
-          phase: "unavailable",
-          // The next sidecar process must be re-opened from scratch; keeping the
-          // old workspaceId would make the retry call `workspace.refresh` on a
-          // process that has no workspace.
-          workspaceId: null,
-        }))
-      }
-    })
-      .then((dispose) => {
-        unlistenStatus = dispose
-      })
-      .catch((error: unknown) => {
-        statusEventsInstalled = false
-        console.warn("sidecar status stream unavailable", error)
       })
   }
 }
@@ -783,11 +748,8 @@ export function workspaceRoot(): string | null {
 
 export function disposeWorkspaceEvents(): void {
   unlistenEvent?.()
-  unlistenStatus?.()
   unlistenEvent = null
-  unlistenStatus = null
   eventsInstalled = false
-  statusEventsInstalled = false
   if (eventRetryTimer !== null) {
     window.clearTimeout(eventRetryTimer)
     eventRetryTimer = null
