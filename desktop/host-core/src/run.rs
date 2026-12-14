@@ -192,7 +192,12 @@ fn parse_document(input: &str) -> Result<Vec<Value>, HostError> {
             let Some(frame) = frames.pop() else {
                 return Err(results_error("标签栈为空"));
             };
-            let _ = name;
+            if frame.name != name {
+                return Err(results_error(format!(
+                    "JUnit XML 标签不匹配：期望 </{}>，实际 </{name}>",
+                    frame.name
+                )));
+            }
             close_frame(frame, &mut frames, &mut results);
         } else {
             let self_closing = inner.ends_with('/');
@@ -585,7 +590,18 @@ pub fn import_results(
         .results
         .as_ref()
         .ok_or_else(|| unsupported("该引擎没有声明结果目录"))?;
-    let entries = parse_junit(directory)?;
+    if spec.format != "junit" {
+        return Err(unsupported(format!(
+            "结果格式 {} 尚未实现（当前支持 junit）",
+            spec.format
+        )));
+    }
+    // An empty (or not yet created) directory is a successful empty import.
+    let entries = if directory.exists() {
+        parse_junit(directory)?
+    } else {
+        Vec::new()
+    };
     let join = join_results(cases, &entries, &spec.join);
     let root = canonicalize_lenient(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let target = canonicalize_lenient(directory).unwrap_or_else(|_| directory.to_path_buf());
@@ -1165,7 +1181,7 @@ use std::time::{Duration, Instant};
 
 const LOG_TAIL_LINES: usize = 2000;
 const LOG_TAIL_CHARS: usize = 64 * 1024;
-const EVENT_WHITELIST: [&str; 15] = [
+const ENV_WHITELIST: [&str; 15] = [
     "PATH",
     "PATHEXT",
     "COMSPEC",
@@ -1262,12 +1278,7 @@ fn relative_native(path: &Path, base: &Path) -> String {
 fn merged_env(runtime_env: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
     let mut merged: Vec<(String, String)> = Vec::new();
     for (key, value) in std::env::vars() {
-        let upper = key.to_uppercase();
-        if EVENT_WHITELIST.contains(&upper.as_str())
-            || ENV_PREFIXES
-                .iter()
-                .any(|prefix| upper.starts_with(prefix))
-        {
+        if keep_env(&key) {
             merged.push((key, value));
         }
     }
@@ -1292,6 +1303,14 @@ fn merged_env(runtime_env: &std::collections::BTreeMap<String, String>) -> Vec<(
         }
     }
     merged
+}
+
+fn keep_env(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    ENV_WHITELIST.contains(&upper.as_str())
+        || ENV_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix.to_ascii_uppercase().as_str()))
 }
 
 fn clean_results(directory: &Path, root: &Path) {
@@ -1711,6 +1730,7 @@ impl RunService {
             command: command_for_record,
             cwd: cwd_for_record,
             results_dir: results_for_record,
+            env: env_label.map(str::to_string),
         };
         std::thread::spawn(move || inner.run(child, stdout, stderr, timeout_sec));
 
@@ -1887,6 +1907,7 @@ struct Worker {
     command: Vec<String>,
     cwd: String,
     results_dir: Option<PathBuf>,
+    env: Option<String>,
 }
 
 struct AdapterWorker {
@@ -2231,7 +2252,7 @@ impl Worker {
                 json!({ "id": self.manifest.id, "version": self.manifest.version }),
             );
             record.insert("label".into(), json!(self.job.label));
-            record.insert("env".into(), Value::Null);
+            record.insert("env".into(), json!(self.env));
             record.insert(
                 "command".into(),
                 Value::Array(self.command.iter().cloned().map(Value::String).collect()),
@@ -2470,6 +2491,19 @@ authoring:
     }
 
     #[test]
+    fn rejects_mismatched_xml_tags() {
+        let directory = temp_dir("bad-xml");
+        std::fs::write(
+            directory.join("junit.xml"),
+            "<testsuite><testcase name=\"x\"></testsuite>",
+        )
+        .expect("junit");
+        let error = parse_junit(&directory).expect_err("mismatched tags");
+        assert_eq!(error.code, "E_RESULTS");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn joins_by_key_alias_and_title() {
         let cases = vec![
             json!({
@@ -2591,6 +2625,57 @@ authoring:
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn a_missing_results_directory_is_a_successful_empty_import() {
+        let base = temp_dir("missing");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        let run = import_results(
+            &manifest(),
+            &project,
+            &[],
+            &base.join("appdata"),
+            &project.join(".autotest").join("does-not-exist"),
+            "",
+        )
+        .expect("missing import");
+        assert_eq!(run["counts"]["total"], 0);
+        assert!(run.get("artifacts").is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn import_rejects_a_non_junit_format() {
+        let mut manifest = manifest();
+        manifest
+            .execution
+            .results
+            .as_mut()
+            .expect("results")
+            .format = "allure".to_string();
+        let base = temp_dir("format");
+        let error = import_results(
+            &manifest,
+            &base,
+            &[],
+            &base.join("appdata"),
+            &base,
+            "",
+        )
+        .expect_err("non-junit");
+        assert_eq!(error.code, "E_UNSUPPORTED");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn env_whitelist_matches_prefixes_case_insensitively() {
+        assert!(keep_env("HTTP_PROXY"));
+        assert!(keep_env("http_proxy"));
+        assert!(keep_env("PATH"));
+        assert!(keep_env("pythonpath"));
+        assert!(!keep_env("SECRET_TOKEN"));
+    }
+
     fn live_manifest(script: &str) -> EngineManifest {
         let text = format!(
             r#"schemaVersion: 2
@@ -2662,7 +2747,7 @@ authoring:
             None,
         );
         let started = service
-            .start(&json!({ "label": "live" }))
+            .start(&json!({ "label": "live", "env": "dev" }))
             .expect("start");
         let run_id = started["runId"].as_str().expect("run id");
         assert_eq!(started["state"], "running");
@@ -2670,6 +2755,7 @@ authoring:
         assert_eq!(status["state"], "succeeded", "{status}");
         assert_eq!(status["status"], "passed");
         assert_eq!(status["counts"]["total"], 1);
+        assert_eq!(status["env"], "dev");
         assert_eq!(status["cases"][0]["key"], "pkg.user#TestLive");
         let tail = status["logTail"].as_array().expect("log tail");
         assert!(tail.iter().any(|line| line == "hello from run"));

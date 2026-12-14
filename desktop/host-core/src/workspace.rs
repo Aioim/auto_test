@@ -992,6 +992,28 @@ impl Workspace {
 
     /// `run.start` (command mode only).
     pub fn start_run(&self, params: &Value) -> Result<Value, HostError> {
+        let Some(manifest) = self.project.engine.as_ref() else {
+            return Err(HostError::new(
+                "E_ENGINE_NOT_FOUND",
+                "当前项目没有绑定引擎，不能运行",
+            ));
+        };
+        if !manifest.has("run") {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                "该引擎没有 execution 能力",
+            ));
+        }
+        if !self.project.trust.ok {
+            let mut data = Map::new();
+            data.insert("code".into(), json!("E_UNTRUSTED"));
+            data.insert("stage".into(), json!("trust"));
+            data.insert("message".into(), json!("引擎未受信任，不能运行"));
+            data.insert("reasons".into(), json!(self.project.trust.reasons));
+            let mut error = HostError::new("E_UNTRUSTED", "引擎未受信任，不能运行");
+            error.data = Some(Value::Object(data));
+            return Err(error);
+        }
         if !self.can_host_run() {
             return Err(HostError::new(
                 "E_UNSUPPORTED",
@@ -1909,6 +1931,8 @@ fn non_negative_int(value: Option<&Value>, field: &str, default: i64) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::{write_project_file, ProjectRoot};
+    use crate::state::HostProject;
 
     fn case_unit(uri: &str, cases: Value) -> UnitRecord {
         UnitRecord {
@@ -2039,5 +2063,59 @@ mod tests {
             validate_units(&bad).expect_err("bad kind").code,
             "E_ENGINE_SCHEMA"
         );
+    }
+
+    #[test]
+    fn start_run_requires_a_trusted_engine() {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-trust-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let project = base.join("project");
+        let engine = base.join("engine");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(project.join("tests")).expect("tests");
+        std::fs::create_dir_all(&engine).expect("engine");
+        std::fs::create_dir_all(&app_data).expect("appdata");
+        std::fs::write(
+            engine.join("autotest.engine.yaml"),
+            r#"schemaVersion: 2
+id: "builtin-pytest"
+kind: "installed"
+protocol: "2.1"
+language: { id: "python", extensions: [".py"] }
+runtime: { kind: "python" }
+execution:
+  mode: "command"
+  cwd: "."
+  argv: ["{python}", "-c", "print(1)"]
+authoring:
+  roots:
+    - rootKind: "testCase"
+"#,
+        )
+        .expect("manifest");
+        write_project_file(
+            &project,
+            &[ProjectRoot {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            Some("builtin-pytest"),
+        )
+        .expect("project file");
+        let host = Arc::new(
+            HostProject::open(&project, &app_data, &[engine]).expect("open project"),
+        );
+        assert!(!host.trust.ok);
+        let workspace = Workspace::new(host, None);
+        let error = workspace
+            .start_run(&json!({ "targets": [], "label": "untrusted" }))
+            .expect_err("untrusted must not run");
+        assert_eq!(error.code, "E_UNTRUSTED");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
