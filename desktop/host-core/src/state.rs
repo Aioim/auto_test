@@ -64,8 +64,7 @@ impl HostProject {
                     "项目没有 descriptor、保存的配置或 pytest 证据",
                 ));
             };
-            let Some(engine_root) = super::appdata::builtin_engine_root(builtin_candidates)
-            else {
+            let Some(engine_root) = super::appdata::builtin_engine_root(builtin_candidates) else {
                 return Err(HostError::new(
                     "E_UNSUPPORTED",
                     "找不到内置引擎，无法自动绑定",
@@ -87,11 +86,7 @@ impl HostProject {
                 super::project_config::PythonChoice(None),
                 None,
             );
-            super::project::write_project_file(
-                project_root,
-                &roots,
-                Some(&manifest.id),
-            )?;
+            super::project::write_project_file(project_root, &roots, Some(&manifest.id))?;
             return Self::open(project_root, app_data, builtin_candidates);
         };
         super::project::write_project_file(
@@ -281,6 +276,35 @@ impl HostProject {
     pub fn git_status(&self) -> Value {
         git::status(&self.root)
     }
+
+    /// `git.diff`: resolve a project path, then diff its repo-relative form.
+    pub fn git_diff(&self, root_id: Option<&str>, path: &str) -> Result<Value, HostError> {
+        let resolved = self
+            .policy
+            .resolve(root_id, path)
+            .map_err(|error| error.to_host_error())?;
+        let status = git::status(&self.root);
+        let relative = if status
+            .get("available")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            status
+                .get("root")
+                .and_then(Value::as_str)
+                .and_then(|root| resolved.path.strip_prefix(Path::new(root)).ok())
+                .map(|relative| {
+                    relative
+                        .components()
+                        .map(|component| component.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+        } else {
+            None
+        };
+        Ok(git::diff(&self.root, relative.as_deref()))
+    }
 }
 
 /// Resolve the engine bound in the project descriptor.
@@ -406,14 +430,13 @@ mod tests {
                 path: "test_data".into(),
             },
         ];
-        crate::project_config::ProjectConfigStore::new(&app_data)
-            .set(
-                &root,
-                Some("builtin-pytest".into()),
-                roots,
-                crate::project_config::PythonChoice(None),
-                None,
-            );
+        crate::project_config::ProjectConfigStore::new(&app_data).set(
+            &root,
+            Some("builtin-pytest".into()),
+            roots,
+            crate::project_config::PythonChoice(None),
+            None,
+        );
         assert!(!crate::project::project_file_path(&root).is_file());
         let host = HostProject::open_or_materialize(&root, &app_data, &[builtin_engine()])
             .expect("materialize");
@@ -430,12 +453,9 @@ mod tests {
         let base = temp_dir("no-config");
         let root = base.join("project");
         std::fs::create_dir_all(&root).expect("project");
-        let error = HostProject::open_or_materialize(
-            &root,
-            &base.join("appdata"),
-            &[builtin_engine()],
-        )
-        .expect_err("unsupported");
+        let error =
+            HostProject::open_or_materialize(&root, &base.join("appdata"), &[builtin_engine()])
+                .expect_err("unsupported");
         assert_eq!(error.code, "E_UNSUPPORTED");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -446,8 +466,11 @@ mod tests {
         let root = base.join("project");
         let app_data = base.join("appdata");
         std::fs::create_dir_all(root.join("tests")).expect("tests");
-        std::fs::write(root.join("tests").join("test_users.py"), "def test_x():\n    pass\n")
-            .expect("test file");
+        std::fs::write(
+            root.join("tests").join("test_users.py"),
+            "def test_x():\n    pass\n",
+        )
+        .expect("test file");
         let host = HostProject::open_or_materialize(&root, &app_data, &[builtin_engine()])
             .expect("auto bind");
         assert!(crate::project::project_file_path(&root).is_file());

@@ -117,6 +117,77 @@ pub fn status(root: &Path) -> Value {
     })
 }
 
+/// Unified diff of the working tree, optionally limited to one repo-relative
+/// path. Mirrors the sidecar's `git.diff` (512 KB cap, `tracked` honesty for
+/// untracked files).
+pub fn diff(root: &Path, path: Option<&str>) -> Value {
+    let status = status(root);
+    if !status.get("available").and_then(Value::as_bool).unwrap_or(false) {
+        return json!({
+            "available": false,
+            "reason": status.get("reason").cloned().unwrap_or(Value::Null),
+            "patch": "",
+            "truncated": false,
+        });
+    }
+    let repo_root = PathBuf::from(
+        status
+            .get("root")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| root.to_str().unwrap_or(".")),
+    );
+    let mut args: Vec<&str> = vec![
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--unified=3",
+        "--",
+    ];
+    if let Some(path) = path {
+        args.push(path);
+    }
+    let output = run_git(&repo_root, &args);
+    if output.code != 0 && output.code != 1 {
+        let reason = output
+            .stderr
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .unwrap_or("git diff 失败");
+        return json!({
+            "available": false,
+            "reason": reason,
+            "patch": "",
+            "truncated": false,
+        });
+    }
+    const MAX_BYTES: usize = 512 * 1024;
+    let mut patch = output.stdout;
+    let truncated = patch.len() > MAX_BYTES;
+    if truncated {
+        patch = String::from_utf8_lossy(&patch.as_bytes()[..MAX_BYTES]).into_owned();
+    }
+    let tracked = !patch.is_empty() || is_tracked(&repo_root, path);
+    json!({
+        "available": true,
+        "root": repo_root.to_string_lossy(),
+        "path": path,
+        "patch": patch,
+        "tracked": tracked,
+        "truncated": truncated,
+    })
+}
+
+fn is_tracked(repo_root: &Path, path: Option<&str>) -> bool {
+    let Some(path) = path else {
+        return true;
+    };
+    let output = run_git(repo_root, &["ls-files", "--error-unmatch", "--", path]);
+    output.code == 0 && !output.stdout.trim().is_empty()
+}
+
 /// True when `path` is inside a Git work tree.
 pub fn is_repo(path: &Path) -> bool {
     run_git(path, &["rev-parse", "--is-inside-work-tree"]).code == 0

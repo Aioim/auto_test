@@ -205,6 +205,10 @@ impl HostState {
 
         match method {
             "git.status" => return Some(Ok(project.git_status())),
+            "git.diff" => {
+                let path = required_str(params, "path")?;
+                return Some(project.git_diff(root_id, path));
+            }
             "fs.stat" => {
                 let path = required_str(params, "path")?;
                 return Some(project.fs_stat(root_id, path));
