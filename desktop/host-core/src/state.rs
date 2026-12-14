@@ -58,35 +58,39 @@ impl HostProject {
         }
         let store = super::project_config::ProjectConfigStore::new(app_data);
         let Some(config) = store.get(project_root) else {
-            let Some(roots) = super::autobind::detect_pytest_roots(project_root) else {
-                return Err(HostError::new(
-                    "E_UNSUPPORTED",
-                    "项目没有 descriptor、保存的配置或 pytest 证据",
-                ));
-            };
-            let Some(engine_root) = super::appdata::builtin_engine_root(builtin_candidates) else {
-                return Err(HostError::new(
-                    "E_UNSUPPORTED",
-                    "找不到内置引擎，无法自动绑定",
-                ));
-            };
-            let manifest = match super::manifest::load_manifest(&engine_root) {
-                Ok(manifest) => manifest,
-                Err(_) => {
-                    return Err(HostError::new(
-                        "E_UNSUPPORTED",
-                        "内置引擎清单不可用，无法自动绑定",
-                    ));
+            let detected = super::autobind::detect_pytest_roots(project_root);
+            let engine_id = match &detected {
+                Some(_) => {
+                    let Some(engine_root) =
+                        super::appdata::builtin_engine_root(builtin_candidates)
+                    else {
+                        return Err(HostError::new(
+                            "E_UNSUPPORTED",
+                            "找不到内置引擎，无法自动绑定",
+                        ));
+                    };
+                    let manifest = match super::manifest::load_manifest(&engine_root) {
+                        Ok(manifest) => manifest,
+                        Err(_) => {
+                            return Err(HostError::new(
+                                "E_UNSUPPORTED",
+                                "内置引擎清单不可用，无法自动绑定",
+                            ));
+                        }
+                    };
+                    Some(manifest.id)
                 }
+                None => None,
             };
+            let roots = detected.unwrap_or_default();
             super::project_config::ProjectConfigStore::new(app_data).set(
                 project_root,
-                Some(manifest.id.clone()),
+                engine_id.clone(),
                 roots.clone(),
                 super::project_config::PythonChoice(None),
                 None,
             );
-            super::project::write_project_file(project_root, &roots, Some(&manifest.id))?;
+            super::project::write_project_file(project_root, &roots, engine_id.as_deref())?;
             return Self::open(project_root, app_data, builtin_candidates);
         };
         super::project::write_project_file(
@@ -449,14 +453,15 @@ mod tests {
     }
 
     #[test]
-    fn without_descriptor_or_config_open_is_unsupported() {
+    fn without_descriptor_or_config_opens_read_only() {
         let base = temp_dir("no-config");
         let root = base.join("project");
         std::fs::create_dir_all(&root).expect("project");
-        let error =
-            HostProject::open_or_materialize(&root, &base.join("appdata"), &[builtin_engine()])
-                .expect_err("unsupported");
-        assert_eq!(error.code, "E_UNSUPPORTED");
+        let host = HostProject::open_or_materialize(&root, &base.join("appdata"), &[builtin_engine()])
+            .expect("read-only open");
+        assert!(host.engine.is_none());
+        assert!(host.file.roots.is_empty());
+        assert!(crate::project::project_file_path(&root).is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 
