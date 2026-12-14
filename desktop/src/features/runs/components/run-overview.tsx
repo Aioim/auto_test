@@ -15,6 +15,7 @@ import {
   formatBytes,
   formatDateTime,
   formatDuration,
+  formatPassRate,
   rerunCommand,
   runTone,
   shortMessage,
@@ -142,7 +143,7 @@ export function RunOverview({
         <div className="ml-auto flex shrink-0 items-center gap-3">
           <div className="text-right">
             <div className="text-[18px] leading-none font-semibold tabular-nums text-foreground">
-              {run.passRate}%
+              {formatPassRate(run.passRate)}%
             </div>
             <div className="mt-0.5 text-[10px] tracking-wide text-muted-foreground/60">
               通过率

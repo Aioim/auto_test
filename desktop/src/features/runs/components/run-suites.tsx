@@ -5,7 +5,7 @@ import { ChevronRightIcon } from "lucide-react"
 
 import { OverlayScroll } from "@/components/overlay-scroll"
 import { cn } from "cn"
-import { formatDuration } from "../lib/run-format"
+import { formatDuration, formatPassRate } from "../lib/run-format"
 import type { Run, RunSuite } from "../types"
 
 export type RunSuitesProps = {
@@ -96,7 +96,7 @@ export function RunSuites({
           <tbody>
             {ordered.map((suite) => {
               const rate = suite.total
-                ? Math.round((suite.passed / suite.total) * 100)
+                ? (suite.passed / suite.total) * 100
                 : 0
               return (
                 <tr
@@ -149,8 +149,8 @@ export function RunSuites({
                           }}
                         />
                       </span>
-                      <span className="w-8 text-right text-[11px] tabular-nums text-muted-foreground/70">
-                        {rate}%
+                      <span className="w-12 text-right text-[11px] tabular-nums text-muted-foreground/70">
+                        {formatPassRate(rate)}%
                       </span>
                     </div>
                   </td>

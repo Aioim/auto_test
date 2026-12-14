@@ -562,7 +562,8 @@
 }
 
 .run-suite-table col.run-col-suite-rate {
-  width: 136px;
+  /* 74px 进度条 + 48px “100.00%” + 间距与单元格内边距 */
+  width: 152px;
 }
 
 .run-suite-table col.run-col-suite-duration {

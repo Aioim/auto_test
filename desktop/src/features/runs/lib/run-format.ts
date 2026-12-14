@@ -69,6 +69,17 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+/**
+ * 通过率统一保留 2 位小数：`66.666…` → `66.67`。
+ *
+ * 没有用例或数据异常时返回 `0.00`，避免页面上出现 `NaN%` / `Infinity%`；
+ * 调用方负责补 `%`，百分比条仍用原始数值控制宽度。
+ */
+export function formatPassRate(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) return "0.00"
+  return rate.toFixed(2)
+}
+
 export const RUN_STATUS_LABEL: Record<RunStatus, string> = {
   passed: "已通过",
   failed: "有失败",

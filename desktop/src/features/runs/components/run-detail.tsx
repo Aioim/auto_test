@@ -20,6 +20,7 @@ import {
   formatBytes,
   formatDateTime,
   formatDuration,
+  formatPassRate,
   rerunCommand,
 } from "../lib/run-format"
 import type { Run, RunIndex } from "../types"
@@ -265,7 +266,7 @@ export function RunDetail({
             value={run.counts.skipped}
             tone={run.counts.skipped > 0 ? "warn" : "muted"}
           />
-          <Stat label="通过率" value={`${run.passRate}%`} />
+          <Stat label="通过率" value={`${formatPassRate(run.passRate)}%`} />
           <Stat label="耗时" value={formatDuration(run.durationMs)} />
           <div className="run-stat-bar" aria-hidden="true">
             <span

@@ -22,6 +22,7 @@ import {
 import {
   formatBytes,
   formatDuration,
+  formatPassRate,
   formatRunTime,
   rerunCommand,
   runSummaryLine,
@@ -179,6 +180,16 @@ test("时长 / 字节 / 时间格式化", () => {
   assert.equal(formatRunTime("2026-12-08T09:30:00+08:00", now), "今天 09:30")
   assert.equal(formatRunTime("2026-12-07T09:30:00+08:00", now), "昨天 09:30")
   assert.equal(formatRunTime("2026-12-06T19:16:00+08:00", now), "12-06 19:16")
+})
+
+test("通过率保留 2 位小数", () => {
+  assert.equal(formatPassRate(66.66666666666667), "66.67")
+  assert.equal(formatPassRate(33.33333333333333), "33.33")
+  assert.equal(formatPassRate(85.71428571428571), "85.71")
+  assert.equal(formatPassRate(100), "100.00")
+  assert.equal(formatPassRate(0), "0.00")
+  assert.equal(formatPassRate(null), "0.00")
+  assert.equal(formatPassRate(Number.NaN), "0.00")
 })
 
 test("跳过原因分组与慢用例排序", () => {
