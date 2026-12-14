@@ -510,7 +510,13 @@ export function getProjectRoots(): Promise<{
   projectRoot: string
   roots: ProjectRootSummary[]
 }> {
-  return call("project.roots", {}, READ_TIMEOUT_MS)
+  return hostOrRpc(
+    "host_project_roots",
+    {},
+    "project.roots",
+    {},
+    READ_TIMEOUT_MS
+  )
 }
 
 /** 一条目录建议：路径（项目相对）+ 数量 + 为什么推荐它。 */

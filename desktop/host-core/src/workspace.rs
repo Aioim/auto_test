@@ -898,6 +898,21 @@ impl Workspace {
         json!({ "run": run })
     }
 
+    /// `project.roots`: the read/write boundary, including the engine root.
+    pub fn project_roots(&self) -> Value {
+        json!({
+            "schemaVersion": 2,
+            "projectRoot": self.project.root.to_string_lossy(),
+            "roots": self
+                .project
+                .policy
+                .rules()
+                .iter()
+                .map(|rule| rule.describe())
+                .collect::<Vec<_>>(),
+        })
+    }
+
     /// The engine id that scopes trust, analyzer and ledger.
     pub fn engine_id(&self) -> String {
         self.project

@@ -213,6 +213,7 @@ pub fn run() {
             host::host_project_close,
             host::host_project_status,
             host::host_project_recent,
+            host::host_project_roots,
             host::host_fs_stat,
             host::host_fs_read_text,
             host::host_fs_list,

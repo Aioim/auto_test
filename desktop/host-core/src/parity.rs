@@ -745,6 +745,11 @@ fn host_matches_the_sidecar_for_workspace_projections() {
     assert_eq!(py_cases, host_cases, "cases projection");
     assert_eq!(py_data, host_data, "data projection");
     assert_eq!(py_unit, host_unit, "unit payload");
+    assert_eq!(
+        sidecar.result("project.roots", json!({})),
+        workspace.project_roots(),
+        "project.roots"
+    );
 
     assert_eq!(py_open["workspaceId"], host_open["workspaceId"]);
     assert_eq!(py_open["available"], host_open["available"]);

@@ -326,6 +326,7 @@ impl HostState {
                 Some(Ok(workspace.recent_runs(limit)))
             }
             "run.latest" => Some(Ok(workspace.latest_run())),
+            "project.roots" => Some(Ok(workspace.project_roots())),
             "run.import" => {
                 let dir = required_str(params, "dir")?;
                 let format = params.get("format").and_then(Value::as_str);
@@ -519,6 +520,11 @@ pub fn host_project_recent() -> Result<Value, HostError> {
         "recent": state.recent(),
         "current": state.current(),
     }))
+}
+
+#[tauri::command]
+pub fn host_project_roots(state: State<'_, HostState>) -> Result<Value, HostError> {
+    Ok(workspace_or_error(&state)?.project_roots())
 }
 
 #[tauri::command]
