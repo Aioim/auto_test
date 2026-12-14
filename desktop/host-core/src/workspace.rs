@@ -1302,6 +1302,48 @@ impl Workspace {
                 "message": "项目没有声明任何根",
             }));
         }
+        if let Some(config) = super::pytest_config::read_pytest_config(&self.project.root) {
+            let relative = config
+                .path
+                .strip_prefix(&self.project.root)
+                .map(|relative| {
+                    relative
+                        .components()
+                        .map(|component| component.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_else(|_| {
+                    config
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
+            if let Some(junitxml) = config.junitxml.as_deref() {
+                checks.push(json!({
+                    "name": "pytestConfig",
+                    "status": "warn",
+                    "message": format!(
+                        "{relative} 的 addopts 已声明 --junitxml={junitxml}；应用运行时会追加自己的 --junitxml（后加生效），直接运行 pytest 不受影响"
+                    ),
+                    "detail": if config.addopts.is_empty() {
+                        config.path.to_string_lossy().into_owned()
+                    } else {
+                        config.addopts.chars().take(300).collect::<String>()
+                    },
+                }));
+            } else {
+                check!(
+                    "pytestConfig",
+                    true,
+                    format!("pytest 配置可读（{relative}）"),
+                    Some(config.path.to_string_lossy().into_owned()),
+                    None,
+                    false,
+                );
+            }
+        }
         let legacy = super::project::legacy_project_file_path(&self.project.root);
         if legacy.is_file() {
             checks.push(json!({

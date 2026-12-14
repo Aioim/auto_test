@@ -255,6 +255,11 @@ fn setup_fake_workspace(base: &Path, python: &str) -> (PathBuf, PathBuf, PathBuf
     std::fs::create_dir_all(project.join("test_data")).expect("data dir");
     std::fs::create_dir_all(&engine).expect("engine dir");
     std::fs::write(
+        project.join("pytest.ini"),
+        "[pytest]\naddopts = -q --junitxml=old.xml\n",
+    )
+    .expect("pytest.ini");
+    std::fs::write(
         project.join("run_fake.py"),
         r#"import pathlib
 d = pathlib.Path(".autotest/results")
