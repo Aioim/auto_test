@@ -3,10 +3,12 @@
 > 状态：实施中（第 1 阶段：适配器协议客户端 + 进程监管；
 > 第 2 阶段完成：文本边界 / 路径策略 / 文件服务 / Git / 项目配置 / 引擎清单 / 信任 /
 > 宿主项目状态 / 编辑快照与撤销，`fs.*`、`edit.undo`、`git.status` 默认由宿主回答；
-> 第 3 阶段进行中：工作区投影（懒启动分析器、slim cases/data、rows）、文件监听 /
-> 变更计划 / 增量分析与 `workspace.changed`/`workspace.build` 事件已落地；前端切换到
-> 类型化命令待做。宿主核心已抽成 **`desktop/host-core`（不依赖 Tauri）**，
-> `src-tauri/src/host/mod.rs` 只留命令与 `HostState`）
+> 第 3 阶段完成：工作区投影、监听 / 变更计划 / 增量分析、事件推送、运行账本与命令/
+> 适配器运行均由宿主承担；前端 workspace/run 读路径已切到类型化命令。宿主核心抽成
+> **`desktop/host-core`（不依赖 Tauri）**，`src-tauri/src/host/mod.rs` 只留命令与
+> `HostState`；第 4 阶段进行中：`project.recent/roots/info/config.set/paths/validate`
+> 与 `project.open` 返回形状已由宿主实现并与 Python 对拍，`project.open` 的自动绑定/
+> 新建 descriptor 与 `scan`/`python.*` 仍在 Python）
 > 替代关系：本文描述**终态**；`docs/sidecar-protocol.md` 的 `fs.*` / `git.*` /
 > `watch.*` / `workspace.*` 会逐阶段迁到 Rust 宿主，迁移完成前仍由
 > `desktop/sidecar`（Python）提供。删除时机见 §6。
@@ -70,6 +72,9 @@
 | `state.rs` | `HostProject`：项目文件 + 引擎清单 + 信任 + 路径策略合成一个打开的项目；读操作始终可用，写操作要求 `trusted`（否则 `E_UNTRUSTED`） |
 | `edit.rs` | 编辑快照与一步撤销：写前把旧内容存到 `.autotest/edits/<session>/`（索引 + 备份，结构与 Python 完全一致，任一侧都能撤销另一侧的保存）；索引是项目内不可信输入，会话名/备份名与解析后的路径都重新校验 |
 | `python.rs` | `{python}` 解析：`AUTOTEST_PYTHON` → 项目 `.venv/venv/env` → 引擎 `.venv` → `PATH` |
+| `project_config.rs` | 机器本地项目配置 `projects.json`：规范化项目根键、engineId/python/roots、原子写、损坏降级 warning、失效解释器清理 |
+| `session_state.rs` | 最近项目 `state.json`：current/recent、去重、原子写，路径规则与 sidecar 一致 |
+| `pytest_config.rs` | pytest 配置读取：pytest.ini → pyproject → tox.ini → setup.cfg，解析 addopts 与 `--junitxml` 冲突 |
 | `workspace.rs` | 工作区投影：按 kind 的修订号、slim cases（共享 key 前缀）/ data（不含 rows）、`workspace.open/status/get/unit/rows/refresh/delta`；`status` 含 analyzer（state/loaded/engine/protocol/diagnostics/lastError）、watch、diagnostics 计数与 ledger stats；首个 `get` 才启动分析器，`analyze(all)` 结果先按 Python 的 `units.py` 规则归一化再进索引；namespace 变化整体失效 |
 | `watch.rs` | 轮询监听：`(mtime_ns,size)` 指纹、防抖合并、扩展名/文件名过滤、`.git`/`__pycache__` 等目录排除、超限截断批、后台线程与 `prime/stop` |
 | `plan.rs` | 变更计划：testCase/数据/代码根与全局输入（`conftest.py`、`**/group-meta.yaml`）→ `analyze(all)` / `analyze(files)`；运行中忽略结果目录；`**/` 与 `fnmatchcase` 语义 |
@@ -138,6 +143,11 @@ watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_
 附件读取也已切到 `host_run_attachment`。
 `workspace.status` 的可用性/计数/版本/引擎/信任/诊断/watch/ledger 字段已与 Python
 对拍一致；`workspace.runs` 文档、status 与 data.rows/refresh 都有逐字段对拍。
+
+阶段 4 进展：`project.recent`、`project.roots`、`project.info`、`project.config.set`、
+`project.paths`、`project.validate`（当前项目）已由宿主回答并逐字段对拍；`host_project_open`
+已返回与 `project.open` 相同的 `{schemaVersion, project}` 形状（自动绑定/新建 descriptor
+仍回落 sidecar）。`project.close`、`project.scan`、`project.python.detect/repair` 尚未迁移。
 legacy `rpc` 的 `workspace.*` 默认仍由 Python 回答；
 `AUTOTEST_HOST_WORKSPACE=1` 供旧客户端/测试走宿主网关，前端已不依赖它。
 
