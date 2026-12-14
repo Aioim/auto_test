@@ -627,6 +627,7 @@ pub fn host_project_paths(path: String, paths: Vec<Value>) -> Result<Value, Host
 
 #[tauri::command]
 pub fn host_project_validate(
+    app: tauri::AppHandle,
     state: State<'_, HostState>,
     path: Option<String>,
 ) -> Result<Value, HostError> {
@@ -634,10 +635,21 @@ pub fn host_project_validate(
     if let Some(path) = path.as_deref() {
         let current = workspace.project().root.to_string_lossy();
         if path != current {
-            return Err(HostError::new(
-                "E_UNSUPPORTED",
-                "project.validate 只能校验当前打开的项目",
-            ));
+            let root = std::path::Path::new(path);
+            if !autotest_host_core::project::project_file_path(root).is_file() {
+                return Err(HostError::new(
+                    "E_UNSUPPORTED",
+                    "宿主只校验已有 descriptor 的项目",
+                ));
+            }
+            let candidates = builtin_candidates(&app);
+            let host = Arc::new(HostProject::open(
+                root,
+                &autotest_host_core::appdata::default_app_data(),
+                &candidates,
+            )?);
+            let temporary = Workspace::new(host, None);
+            return Ok(temporary.validate_project());
         }
     }
     Ok(workspace.validate_project())
