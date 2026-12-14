@@ -64,18 +64,12 @@ impl HostProject {
                     let Some(engine_root) =
                         super::appdata::builtin_engine_root(builtin_candidates)
                     else {
-                        return Err(HostError::new(
-                            "E_UNSUPPORTED",
-                            "找不到内置引擎，无法自动绑定",
-                        ));
+                        return Self::open_read_only(project_root, app_data);
                     };
                     let manifest = match super::manifest::load_manifest(&engine_root) {
                         Ok(manifest) => manifest,
                         Err(_) => {
-                            return Err(HostError::new(
-                                "E_UNSUPPORTED",
-                                "内置引擎清单不可用，无法自动绑定",
-                            ));
+                            return Self::open_read_only(project_root, app_data);
                         }
                     };
                     Some(manifest.id)
@@ -90,15 +84,62 @@ impl HostProject {
                 super::project_config::PythonChoice(None),
                 None,
             );
-            super::project::write_project_file(project_root, &roots, engine_id.as_deref())?;
+            if super::project::write_project_file(project_root, &roots, engine_id.as_deref())
+                .is_err()
+            {
+                return Self::open_read_only(project_root, app_data);
+            }
             return Self::open(project_root, app_data, builtin_candidates);
         };
-        super::project::write_project_file(
+        if super::project::write_project_file(
             project_root,
             &config.roots,
             config.engine_id.as_deref(),
-        )?;
+        )
+        .is_err()
+        {
+            return Self::open_read_only(project_root, app_data);
+        }
         Self::open(project_root, app_data, builtin_candidates)
+    }
+
+    /// Open a directory without a descriptor, without writing anything.
+    ///
+    /// This is the read-only fallback for unwritable directories (or when the
+    /// bundled engine cannot be resolved): no engine, no roots, untrusted.
+    pub fn open_read_only(project_root: &Path, app_data: &Path) -> Result<Self, HostError> {
+        let root = project_root.canonicalize().map_err(|error| {
+            HostError::new(
+                "E_PROJECT_NOT_FOUND",
+                format!(
+                    "项目路径不存在或不可访问：{}（{error}）",
+                    project_root.display()
+                ),
+            )
+        })?;
+        let root = super::paths::simplify_path(root);
+        if !root.is_dir() {
+            return Err(HostError::new(
+                "E_PROJECT_INVALID",
+                format!("项目路径不是目录：{}", root.display()),
+            ));
+        }
+        let file = ProjectFileV2 {
+            path: super::project::project_file_path(&root),
+            engine_id: None,
+            roots: Vec::new(),
+        };
+        let policy = PathPolicy::build(&root, None, &[], &[])
+            .map_err(|error| error.to_host_error())?;
+        Ok(Self {
+            root: root.clone(),
+            file,
+            engine: None,
+            policy,
+            trust: TrustState::untrusted(TrustScope::Installed),
+            app_data: app_data.to_path_buf(),
+            backups: EditBackups::new(&root),
+        })
     }
 
     /// Open `project_root` with `builtin_candidates` searched for the bundled
@@ -462,6 +503,18 @@ mod tests {
         assert!(host.engine.is_none());
         assert!(host.file.roots.is_empty());
         assert!(crate::project::project_file_path(&root).is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_only_open_writes_nothing_and_has_no_engine() {
+        let base = temp_dir("read-only");
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).expect("project");
+        let host = HostProject::open_read_only(&root, &base.join("appdata")).expect("open");
+        assert!(host.engine.is_none());
+        assert!(host.file.roots.is_empty());
+        assert!(!crate::project::project_file_path(&root).is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 

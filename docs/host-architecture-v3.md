@@ -150,8 +150,9 @@ watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_
 阶段 4 进展：`project.recent`、`project.roots`、`project.info`、`project.config.set`、
 `project.paths`、`project.validate`（当前项目）已由宿主回答并逐字段对拍；`host_project_open`
 已返回与 `project.open` 相同的 `{schemaVersion, project}` 形状：已有配置可重建 descriptor，
-pytest 目录自动绑定内置引擎并签信任记录，其余可写目录以只读方式生成空 descriptor；
-只有只读/非法目录才回落 sidecar。前端 `openProject` 已优先走 `host_project_open`。
+pytest 目录自动绑定内置引擎并签信任记录，其余可写目录生成空 descriptor；不可写目录或
+内置引擎缺失时以只读方式打开，只有非法 descriptor/路径才回落 sidecar。前端
+`openProject` 已优先走 `host_project_open`。
 `project.scan`、`project.python.detect` 已逐字段对拍，`project.python.repair` 已由宿主实现（当前项目）。
 legacy `rpc` 的 `workspace.*` 默认仍由 Python 回答；
 `AUTOTEST_HOST_WORKSPACE=1` 供旧客户端/测试走宿主网关，前端已不依赖它。
