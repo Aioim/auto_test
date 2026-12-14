@@ -540,9 +540,20 @@ pub async fn host_project_open(
         let workspace = host
             .workspace()
             .ok_or_else(|| HostError::new("E_NO_PROVIDER", "宿主工作区未初始化"))?;
+        let summary = workspace.project_summary();
+        let name = summary
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("project")
+            .to_string();
+        let root = workspace.project().root.clone();
+        autotest_host_core::session_state::SessionState::load(
+            autotest_host_core::session_state::default_path(),
+        )
+        .remember_project(&root, &name);
         Ok(json!({
             "schemaVersion": 2,
-            "project": workspace.project_summary(),
+            "project": summary,
         }))
     })
     .await
@@ -550,8 +561,13 @@ pub async fn host_project_open(
 
 /// Close the host's project state (the sidecar call is separate).
 #[tauri::command]
-pub fn host_project_close(state: State<'_, HostState>) {
+pub fn host_project_close(state: State<'_, HostState>) -> Result<Value, HostError> {
     state.close_project();
+    autotest_host_core::session_state::SessionState::load(
+        autotest_host_core::session_state::default_path(),
+    )
+    .clear_current();
+    Ok(json!({ "ok": true }))
 }
 
 /// The host's current project description, or `null`.
