@@ -1,4 +1,5 @@
     use super::*;
+    use super::run_command::keep_env;
     use std::path::PathBuf;
 
     fn temp_dir(label: &str) -> PathBuf {
