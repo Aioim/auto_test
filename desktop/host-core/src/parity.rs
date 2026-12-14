@@ -790,6 +790,14 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         "project.validate"
     );
     assert_eq!(
+        sidecar.result(
+            "project.python.detect",
+            json!({ "path": project.to_string_lossy() })
+        ),
+        workspace.detect_python(),
+        "project.python.detect"
+    );
+    assert_eq!(
         py_info["state"]["path"], host_info["state"]["path"],
         "project.info.state.path"
     );

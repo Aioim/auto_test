@@ -26,6 +26,7 @@ pub mod preflight;
 pub mod project;
 pub mod project_config;
 pub mod python;
+pub mod python_detect;
 pub mod pytest_config;
 pub mod registry;
 pub mod run;

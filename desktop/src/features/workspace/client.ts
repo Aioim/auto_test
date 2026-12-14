@@ -482,7 +482,13 @@ export function detectProjectPythons(path?: string | null): Promise<{
   effective: string | null
   candidates: ProjectPythonCandidate[]
 }> {
-  return call("project.python.detect", { path: path ?? null }, SCAN_TIMEOUT_MS)
+  return hostOrRpc(
+    "host_project_python_detect",
+    { path: path ?? null },
+    "project.python.detect",
+    { path: path ?? null },
+    SCAN_TIMEOUT_MS
+  )
 }
 
 /** `project.python.repair` 的结果：修了什么、还剩什么、下一步能否自动装。 */

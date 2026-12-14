@@ -1385,6 +1385,22 @@ impl Workspace {
         })
     }
 
+    /// `project.python.detect` for the currently open project.
+    pub fn detect_python(&self) -> Value {
+        let configured = super::project_config::ProjectConfigStore::new(&self.project.app_data)
+            .get(&self.project.root)
+            .and_then(|config| config.python);
+        let engine_root = self.project.engine.as_ref().map(|manifest| manifest.root());
+        let mut value = super::python_detect::detect(
+            &self.project.root,
+            engine_root,
+            configured.as_deref(),
+        );
+        value["schemaVersion"] = json!(2);
+        value["root"] = json!(self.project.root.to_string_lossy());
+        value
+    }
+
     /// The engine id that scopes trust, analyzer and ledger.
     pub fn engine_id(&self) -> String {
         self.project
