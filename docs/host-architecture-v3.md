@@ -75,6 +75,7 @@
 | `python_detect.rs` | `project.python.detect`：候选解释器（配置/AUTOTEST_PYTHON/项目/引擎 venv/当前/PATH）去重后逐个探测版本与 pytest 可用性；`repair_python` 选择可用解释器、可选 pip 安装 pytest 并持久化 |
 | `project_config.rs` | 机器本地项目配置 `projects.json`：规范化项目根键、engineId/python/roots、原子写、损坏降级 warning、失效解释器清理 |
 | `autobind.rs` | pytest 项目自动绑定：无 descriptor/配置时按有界扫描的测试文件推导 testCase/testData 根，配合内置引擎生成配置与 descriptor |
+| `draft.rs` | 编辑器草稿：按 (project,path) 的 SHA-1 文件、2MB 上限、最多 50 份、原子写；`draft.save/get/list/clear` |
 | `scan.rs` | `project.scan`：有界目录扫描（深度/目录/条目上限）、generic/引擎 patterns、testCase/testData/code 建议、pytest 证据与项目内引擎发现；与 Python 逐字段对拍 |
 | `session_state.rs` | 最近项目 `state.json`：current/recent、去重、原子写，路径规则与 sidecar 一致 |
 | `pytest_config.rs` | pytest 配置读取：pytest.ini → pyproject → tox.ini → setup.cfg，解析 addopts 与 `--junitxml` 冲突 |
@@ -153,6 +154,8 @@ watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_
 pytest 目录自动绑定内置引擎并签信任记录，其余可写目录生成空 descriptor；不可写目录或
 内置引擎缺失时以只读方式打开，只有非法 descriptor/路径才回落 sidecar。前端
 `openProject` 已优先走 `host_project_open`。
+编辑链路（`fs.writeText`、`edit.undo`、`git.diff`、`draft.*`）已切到类型化命令，
+只有 `cases.create/templates/validate` 仍走 sidecar。
 `project.scan`、`project.python.detect` 已逐字段对拍，`project.python.repair` 已由宿主实现（当前项目）。
 legacy `rpc` 的 `workspace.*` 默认仍由 Python 回答；
 `AUTOTEST_HOST_WORKSPACE=1` 供旧客户端/测试走宿主网关，前端已不依赖它。

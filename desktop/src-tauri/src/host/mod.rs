@@ -831,6 +831,44 @@ pub fn host_edit_undo(
 }
 
 #[tauri::command]
+pub fn host_draft_save(
+    state: State<'_, HostState>,
+    path: String,
+    text: String,
+    version: Option<String>,
+) -> Result<Value, HostError> {
+    workspace_or_error(&state)?.draft_save(&path, &text, version.as_deref())
+}
+
+#[tauri::command]
+pub fn host_draft_get(state: State<'_, HostState>, path: String) -> Result<Value, HostError> {
+    Ok(workspace_or_error(&state)?.draft_get(&path))
+}
+
+#[tauri::command]
+pub fn host_draft_list(state: State<'_, HostState>) -> Result<Value, HostError> {
+    Ok(workspace_or_error(&state)?.draft_list())
+}
+
+#[tauri::command]
+pub fn host_draft_clear(state: State<'_, HostState>, path: String) -> Result<Value, HostError> {
+    workspace_or_error(&state)?.draft_clear(&path)
+}
+
+#[tauri::command]
+pub fn host_git_diff(
+    state: State<'_, HostState>,
+    path: Option<String>,
+    root_id: Option<String>,
+) -> Result<Value, HostError> {
+    let project = project_or_error(&state)?;
+    match path {
+        Some(path) => project.git_diff(root_id.as_deref(), &path),
+        None => Ok(autotest_host_core::git::diff(&project.root, None)),
+    }
+}
+
+#[tauri::command]
 pub async fn host_git_status(state: State<'_, HostState>) -> Result<Value, HostError> {
     let project = project_or_error(&state)?;
     run_blocking(move || Ok(project.git_status())).await

@@ -741,12 +741,7 @@ impl Workspace {
     }
 
     /// `workspace.data.rows`: lazy parameter rows for up to 100 groups.
-    pub fn data_rows(
-        &self,
-        ids: &[String],
-        offset: u64,
-        limit: u64,
-    ) -> Result<Value, HostError> {
+    pub fn data_rows(&self, ids: &[String], offset: u64, limit: u64) -> Result<Value, HostError> {
         let version = self.index.version("data");
         if ids.is_empty() || !self.has("data") || !self.trusted() {
             return Ok(json!({ "version": version, "groups": {} }));
@@ -760,11 +755,7 @@ impl Workspace {
             .map(|id| json!({ "id": id, "offset": offset, "limit": limit }))
             .collect();
         let raw = client
-            .request(
-                "rows",
-                json!({ "groups": groups }),
-                Duration::from_secs(30),
-            )
+            .request("rows", json!({ "groups": groups }), Duration::from_secs(30))
             .map_err(adapter_error)?;
 
         let mut out = Map::new();
@@ -923,13 +914,17 @@ impl Workspace {
         })
     }
 
-    fn project_id(&self) -> String {
+    pub fn project_id(&self) -> String {
         let mut text = self.project.root.to_string_lossy().into_owned();
         if cfg!(windows) {
             text = text.to_lowercase();
         }
         let digest = Sha256::digest(text.as_bytes());
-        digest.iter().take(6).map(|byte| format!("{byte:02x}")).collect()
+        digest
+            .iter()
+            .take(6)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     fn engine_summary(&self) -> Option<Value> {
@@ -955,15 +950,17 @@ impl Workspace {
     pub fn project_summary(&self) -> Value {
         let manifest = self.project.engine.as_ref();
         let trusted = self.project.trust.ok;
-        let engine = manifest.map(|manifest| json!({
-            "id": manifest.id,
-            "name": manifest.name,
-            "version": manifest.version,
-            "kind": manifest.kind,
-            "root": manifest.root().to_string_lossy(),
-            "trusted": trusted,
-            "profile": manifest.profile(trusted),
-        }));
+        let engine = manifest.map(|manifest| {
+            json!({
+                "id": manifest.id,
+                "name": manifest.name,
+                "version": manifest.version,
+                "kind": manifest.kind,
+                "root": manifest.root().to_string_lossy(),
+                "trusted": trusted,
+                "profile": manifest.profile(trusted),
+            })
+        });
         let project_roots: Vec<&super::paths::RootRule> =
             self.project.policy.project_rules().collect();
         let warnings = if trusted {
@@ -1050,15 +1047,10 @@ impl Workspace {
                 })
             })
             .collect();
-        let mut state = super::session_state::SessionState::load(
-            super::session_state::default_path(),
-        )
-        .describe();
-        if state
-            .get("warning")
-            .map(Value::is_null)
-            .unwrap_or(false)
-        {
+        let mut state =
+            super::session_state::SessionState::load(super::session_state::default_path())
+                .describe();
+        if state.get("warning").map(Value::is_null).unwrap_or(false) {
             state.as_object_mut().map(|object| object.remove("warning"));
         }
         json!({
@@ -1085,9 +1077,9 @@ impl Workspace {
     ) -> Result<Value, HostError> {
         let mut parsed_roots = Vec::with_capacity(roots.len());
         for (index, item) in roots.iter().enumerate() {
-            let object = item.as_object().ok_or_else(|| {
-                project_invalid(format!("roots[{index}] 必须是对象"), None)
-            })?;
+            let object = item
+                .as_object()
+                .ok_or_else(|| project_invalid(format!("roots[{index}] 必须是对象"), None))?;
             parsed_roots.push(super::paths::ProjectRoot {
                 id: object
                     .get("id")
@@ -1106,8 +1098,8 @@ impl Workspace {
                     .to_string(),
             });
         }
-        let roots = super::project::validate_roots(&parsed_roots)
-            .map_err(|error| error.to_host_error())?;
+        let roots =
+            super::project::validate_roots(&parsed_roots).map_err(|error| error.to_host_error())?;
 
         let engine_id = engine_id.filter(|id| !id.trim().is_empty());
         if let Some(id) = engine_id {
@@ -1149,8 +1141,8 @@ impl Workspace {
                             Some("python"),
                         ));
                     }
-                    let resolved = super::paths::canonicalize_lenient(&candidate)
-                        .unwrap_or(candidate);
+                    let resolved =
+                        super::paths::canonicalize_lenient(&candidate).unwrap_or(candidate);
                     super::project_config::PythonChoice(Some(Some(
                         resolved.to_string_lossy().into_owned(),
                     )))
@@ -1158,8 +1150,7 @@ impl Workspace {
             }
         };
 
-        let mut store =
-            super::project_config::ProjectConfigStore::new(&self.project.app_data);
+        let mut store = super::project_config::ProjectConfigStore::new(&self.project.app_data);
         let config = store.set(
             &self.project.root,
             engine_id.map(str::to_string),
@@ -1174,10 +1165,7 @@ impl Workspace {
         )
         .map_err(|_error| {
             project_invalid(
-                format!(
-                    "写入 {} 失败",
-                    super::project::PROJECT_RELATIVE
-                ),
+                format!("写入 {} 失败", super::project::PROJECT_RELATIVE),
                 None,
             )
         })?;
@@ -1207,11 +1195,21 @@ impl Workspace {
                 item.insert("name".into(), json!($name));
                 item.insert(
                     "status".into(),
-                    json!(if $ok { "ok" } else if $warn { "warn" } else { "error" }),
+                    json!(if $ok {
+                        "ok"
+                    } else if $warn {
+                        "warn"
+                    } else {
+                        "error"
+                    }),
                 );
                 item.insert(
                     "message".into(),
-                    json!(if $ok { $message } else { $fail.unwrap_or($message) }),
+                    json!(if $ok {
+                        $message
+                    } else {
+                        $fail.unwrap_or($message)
+                    }),
                 );
                 if let Some(detail) = $detail.filter(|detail: &String| !detail.is_empty()) {
                     item.insert("detail".into(), json!(detail));
@@ -1262,11 +1260,7 @@ impl Workspace {
                 Some(format!("解释器不存在：{resolved}")),
                 false,
             );
-            for tool in super::preflight::check_tools(
-                manifest,
-                &resolved,
-                Duration::from_secs(8),
-            ) {
+            for tool in super::preflight::check_tools(manifest, &resolved, Duration::from_secs(8)) {
                 check!(
                     &format!("tool:{}", tool.name),
                     tool.ok,
@@ -1354,13 +1348,20 @@ impl Workspace {
             }));
         }
         let git = self.project.git_status();
-        let available = git.get("available").and_then(Value::as_bool).unwrap_or(false);
+        let available = git
+            .get("available")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         check!(
             "git",
             available,
             "Git 仓库可读".to_string(),
             (!available)
-                .then(|| git.get("reason").and_then(Value::as_str).unwrap_or("").to_string())
+                .then(|| git
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string())
                 .filter(|reason| !reason.is_empty()),
             Some("不是 Git 仓库（不阻断）".to_string()),
             true,
@@ -1391,14 +1392,59 @@ impl Workspace {
             .get(&self.project.root)
             .and_then(|config| config.python);
         let engine_root = self.project.engine.as_ref().map(|manifest| manifest.root());
-        let mut value = super::python_detect::detect(
-            &self.project.root,
-            engine_root,
-            configured.as_deref(),
-        );
+        let mut value =
+            super::python_detect::detect(&self.project.root, engine_root, configured.as_deref());
         value["schemaVersion"] = json!(2);
         value["root"] = json!(self.project.root.to_string_lossy());
         value
+    }
+
+    /// Save an unsaved-editor draft; requires a trusted engine.
+    pub fn draft_save(
+        &self,
+        path: &str,
+        text: &str,
+        version: Option<&str>,
+    ) -> Result<Value, HostError> {
+        if !self.trusted() {
+            return Err(HostError::new(
+                "E_ENGINE_UNTRUSTED",
+                "引擎未受信任，不能保存草稿",
+            ));
+        }
+        let saved = super::draft::DraftStore::new(&self.project.app_data).save(
+            &self.project_id(),
+            path,
+            text,
+            version,
+        )?;
+        Ok(json!({ "draft": saved }))
+    }
+
+    pub fn draft_get(&self, path: &str) -> Value {
+        json!({
+            "draft": super::draft::DraftStore::new(&self.project.app_data)
+                .get(&self.project_id(), path),
+        })
+    }
+
+    pub fn draft_list(&self) -> Value {
+        json!({
+            "drafts": super::draft::DraftStore::new(&self.project.app_data)
+                .list(&self.project_id()),
+        })
+    }
+
+    pub fn draft_clear(&self, path: &str) -> Result<Value, HostError> {
+        if !self.trusted() {
+            return Err(HostError::new(
+                "E_ENGINE_UNTRUSTED",
+                "引擎未受信任，不能丢弃草稿",
+            ));
+        }
+        let cleared = super::draft::DraftStore::new(&self.project.app_data)
+            .clear(&self.project_id(), path);
+        Ok(json!({ "cleared": cleared }))
     }
 
     /// `project.python.repair`: pick a working interpreter (and optionally
@@ -1415,21 +1461,27 @@ impl Workspace {
             .unwrap_or_default();
         let manifest = self.project.engine.as_ref();
         let needs_pytest = manifest
-            .map(|manifest| manifest.runtime.tools.iter().any(|tool| tool.name == "pytest"))
+            .map(|manifest| {
+                manifest
+                    .runtime
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == "pytest")
+            })
             .unwrap_or(false);
         let usable: Vec<&Value> = candidates
             .iter()
-            .filter(|candidate| candidate.get("ok").and_then(Value::as_bool).unwrap_or(false))
+            .filter(|candidate| {
+                candidate
+                    .get("ok")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            })
             .collect();
         let preferred: Vec<&&Value> = if needs_pytest {
             usable
                 .iter()
-                .filter(|candidate| {
-                    candidate
-                        .get("pytest")
-                        .and_then(Value::as_str)
-                        .is_some()
-                })
+                .filter(|candidate| candidate.get("pytest").and_then(Value::as_str).is_some())
                 .collect()
         } else {
             usable.iter().collect()
@@ -1572,12 +1624,16 @@ impl Workspace {
         format: Option<&str>,
         label: &str,
     ) -> Result<Value, HostError> {
-        let manifest = self.project.engine.as_ref().ok_or_else(|| {
-            HostError::new("E_ENGINE_NOT_FOUND", "当前项目没有绑定引擎")
-        })?;
-        let spec = manifest.execution.results.as_ref().ok_or_else(|| {
-            HostError::new("E_UNSUPPORTED", "该引擎没有声明结果目录")
-        })?;
+        let manifest = self
+            .project
+            .engine
+            .as_ref()
+            .ok_or_else(|| HostError::new("E_ENGINE_NOT_FOUND", "当前项目没有绑定引擎"))?;
+        let spec = manifest
+            .execution
+            .results
+            .as_ref()
+            .ok_or_else(|| HostError::new("E_UNSUPPORTED", "该引擎没有声明结果目录"))?;
         if let Some(format) = format {
             if format != spec.format {
                 return Err(HostError::new(
@@ -1599,14 +1655,10 @@ impl Workspace {
         };
         let root = super::paths::canonicalize_lenient(&self.project.root)
             .map_err(|error| HostError::io(format!("项目根无法解析：{error}")))?;
-        let resolved = super::paths::canonicalize_lenient(&candidate).map_err(|_| {
-            HostError::new("E_OUTSIDE_ROOT", "结果目录必须位于项目根内")
-        })?;
+        let resolved = super::paths::canonicalize_lenient(&candidate)
+            .map_err(|_| HostError::new("E_OUTSIDE_ROOT", "结果目录必须位于项目根内"))?;
         if !resolved.starts_with(&root) {
-            return Err(HostError::new(
-                "E_OUTSIDE_ROOT",
-                "结果目录必须位于项目根内",
-            ));
+            return Err(HostError::new("E_OUTSIDE_ROOT", "结果目录必须位于项目根内"));
         }
         let cases = self.index.case_payloads();
         super::run::import_results(
@@ -1631,12 +1683,7 @@ impl Workspace {
 
     /// `run.attachment`: ledger artifact copy or reference directory.
     pub fn run_attachment(&self, run_id: &str, name: &str) -> Result<Value, HostError> {
-        super::run::run_attachment(
-            &self.project.app_data,
-            &self.engine_id(),
-            run_id,
-            name,
-        )
+        super::run::run_attachment(&self.project.app_data, &self.engine_id(), run_id, name)
     }
 
     /// Command-mode engines can be started by the host; adapter-mode runs stay
@@ -1645,9 +1692,7 @@ impl Workspace {
         self.project
             .engine
             .as_ref()
-            .map(|manifest| {
-                matches!(manifest.execution.mode.as_str(), "command" | "adapter")
-            })
+            .map(|manifest| matches!(manifest.execution.mode.as_str(), "command" | "adapter"))
             .unwrap_or(false)
     }
 
@@ -1697,10 +1742,7 @@ impl Workspace {
             ));
         };
         if !manifest.has("run") {
-            return Err(HostError::new(
-                "E_UNSUPPORTED",
-                "该引擎没有 execution 能力",
-            ));
+            return Err(HostError::new("E_UNSUPPORTED", "该引擎没有 execution 能力"));
         }
         if !self.project.trust.ok {
             let mut data = Map::new();
@@ -1713,11 +1755,8 @@ impl Workspace {
             return Err(error);
         }
         let python = self.python_string();
-        let checks = crate::preflight::check_tools(
-            manifest,
-            &python,
-            std::time::Duration::from_secs(8),
-        );
+        let checks =
+            crate::preflight::check_tools(manifest, &python, std::time::Duration::from_secs(8));
         let failed: Vec<&crate::preflight::ToolCheck> =
             checks.iter().filter(|check| !check.ok).collect();
         if !failed.is_empty() {
@@ -1727,12 +1766,7 @@ impl Workspace {
             data.insert("message".into(), json!("运行环境缺少必需工具"));
             data.insert(
                 "detail".into(),
-                Value::Array(
-                    failed
-                        .iter()
-                        .map(|check| check.as_value())
-                        .collect(),
-                ),
+                Value::Array(failed.iter().map(|check| check.as_value()).collect()),
             );
             data.insert("python".into(), json!(python));
             data.insert(
@@ -2942,9 +2976,8 @@ authoring:
             Some("builtin-pytest"),
         )
         .expect("project file");
-        let host = Arc::new(
-            HostProject::open(&project, &app_data, &[engine]).expect("open project"),
-        );
+        let host =
+            Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
         assert!(!host.trust.ok);
         let workspace = Workspace::new(host, None);
         let error = workspace
@@ -3003,9 +3036,8 @@ authoring:
             Some("builtin-pytest"),
         )
         .expect("project file");
-        let host = Arc::new(
-            HostProject::open(&project, &app_data, &[engine]).expect("open project"),
-        );
+        let host =
+            Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
         assert!(host.trust.ok);
         let workspace = Workspace::new(host, None);
         let error = workspace
@@ -3063,9 +3095,8 @@ authoring:
             Some("builtin-pytest"),
         )
         .expect("project file");
-        let host = Arc::new(
-            HostProject::open(&project, &app_data, &[engine]).expect("open project"),
-        );
+        let host =
+            Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
         let workspace = Workspace::new(host, None);
         let result = workspace.repair_python(false).expect("repair");
         assert_eq!(result["ok"], true, "{result}");

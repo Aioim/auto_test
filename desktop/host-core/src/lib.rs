@@ -13,6 +13,7 @@ pub mod appdata;
 pub mod autobind;
 pub mod command_line;
 pub mod edit;
+pub mod draft;
 pub mod error;
 pub mod frame;
 pub mod fs;

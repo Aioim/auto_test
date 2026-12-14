@@ -816,6 +816,39 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         .expect("host scan"),
         "project.scan"
     );
+    let mut py_draft = sidecar.result(
+        "draft.save",
+        json!({ "path": "tests/a.py", "text": "hello", "version": "v1" }),
+    );
+    let mut host_draft = workspace
+        .draft_save("tests/a.py", "hello", Some("v1"))
+        .expect("host draft save");
+    for draft in [&mut py_draft, &mut host_draft] {
+        if let Some(draft) = draft.get_mut("draft").and_then(Value::as_object_mut) {
+            draft.insert("updatedAt".into(), json!("redacted"));
+        }
+    }
+    assert_eq!(py_draft, host_draft, "draft.save");
+    assert_eq!(
+        sidecar.result("draft.get", json!({ "path": "tests/a.py" })),
+        workspace.draft_get("tests/a.py"),
+        "draft.get"
+    );
+    // Python and the host share the app-data draft directory, so clearing from
+    // the host removes the file the sidecar saved; the sidecar's second clear
+    // must then report false.
+    assert_eq!(
+        workspace
+            .draft_clear("tests/a.py")
+            .expect("host draft clear")["cleared"],
+        true,
+        "draft.clear (host)"
+    );
+    assert_eq!(
+        sidecar.result("draft.clear", json!({ "path": "tests/a.py" }))["cleared"],
+        false,
+        "draft.clear (shared store)"
+    );
     assert_eq!(
         py_info["state"]["path"], host_info["state"]["path"],
         "project.info.state.path"
