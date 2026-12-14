@@ -1991,11 +1991,7 @@ impl Workspace {
             .as_ref()
             .ok_or_else(|| HostError::new("E_ENGINE_NOT_FOUND", "当前项目没有绑定引擎"))?
             .clone();
-        let python = self
-            .python
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "python".to_string());
+        let python = self.python_string();
         let cases = self.index.case_payloads();
         let sink = self
             .sink
@@ -2006,19 +2002,25 @@ impl Workspace {
             .runs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Ok(slot
-            .get_or_insert_with(|| {
-                Arc::new(super::run::RunService::new(
-                    self.project.root.clone(),
-                    self.project.app_data.clone(),
-                    manifest,
-                    python,
-                    cases,
-                    sink,
-                    Some(self.adapter.clone()),
-                ))
-            })
-            .clone())
+        if let Some(existing) = slot.as_ref() {
+            // Reuse the service only while the resolved interpreter is current.
+            // An in-flight service stays in place so its status/cancel still
+            // resolve; the new interpreter takes effect on the next run.
+            if existing.python() == python || existing.active_run_id().is_some() {
+                return Ok(existing.clone());
+            }
+        }
+        let service = Arc::new(super::run::RunService::new(
+            self.project.root.clone(),
+            self.project.app_data.clone(),
+            manifest,
+            python,
+            cases,
+            sink,
+            Some(self.adapter.clone()),
+        ));
+        *slot = Some(service.clone());
+        Ok(service)
     }
 
     /// `run.start` (command mode only).
@@ -3463,6 +3465,83 @@ authoring:
             .get(&project)
             .expect("config");
         assert_eq!(config.python.as_deref(), Some(python));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn run_service_uses_the_project_interpreter() {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-run-python-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let project = base.join("project");
+        let engine = base.join("engine");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(project.join("tests")).expect("tests");
+        std::fs::create_dir_all(&engine).expect("engine");
+        std::fs::create_dir_all(&app_data).expect("appdata");
+        std::fs::write(
+            engine.join("autotest.engine.yaml"),
+            r#"schemaVersion: 2
+id: "builtin-pytest"
+kind: "installed"
+protocol: "2.1"
+language: { id: "python", extensions: [".py"] }
+runtime: { kind: "python" }
+execution:
+  mode: "command"
+  cwd: "."
+  argv: ["{python}", "-c", "print(1)"]
+authoring:
+  roots:
+    - rootKind: "testCase"
+"#,
+        )
+        .expect("manifest");
+        write_project_file(
+            &project,
+            &[ProjectRoot {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            Some("builtin-pytest"),
+        )
+        .expect("project file");
+        let venv = project.join(".venv");
+        #[cfg(windows)]
+        let venv_python = venv.join("Scripts").join("python.exe");
+        #[cfg(not(windows))]
+        let venv_python = venv.join("bin").join("python");
+        std::fs::create_dir_all(venv_python.parent().expect("venv bin")).expect("venv bin");
+        std::fs::write(&venv_python, b"#!fake").expect("fake venv python");
+        let host =
+            Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
+        let workspace = Workspace::new(host, None);
+
+        // Without an explicit choice, the project's .venv wins over PATH.
+        let service = workspace.run_service().expect("run service");
+        assert_eq!(
+            std::path::Path::new(service.python()),
+            venv_python.as_path()
+        );
+
+        // An explicit project choice replaces the cached service's interpreter.
+        let custom = project.join("custom").join("python.exe");
+        std::fs::create_dir_all(custom.parent().expect("custom dir")).expect("custom dir");
+        std::fs::write(&custom, b"#!fake").expect("fake custom python");
+        let mut store = crate::project_config::ProjectConfigStore::new(&app_data);
+        store.set(
+            &project,
+            Some("builtin-pytest".into()),
+            Vec::new(),
+            crate::project_config::PythonChoice(Some(Some(custom.to_string_lossy().into_owned()))),
+            None,
+        );
+        let configured = workspace.run_service().expect("configured run service");
+        assert_eq!(std::path::Path::new(configured.python()), custom.as_path());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

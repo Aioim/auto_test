@@ -275,6 +275,11 @@ impl RunService {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = cases;
     }
 
+    /// The interpreter this service was created with.
+    pub fn python(&self) -> &str {
+        &self.python
+    }
+
     /// Run id currently executing, if any.
     pub fn active_run_id(&self) -> Option<String> {
         let active = self
