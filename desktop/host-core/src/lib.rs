@@ -10,6 +10,7 @@
 
 pub mod adapter;
 pub mod appdata;
+pub mod autobind;
 pub mod command_line;
 pub mod edit;
 pub mod error;

@@ -58,10 +58,41 @@ impl HostProject {
         }
         let store = super::project_config::ProjectConfigStore::new(app_data);
         let Some(config) = store.get(project_root) else {
-            return Err(HostError::new(
-                "E_UNSUPPORTED",
-                "项目没有 descriptor，也没有已保存的项目配置",
-            ));
+            let Some(roots) = super::autobind::detect_pytest_roots(project_root) else {
+                return Err(HostError::new(
+                    "E_UNSUPPORTED",
+                    "项目没有 descriptor、保存的配置或 pytest 证据",
+                ));
+            };
+            let Some(engine_root) = super::appdata::builtin_engine_root(builtin_candidates)
+            else {
+                return Err(HostError::new(
+                    "E_UNSUPPORTED",
+                    "找不到内置引擎，无法自动绑定",
+                ));
+            };
+            let manifest = match super::manifest::load_manifest(&engine_root) {
+                Ok(manifest) => manifest,
+                Err(_) => {
+                    return Err(HostError::new(
+                        "E_UNSUPPORTED",
+                        "内置引擎清单不可用，无法自动绑定",
+                    ));
+                }
+            };
+            super::project_config::ProjectConfigStore::new(app_data).set(
+                project_root,
+                Some(manifest.id.clone()),
+                roots.clone(),
+                super::project_config::PythonChoice(None),
+                None,
+            );
+            super::project::write_project_file(
+                project_root,
+                &roots,
+                Some(&manifest.id),
+            )?;
+            return Self::open(project_root, app_data, builtin_candidates);
         };
         super::project::write_project_file(
             project_root,
@@ -406,6 +437,29 @@ mod tests {
         )
         .expect_err("unsupported");
         assert_eq!(error.code, "E_UNSUPPORTED");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn auto_binds_a_pytest_project_without_descriptor() {
+        let base = temp_dir("autobind");
+        let root = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(root.join("tests")).expect("tests");
+        std::fs::write(root.join("tests").join("test_users.py"), "def test_x():\n    pass\n")
+            .expect("test file");
+        let host = HostProject::open_or_materialize(&root, &app_data, &[builtin_engine()])
+            .expect("auto bind");
+        assert!(crate::project::project_file_path(&root).is_file());
+        assert_eq!(
+            host.engine.as_ref().map(|manifest| manifest.id.as_str()),
+            Some("builtin-pytest")
+        );
+        assert!(host
+            .file
+            .roots
+            .iter()
+            .any(|root| root.kind == "testCase" && root.path == "tests"));
         let _ = std::fs::remove_dir_all(&base);
     }
 
