@@ -535,7 +535,24 @@ pub async fn host_project_open(
 ) -> Result<Value, HostError> {
     let host = state.inner().clone();
     let candidates = builtin_candidates(&app);
-    run_blocking(move || host.open_project(&path, &candidates)).await
+    run_blocking(move || {
+        let root = std::path::Path::new(&path);
+        if !autotest_host_core::project::project_file_path(root).is_file() {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                "宿主只打开已有 descriptor 的项目；新建/自动绑定仍由 sidecar 处理",
+            ));
+        }
+        host.open_project(&path, &candidates)?;
+        let workspace = host
+            .workspace()
+            .ok_or_else(|| HostError::new("E_NO_PROVIDER", "宿主工作区未初始化"))?;
+        Ok(json!({
+            "schemaVersion": 2,
+            "project": workspace.project_summary(),
+        }))
+    })
+    .await
 }
 
 /// Close the host's project state (the sidecar call is separate).

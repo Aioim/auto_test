@@ -1011,6 +1011,24 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         normalized_config(&host_config),
         "project.config.set"
     );
+    let py_open = sidecar.result(
+        "project.open",
+        json!({ "path": project.to_string_lossy(), "save": false }),
+    );
+    let mut py_summary = py_open["project"].clone();
+    let mut host_summary = workspace.project_summary();
+    for summary in [&mut py_summary, &mut host_summary] {
+        if let Some(object) = summary.as_object_mut() {
+            object.remove("openedAt");
+            // A failed sidecar state write is environment noise; the project
+            // facts are what this comparison pins.
+            object.remove("warnings");
+            if let Some(git) = object.get_mut("git").and_then(Value::as_object_mut) {
+                git.remove("generatedAt");
+            }
+        }
+    }
+    assert_eq!(py_summary, host_summary, "project.open.project");
 
     workspace.close();
 }

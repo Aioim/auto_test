@@ -952,7 +952,7 @@ impl Workspace {
         }))
     }
 
-    fn project_summary(&self) -> Value {
+    pub fn project_summary(&self) -> Value {
         let manifest = self.project.engine.as_ref();
         let trusted = self.project.trust.ok;
         let engine = manifest.map(|manifest| json!({
