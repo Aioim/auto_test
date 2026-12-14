@@ -747,6 +747,16 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         workspace.project_roots(),
         "project.roots"
     );
+    let path_values = json!(["tests", "test_data", "missing", "../outside", ""]);
+    assert_eq!(
+        sidecar.result(
+            "project.paths",
+            json!({ "path": project.to_string_lossy(), "paths": path_values })
+        ),
+        crate::project::check_project_paths(&project, path_values.as_array().unwrap())
+            .expect("host paths"),
+        "project.paths"
+    );
     let py_info = sidecar.result("project.info", json!({}));
     let host_info = workspace.project_info();
     let mut py_project = py_info["project"].clone();

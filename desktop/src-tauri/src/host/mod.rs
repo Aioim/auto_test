@@ -349,6 +349,14 @@ impl HostState {
                 };
                 Some(workspace.save_project_config(engine_id, roots, python))
             }
+            "project.paths" => {
+                let path = required_str(params, "path")?;
+                let paths = params.get("paths").and_then(Value::as_array)?;
+                Some(autotest_host_core::project::check_project_paths(
+                    std::path::Path::new(path),
+                    paths,
+                ))
+            }
             "run.import" => {
                 let dir = required_str(params, "dir")?;
                 let format = params.get("format").and_then(Value::as_str);
@@ -575,6 +583,11 @@ pub fn host_project_config_set(
     }
     let python = if python_present { Some(python) } else { None };
     workspace.save_project_config(engine_id.as_deref(), &roots, python)
+}
+
+#[tauri::command]
+pub fn host_project_paths(path: String, paths: Vec<Value>) -> Result<Value, HostError> {
+    autotest_host_core::project::check_project_paths(std::path::Path::new(&path), &paths)
 }
 
 #[tauri::command]

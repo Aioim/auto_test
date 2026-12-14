@@ -25,6 +25,7 @@ use serde_yaml::Value as Yaml;
 
 use super::error::HostError;
 use super::fs::atomic_write;
+use super::paths::canonicalize_lenient;
 
 pub const PROJECT_DIR: &str = ".autotest";
 pub const PROJECT_FILE: &str = "autotest.project.yaml";
@@ -504,6 +505,90 @@ pub fn validate_roots(roots: &[ProjectRoot]) -> Result<Vec<ProjectRoot>, Project
         });
     }
     Ok(normalized)
+}
+
+/// `project.paths`: check user-typed project-relative paths.
+pub fn check_project_paths(root: &Path, values: &[Value]) -> Result<Value, HostError> {
+    let base = canonicalize_lenient(root).map_err(|error| {
+        HostError::new(
+            "E_PROJECT_NOT_FOUND",
+            format!("项目路径不存在或不可访问：{}（{error}）", root.display()),
+        )
+    })?;
+    if !base.is_dir() {
+        return Err(HostError::new(
+            "E_PROJECT_NOT_FOUND",
+            format!("项目路径不是目录：{}", base.display()),
+        ));
+    }
+    let mut results = Vec::new();
+    for (index, value) in values.iter().enumerate() {
+        let Some(text) = value.as_str() else {
+            results.push(json!({
+                "path": "",
+                "exists": false,
+                "isDir": false,
+                "error": "路径必须是字符串",
+            }));
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let relative = match normalize_root_path(
+            Some(text),
+            &format!("paths[{index}]"),
+            Path::new("autotest.project.yaml"),
+        ) {
+            Ok(relative) => relative,
+            Err(error) => {
+                let prefix = format!("paths[{index}] ");
+                let message = error
+                    .message
+                    .strip_prefix(&prefix)
+                    .unwrap_or(&error.message)
+                    .to_string();
+                results.push(json!({
+                    "path": text,
+                    "exists": false,
+                    "isDir": false,
+                    "error": message,
+                }));
+                continue;
+            }
+        };
+        let Ok(target) = canonicalize_lenient(&base.join(&relative)) else {
+            results.push(json!({
+                "path": relative,
+                "exists": false,
+                "isDir": false,
+                "error": "越出项目根",
+            }));
+            continue;
+        };
+        if !target.starts_with(&base) {
+            results.push(json!({
+                "path": relative,
+                "exists": false,
+                "isDir": false,
+                "error": "越出项目根",
+            }));
+            continue;
+        }
+        let exists = target.exists();
+        results.push(json!({
+            "path": relative,
+            "exists": exists,
+            "isDir": exists && target.is_dir(),
+            "error": Value::Null,
+        }));
+    }
+    Ok(json!({
+        "schemaVersion": 2,
+        "root": base.to_string_lossy(),
+        "results": results,
+    }))
 }
 
 fn is_drive(text: &str) -> bool {

@@ -619,7 +619,9 @@ export function checkProjectPaths(options: {
   root: string
   results: ProjectPathCheck[]
 }> {
-  return call(
+  return hostOrRpc(
+    "host_project_paths",
+    { path: options.path, paths: options.paths },
     "project.paths",
     { path: options.path, paths: options.paths },
     READ_TIMEOUT_MS
