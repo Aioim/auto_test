@@ -5,24 +5,14 @@ import { CircleMinusIcon, CircleXIcon, SearchIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { OverlayScroll } from "@/components/overlay-scroll"
 import { cn } from "cn"
-import {
-  formatDuration,
-  formatRunTime,
-  RUN_STATUS_LABEL,
-} from "../lib/run-format"
-import type { Run, RunIndexSource } from "../types"
+import { formatDuration, formatRunTime } from "../lib/run-format"
+import type { Run } from "../types"
 import { RunStatusIcon } from "./run-status"
-
-function segmentWidth(count: number, total: number): string {
-  if (!total) return "0%"
-  return `${Math.max(0, (count / total) * 100)}%`
-}
 
 export type RunListProps = {
   runs: Run[]
   totalRuns: number
   activeId: string | null
-  source: RunIndexSource
   filtered: boolean
   onSelect: (id: string) => void
   onClearFilters: () => void
@@ -32,7 +22,6 @@ export function RunList({
   runs,
   totalRuns,
   activeId,
-  source,
   filtered,
   onSelect,
   onClearFilters,
@@ -67,108 +56,60 @@ export function RunList({
             </Button>
           </div>
         ) : (
-          <>
-            {runs.map((run) => {
-              const active = run.id === activeId
-              return (
-                <button
-                  key={run.id}
-                  type="button"
-                  aria-current={active ? "true" : undefined}
-                  onClick={() => onSelect(run.id)}
-                  className={cn("run-card", active && "run-card--active")}
-                >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <RunStatusIcon status={run.status} />
-                    <span className="run-card-label">{run.label}</span>
-                    <span className="ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground/70">
-                      {formatRunTime(run.startedAt)}
-                    </span>
-                  </div>
+          runs.map((run) => {
+            const active = run.id === activeId
+            return (
+              <button
+                key={run.id}
+                type="button"
+                aria-current={active ? "true" : undefined}
+                title={run.id}
+                onClick={() => onSelect(run.id)}
+                className={cn("run-card", active && "run-card--active")}
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <RunStatusIcon status={run.status} />
+                  <span className="run-card-label">{run.label}</span>
+                  <span className="ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground/70">
+                    {formatRunTime(run.startedAt)}
+                  </span>
+                </div>
 
-                  <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/70">
-                    <span className="run-mono min-w-0 truncate">{run.id}</span>
-                    <span className="shrink-0 tabular-nums">
-                      {formatDuration(run.durationMs)}
-                    </span>
-                  </div>
-
-                  <div className="mt-1.5 flex min-w-0 items-center gap-2 text-[11px] tabular-nums">
-                    <span className="inline-flex items-center gap-0.5 text-success">
-                      ✓ {run.counts.passed}
-                    </span>
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-0.5",
-                        run.counts.failed > 0
-                          ? "text-critical"
-                          : "text-muted-foreground/50"
-                      )}
-                    >
-                      <CircleXIcon className="size-2.5" aria-hidden="true" />
-                      {run.counts.failed}
-                    </span>
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-0.5",
-                        run.counts.skipped > 0
-                          ? "text-warning"
-                          : "text-muted-foreground/50"
-                      )}
-                    >
-                      <CircleMinusIcon className="size-2.5" aria-hidden="true" />
-                      {run.counts.skipped}
-                    </span>
-                    <span className="ml-auto shrink-0 text-muted-foreground/50">
-                      第 {run.index} 次 · {RUN_STATUS_LABEL[run.status]}
-                    </span>
-                  </div>
-
-                  <div
-                    className="run-card-bar"
-                    role="img"
-                    aria-label={`${run.counts.passed} 通过 / ${run.counts.failed} 失败 / ${run.counts.skipped} 跳过`}
+                <div className="mt-1 flex min-w-0 items-center gap-2 text-[11px] tabular-nums">
+                  <span className="inline-flex items-center gap-0.5 text-success">
+                    ✓ {run.counts.passed}
+                  </span>
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-0.5",
+                      run.counts.failed > 0
+                        ? "text-critical"
+                        : "text-muted-foreground/50"
+                    )}
                   >
-                    <span
-                      className="run-card-bar-pass"
-                      style={{ width: segmentWidth(run.counts.passed, run.counts.total) }}
-                    />
-                    <span
-                      className="run-card-bar-fail"
-                      style={{ width: segmentWidth(run.counts.failed, run.counts.total) }}
-                    />
-                    <span
-                      className="run-card-bar-skip"
-                      style={{ width: segmentWidth(run.counts.skipped, run.counts.total) }}
-                    />
-                  </div>
-                </button>
-              )
-            })}
-            {!filtered && totalRuns <= 3 ? (
-              <div className="run-list-hint">
-                <p>更早的运行会按开始时间排在这里。</p>
-                <p>
-                  只保留最近 {source.maxRuns} 次；相邻结果间隔超过{" "}
-                  {Math.round(source.gapSeconds / 60)} 分钟算新运行。
-                </p>
-              </div>
-            ) : null}
-          </>
+                    <CircleXIcon className="size-2.5" aria-hidden="true" />
+                    {run.counts.failed}
+                  </span>
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-0.5",
+                      run.counts.skipped > 0
+                        ? "text-warning"
+                        : "text-muted-foreground/50"
+                    )}
+                  >
+                    <CircleMinusIcon className="size-2.5" aria-hidden="true" />
+                    {run.counts.skipped}
+                  </span>
+                  <span className="ml-auto shrink-0 text-muted-foreground/60">
+                    {formatDuration(run.durationMs)}
+                  </span>
+                </div>
+              </button>
+            )
+          })
         )}
       </OverlayScroll>
-
-      <div className="flex h-8 flex-none items-center gap-2 border-t border-border bg-muted/20 px-3 text-[11px] text-muted-foreground/70">
-        <span className="min-w-0 truncate">
-          来源 ·{" "}
-          <code className="run-mono text-[10px] text-foreground/70">
-            {source.dir}
-          </code>
-        </span>
-        <span className="ml-auto shrink-0 tabular-nums">
-          {source.resultFiles} 个结果
-        </span>
-      </div>
     </div>
   )
 }

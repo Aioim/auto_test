@@ -1,20 +1,16 @@
 /**
- * 运行中心页头与「运行记录」来源 chip。
+ * 运行中心页头与「运行账本」来源 chip。
  *
- * 页头只放标题与工具栏（tabs / 搜索 / 排序 / 重新加载）；来源、聚合规则与
- * 缺失字段说明收进侧栏的 chip 弹层，和用例页 / 数据页把「仓库状态」放侧栏一致。
+ * 页头只放标题与工具栏（tabs / 搜索 / 排序 / 重新加载）；来源目录收进侧栏的
+ * chip 弹层，和用例页 / 数据页把「仓库状态」放侧栏一致。
  */
 
 import type { ReactNode } from "react"
-import {
-  ChevronDownIcon,
-  CircleHelpIcon,
-  ListChecksIcon,
-} from "lucide-react"
+import { ChevronDownIcon, CircleHelpIcon } from "lucide-react"
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "cn"
-import { formatDateTime, formatRunTime } from "../lib/run-format"
+import { formatRunTime } from "../lib/run-format"
 import type { RunIndex } from "../types"
 
 function Fact({ label, value }: { label: string; value: ReactNode }) {
@@ -34,10 +30,6 @@ export function RunPageHead({ children }: { children?: ReactNode }) {
       <h1 className="m-0 shrink-0 text-base leading-tight font-semibold tracking-tight">
         运行中心
       </h1>
-      <span className="hidden shrink-0 items-center gap-1 text-[11px] text-muted-foreground/70 xl:inline-flex">
-        <ListChecksIcon className="size-3" aria-hidden="true" />
-        运行账本 · 只读
-      </span>
       {children}
     </div>
   )
@@ -51,7 +43,7 @@ export type RunSourceChipProps = {
   refreshing?: boolean
 }
 
-/** 侧栏「仓库」分组里的运行来源：聚合规则、时间范围与缺失字段都在这一个弹层里。 */
+/** 侧栏「仓库」分组里的运行来源：只保留运行/用例、最近一次与账本目录。 */
 export function RunSourceChip({
   index,
   compact = false,
@@ -69,16 +61,14 @@ export function RunSourceChip({
             "inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 font-mono text-xs whitespace-nowrap text-foreground/80 shadow-xs transition-colors hover:bg-muted",
             compact && "w-full min-w-0 gap-1 px-1.5"
           )}
-          title="运行记录的来源与聚合规则"
+          title="运行账本的来源"
         >
           <CircleHelpIcon
             className="size-3.5 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
           <span className="min-w-0 truncate">
-            {refreshing
-              ? "更新中…"
-              : `运行记录 · ${index.runs.length} 次`}
+            {refreshing ? "更新中…" : "运行账本"}
           </span>
           <ChevronDownIcon
             className="ml-auto size-3 shrink-0 text-muted-foreground/60"
@@ -86,8 +76,8 @@ export function RunSourceChip({
           />
         </button>
       </PopoverTrigger>
-      <PopoverContent align={compact ? "start" : "end"} className="w-[352px] p-0">
-        <div className="space-y-1.5 px-3 pt-3 pb-2">
+      <PopoverContent align={compact ? "start" : "end"} className="w-[320px] p-0">
+        <div className="space-y-1.5 px-3 py-3">
           <Fact
             label="运行 / 用例"
             value={`${index.runs.length} / ${cases}`}
@@ -97,43 +87,13 @@ export function RunSourceChip({
             value={last ? formatRunTime(last.startedAt) : "还没有运行记录"}
           />
           <Fact
-            label="结果来源"
-            value={`${index.source.resultFiles} 个结果文件 · 账本 ${index.source.runs} 次运行`}
-          />
-          <Fact
-            label="保留上限"
-            value={`最近 ${index.source.maxRuns} 次`}
-          />
-          <Fact
             label="来源目录"
-            value={<code className="run-mono text-[11px]">{index.source.dir}</code>}
-          />
-          <Fact
-            label="读取时 HEAD"
             value={
-              index.repo.commit
-                ? `${index.repo.commit}${index.repo.branch ? ` · ${index.repo.branch}` : ""}`
-                : "未记录"
+              <code className="run-mono text-[11px]" title={index.source.dir}>
+                {index.source.dir}
+              </code>
             }
           />
-          <Fact
-            label="生成时间"
-            value={formatDateTime(index.generatedAt)}
-          />
-        </div>
-        <div className="border-t border-border px-3 py-2">
-          <div className="mb-1 text-xs font-medium text-muted-foreground/80">
-            口径说明
-          </div>
-          <ul className="m-0 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-muted-foreground/70">
-            {index.notes.slice(0, 3).map((note) => (
-              <li key={note}>{note}</li>
-            ))}
-          </ul>
-          <p className="mt-2 mb-0 text-[11px] leading-relaxed text-muted-foreground/60">
-            运行记录来自宿主运行账本（每跑一次由执行服务写入一条）；页面只读，
-            不执行用例、不修改产物。手动「重新扫描」会重读账本。
-          </p>
         </div>
       </PopoverContent>
     </Popover>

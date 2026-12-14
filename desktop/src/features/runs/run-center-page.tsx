@@ -91,7 +91,7 @@ export default function RunCenterPage({
   const [activeRunId, setActiveRunId] = React.useState<string | null>(
     () => runs[0]?.id ?? null
   )
-  const [detailTab, setDetailTab] = React.useState<RunDetailTab>("overview")
+  const [detailTab, setDetailTab] = React.useState<RunDetailTab>("cases")
   const [caseFilters, setCaseFilters] =
     React.useState<CaseFilters>(INITIAL_CASE_FILTERS)
   const [listWidth, setListWidth] = React.useState<number | null>(readListWidth)
@@ -206,7 +206,7 @@ export default function RunCenterPage({
     const frame = window.requestAnimationFrame(() => {
       setFilters(INITIAL_RUN_FILTERS)
       setCaseFilters(INITIAL_CASE_FILTERS)
-      setDetailTab("overview")
+      setDetailTab("cases")
       if (focus.runId && runs.some((run) => run.id === focus.runId)) {
         setActiveRunId(focus.runId)
         return
@@ -354,7 +354,6 @@ export default function RunCenterPage({
                   runs={listed}
                   totalRuns={runs.length}
                   activeId={selected?.id ?? null}
-                  source={index.source}
                   filtered={listed.length !== runs.length}
                   onSelect={selectRun}
                   onClearFilters={clearFilters}
@@ -373,14 +372,12 @@ export default function RunCenterPage({
               {selected ? (
                 <RunDetail
                   run={selected}
-                  index={index}
                   tab={detailTab}
                   onTabChange={setDetailTab}
                   caseFilters={caseFilters}
                   onCaseFiltersChange={applyCaseFilters}
                   caseSearchRef={caseSearchRef}
                   onCopy={copy}
-                  onOpenSuites={() => setDetailTab("suites")}
                 />
               ) : (
                 <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 text-xs text-muted-foreground/70">

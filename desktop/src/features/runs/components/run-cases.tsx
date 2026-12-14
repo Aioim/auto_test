@@ -35,7 +35,7 @@ import {
   type CaseTab,
 } from "../lib/run-filters"
 import { CASE_STATUS_LABEL, formatDuration } from "../lib/run-format"
-import type { Run } from "../types"
+import type { Run, RunCase } from "../types"
 import { CaseDetail } from "./run-case-detail"
 import { CaseStatusIcon } from "./run-status"
 
@@ -47,6 +47,17 @@ const SORT_LABEL: Record<CaseSort, string> = {
 
 const toolbarButton =
   "inline-flex h-[28px] shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs whitespace-nowrap text-foreground/80 shadow-xs transition-colors hover:border-muted-foreground/40 hover:bg-muted/60"
+
+/** 只有带步骤、错误、输出或附件的用例才需要展开；纯通过的用例展开也是空的。 */
+function hasDetail(item: RunCase): boolean {
+  return (
+    item.steps.length > 0 ||
+    item.attachments.length > 0 ||
+    Boolean(item.message) ||
+    Boolean(item.trace) ||
+    Boolean(item.stdout)
+  )
+}
 
 export type RunCasesProps = {
   run: Run
@@ -258,7 +269,6 @@ export function RunCases({
             <col className="run-col-status" />
             <col />
             <col className="run-col-suite" />
-            <col className="run-col-params" />
             <col className="run-col-duration" />
             <col className="run-col-expand" />
           </colgroup>
@@ -269,7 +279,6 @@ export function RunCases({
               </th>
               <th>用例</th>
               <th>套件</th>
-              <th>参数</th>
               <th className="text-right">耗时</th>
               <th>
                 <span className="sr-only">展开</span>
@@ -279,7 +288,7 @@ export function RunCases({
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={6} className="h-[240px]!">
+                <td colSpan={5} className="h-[240px]!">
                   <div className="flex flex-col items-center justify-center gap-1.5 text-xs whitespace-normal text-muted-foreground/70">
                     <SearchIcon className="size-5 text-muted-foreground/40" />
                     <strong className="text-xs font-medium text-foreground/80">
@@ -305,21 +314,30 @@ export function RunCases({
               </tr>
             ) : (
               rows.map((item) => {
-                const open = openId === item.id
+                const expandable = hasDetail(item)
+                const open = expandable && openId === item.id
                 return (
                   <React.Fragment key={item.id}>
                     <tr
                       data-case-id={item.id}
-                      tabIndex={0}
-                      aria-expanded={open}
-                      onClick={() => toggleRow(item.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault()
-                          toggleRow(item.id)
-                        }
-                      }}
-                      className={cn("run-case-row", open && "run-case-row--open")}
+                      tabIndex={expandable ? 0 : undefined}
+                      aria-expanded={expandable ? open : undefined}
+                      onClick={expandable ? () => toggleRow(item.id) : undefined}
+                      onKeyDown={
+                        expandable
+                          ? (event) => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault()
+                                toggleRow(item.id)
+                              }
+                            }
+                          : undefined
+                      }
+                      className={cn(
+                        "run-case-row",
+                        !expandable && "run-case-row--static",
+                        open && "run-case-row--open"
+                      )}
                     >
                       <td>
                         <span className="sr-only">
@@ -337,36 +355,30 @@ export function RunCases({
                           {item.suite}
                         </span>
                       </td>
-                      <td>
-                        {item.params.length ? (
-                          <span className="run-case-chip">{item.params.length} 项</span>
-                        ) : (
-                          <span className="text-muted-foreground/40">—</span>
-                        )}
-                      </td>
                       <td className="text-right tabular-nums">
                         {formatDuration(item.durationMs)}
                       </td>
                       <td>
-                        <span
-                          className="grid size-5 place-items-center rounded text-muted-foreground/50"
-                          aria-hidden="true"
-                        >
-                          <ChevronRightIcon
-                            className={cn(
-                              "size-3.5 transition-transform",
-                              open && "rotate-90"
-                            )}
-                          />
-                        </span>
+                        {expandable ? (
+                          <span
+                            className="grid size-5 place-items-center rounded text-muted-foreground/50"
+                            aria-hidden="true"
+                          >
+                            <ChevronRightIcon
+                              className={cn(
+                                "size-3.5 transition-transform",
+                                open && "rotate-90"
+                              )}
+                            />
+                          </span>
+                        ) : null}
                       </td>
                     </tr>
                     {open ? (
                       <tr className="run-case-detail-row">
-                        <td colSpan={6}>
+                        <td colSpan={5}>
                           <CaseDetail
                             item={item}
-                            dir={run.source.dir}
                             runId={run.id}
                             onCopy={onCopy}
                           />

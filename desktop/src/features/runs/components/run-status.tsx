@@ -10,7 +10,7 @@ import {
 } from "lucide-react"
 
 import { cn } from "cn"
-import { caseTone, CASE_STATUS_LABEL, RUN_STATUS_LABEL, type Tone } from "../lib/run-format"
+import { caseTone, RUN_STATUS_LABEL, type Tone } from "../lib/run-format"
 import type { Run, RunCaseStatus, RunStatus } from "../types"
 
 const TONE_TEXT: Record<Tone, string> = {
@@ -99,19 +99,6 @@ export function RunStatusChip({
       {run.counts.skipped > 0 && run.status === "passed"
         ? ` · ${run.counts.skipped} 跳过`
         : ""}
-    </span>
-  )
-}
-
-export function CaseStatusChip({ status }: { status: RunCaseStatus }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex h-[18px] shrink-0 items-center rounded border px-1 text-[10px] leading-none font-medium",
-        TONE_CHIP[caseTone(status)]
-      )}
-    >
-      {CASE_STATUS_LABEL[status]}
     </span>
   )
 }

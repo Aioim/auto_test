@@ -62,11 +62,9 @@ export function RunArtifacts({
   )
 
   return (
-    <section className="mx-4 mb-4 rounded-md border border-border/60 p-3">
-      <h3 className="mb-2 text-[11px] font-medium text-muted-foreground">
-        运行产物
-      </h3>
-      <ul className="flex flex-col gap-1 font-mono text-[11px]">
+    <section className="flex flex-col gap-1.5">
+      <h3 className="m-0 text-xs font-medium text-foreground/85">运行产物</h3>
+      <ul className="m-0 flex list-none flex-col gap-1 rounded-md border border-border bg-background p-2 font-mono text-[11px]">
         {entries.map((entry) => (
           <li key={entry.name} className="flex items-center justify-between gap-3">
             <button
@@ -83,9 +81,9 @@ export function RunArtifacts({
           </li>
         ))}
       </ul>
-      {error ? <div className="mt-2 text-[11px] text-destructive">{error}</div> : null}
+      {error ? <div className="text-[11px] text-destructive">{error}</div> : null}
       {preview ? (
-        <div className="mt-2">
+        <div>
           <div className="mb-1 text-[11px] text-muted-foreground">{preview.name}</div>
           {preview.image ? (
             <img

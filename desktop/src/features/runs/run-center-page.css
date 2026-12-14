@@ -75,28 +75,6 @@
   white-space: nowrap;
 }
 
-.run-card-bar {
-  display: flex;
-  gap: 1px;
-  height: 3px;
-  margin-top: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--muted) 80%, transparent);
-}
-
-.run-card-bar-pass {
-  background: var(--success);
-}
-
-.run-card-bar-fail {
-  background: var(--critical);
-}
-
-.run-card-bar-skip {
-  background: var(--warning);
-}
-
 /* ---------- 详情头部 ---------- */
 
 .run-detail-head {
@@ -236,148 +214,6 @@
   outline-offset: -3px;
 }
 
-/* ---------- 概览 ---------- */
-
-.run-overview-scroll {
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow: auto;
-  padding: 9px 12px 14px;
-}
-
-.run-overview {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.run-verdict {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
-}
-
-.run-verdict--ok {
-  border-color: var(--success-border);
-  background: color-mix(in oklab, var(--success-soft) 72%, var(--background));
-}
-
-.run-verdict--bad {
-  border-color: var(--critical-border);
-  background: color-mix(in oklab, var(--critical-soft) 72%, var(--background));
-}
-
-.run-verdict--warn {
-  border-color: var(--warning-border);
-  background: color-mix(in oklab, var(--warning-soft) 72%, var(--background));
-}
-
-.run-verdict--info {
-  border-color: var(--info-border);
-  background: color-mix(in oklab, var(--info-soft) 72%, var(--background));
-}
-
-.run-rate-track {
-  height: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--muted-foreground) 18%, transparent);
-}
-
-.run-rate-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--success);
-}
-
-.run-overview-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.run-panel {
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
-}
-
-.run-panel-wide {
-  grid-column: 1 / -1;
-}
-
-.run-suite-row,
-.run-slow-row {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 7px;
-  height: 25px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 100ms ease;
-}
-
-.run-suite-row:hover,
-.run-slow-row:hover {
-  background: color-mix(in oklab, var(--muted) 60%, transparent);
-}
-
-.run-suite-row:focus-visible,
-.run-slow-row:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
-.run-suite-bar-wrap {
-  display: flex;
-  min-width: 40px;
-  max-width: 120px;
-  flex: 1 1 auto;
-  align-items: center;
-}
-
-.run-suite-bar {
-  display: flex;
-  width: 100%;
-  height: 5px;
-  gap: 1px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--muted) 85%, transparent);
-}
-
-.run-suite-bar-pass {
-  display: block;
-  height: 100%;
-  background: var(--success);
-}
-
-.run-suite-bar-fail {
-  display: block;
-  height: 100%;
-  background: var(--critical);
-}
-
-.run-suite-bar-skip {
-  display: block;
-  height: 100%;
-  background: var(--warning);
-}
-
 .run-pre {
   max-width: 100%;
   padding: 6px 8px;
@@ -428,10 +264,6 @@
   width: 176px;
 }
 
-.run-case-table col.run-col-params {
-  width: 58px;
-}
-
 .run-case-table col.run-col-duration {
   width: 68px;
 }
@@ -463,6 +295,14 @@
   background: color-mix(in oklab, var(--muted) 46%, transparent);
 }
 
+.run-case-row--static {
+  cursor: default;
+}
+
+.run-case-row--static:hover {
+  background: transparent;
+}
+
 .run-case-row--open {
   background: color-mix(in oklab, var(--accent) 55%, transparent);
 }
@@ -489,19 +329,6 @@
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.run-case-chip {
-  display: inline-flex;
-  height: 17px;
-  align-items: center;
-  padding: 0 4px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: color-mix(in oklab, var(--muted) 40%, transparent);
-  color: var(--muted-foreground);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
 }
 
 .run-case-detail-row td {
@@ -637,27 +464,6 @@
   background: var(--warning);
 }
 
-.run-list-hint {
-  margin: 10px;
-  padding: 8px 9px;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
-  background: color-mix(in oklab, var(--muted) 22%, transparent);
-  color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 1.55;
-}
-
-.run-list-hint p {
-  margin: 0;
-}
-
-.run-list-hint p + p {
-  margin-top: 3px;
-  color: var(--muted-foreground);
-  opacity: 0.75;
-}
-
 /* ---------- 窄窗口 ---------- */
 
 @media (max-width: 1180px) {
@@ -668,16 +474,6 @@
   .run-search {
     flex-basis: 160px;
     max-width: 160px;
-  }
-}
-
-@media (max-width: 1240px) {
-  .run-overview-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .run-panel-wide {
-    grid-column: auto;
   }
 }
 

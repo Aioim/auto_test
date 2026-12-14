@@ -178,20 +178,23 @@ src/features/catalog/
   解释器与 `hint`，并提供「修复运行环境」（`project.python.repair`：重新探测并写回可用解释器，
   不会自动联网）、只差 pytest 时的「安装 pytest」（显式 `pip install`）与「去项目配置」；
 - 最近项目来自 sidecar 状态（`project.recent`），可直接切换；
-- 「添加项目」对话框按**多值**收齐：项目根目录（原生「浏览…」选择）、多条测试用例
-  路径、多条测试数据路径、多个代码仓库目录；引擎不可选。填了根就先 `project.config.set`
-  生成项目文件再打开，什么都不填则直接打开（已有配置的项目仍按已保存配置走）。**只支持
+- 「添加项目」对话框先收测试路径（项目根目录，原生「浏览…」选择）和**多条**代码路径；
+  随后在测试路径下扫描并预填测试用例、Page、测试数据目录（均支持多值，可继续增删）。
+  Page Object 目录（`page` / `pages`）保存为 `code` 根。引擎不可选。填了根就先
+  `project.config.set` 生成项目文件再打开，什么都不填则直接打开（已有配置的项目仍按已保存
+  配置走）。**只支持
   pytest**：目录里没有 `autotest.engine.yaml` 也能用，`project.open` 会按 `pytest.ini` /
   `conftest.py` / `[tool.pytest]` / pytest 用例文件识别项目，自动绑定内置 `builtin-pytest`
   引擎、把扫描里互不重叠的前 3 个用例候选（`tests/` 与 `qa/` 两套套件都会保留，父目录覆盖的
   叶子会折叠）以及一个独立的 `testData` 目录写成根并生成项目文件；非 pytest 目录仍按只读
   （L0）打开。根 id 由路径末级自动生成，页面里仍可改；
-- 弹窗里选中/输入项目根后会调 `project.scan` 扫描目录（深度 ≤ 3、跳过依赖与缓存），按引擎的
+- 弹窗里选中/输入测试路径后会调 `project.scan` 扫描目录（深度 ≤ 3、跳过依赖与缓存），按引擎的
   `testPatterns` / `dataPatterns` 给出**带证据**的候选（如「3 个用例文件（test_login.py）」「git
   仓库」），并显示 pytest 识别证据；项目里自带的引擎包（目录里有 `autotest.engine.yaml`）
-  不会被当成用例/数据候选。表单还空着时预填第一条并提示「已按目录结构预填，请核对」，用户
-  动过任何一条就不再猜。每条路径还会用 `project.paths` 当场检查是否存在，写错或指进项目内的
-  引擎目录立刻变红并挡住提交；
+  不会被当成用例/数据候选。测试 / Page / 数据 / 代码四组各取第一条自动预填并提示「已按目录
+  结构预填，请核对」；预填按字段处理，手工改过的那一组不再被覆盖（先配置代码路径、再选测试
+  路径也能正常填充其余三组）。每条路径还会用 `project.paths` 当场检查是否存在，写错或指进
+  项目内的引擎目录立刻变红并挡住提交；
 - Tauri 端通过 `tauri-plugin-dialog` 提供原生目录选择器，浏览器预览里 `pickDirectory` 直接
   返回 `null`（不会给一个点了没反应的按钮）。
 
@@ -210,7 +213,7 @@ src/features/projects/
     ├── project-config-card.tsx    # 项目配置编辑器（根 + 解释器 → 生成项目文件）
     ├── recent-projects-card.tsx   # 最近项目（可切换）
     ├── open-project-dialog.tsx    # 添加项目：根 + 多值用例/数据/代码仓库
-    └── project-switcher.tsx       # 标题栏项目下拉：切换
+    └── project-switcher.tsx       # 侧栏顶部项目切换：切换 / 添加
 ```
 
 旧的项目配置页（多项目 / 多路径 + localStorage 配置 + 目录识别）已整体删除。旧的「项目路径
@@ -231,17 +234,17 @@ src/features/projects/
 `App.tsx` 通过侧栏在测试数据、项目、用例管理与运行中心之间切换，用例页为
 `src/features/cases/case-management-page.tsx`：
 
-- 一行 = 一个 pytest nodeid；数据来自 workspace 的 `workspace.get("cases")` 投影；
+- 一行 = 一个 pytest nodeid；数据来自 host-core 的 `workspace.get("cases")` 投影；
 - 四栏：用例模块树 → 用例源码 → 用例列表 → 常驻详情（无 Sheet）；
 - 列表只保留用例 / 参数实例 / 运行状态点 / 复制命令，其余事实在详情里；
-- tab：全部 / 可执行 / 跳过 / 最近失败 / 无元数据；Git 是独立筛选维度；
+- 快捷筛选：无跳过条件 / 跳过 / 未运行 / 失败 / 待完善 / 需关注；与 marker、跳过类型、数据绑定、Git 维度组合；
 - 详情页签：数据 / 执行 / Git；源码常驻左侧并在选中时按需读取，Git 概览与历史来自 `features/git`；
-- 「新建」按内置引擎的 `authoring.create` 模板渲染表单：`cases.templates` 取模板，`cases.create`
-  写文件，成功后重算 cases 并把范围切到新文件；
+- 「新建」按内置引擎的 `authoring.create` 模板渲染表单：`cases.templates` 取模板与 label/help，
+  `cases.create` 渲染、校验并写文件；成功后重算 cases 并把范围切到新文件；
 - 空态按原因分支，不写文件：没有运行引擎 → 「去项目配置」（pytest 项目重新打开会自动绑定）；
   内置引擎没返回用例 → 提示核对解释器与用例根；索引 0 条 → 分清「没声明用例根」和
   「根里没有用例文件」，前者去项目配置，后者给「新建用例」（文件误删时从 Git 恢复）；
-- 运行：勾选后走 `run.start`（sidecar 执行、结果写入账本，运行中心随事件刷新）；启动失败时
+- 运行：勾选后走宿主 `run.start`（结果写入账本，运行中心随事件刷新；单次最多 100 条）；启动失败时
   `E_TOOLCHAIN`/`E_UNTRUSTED` 的提示会带解释器路径与「去项目配置」入口，其他失败按普通告警提示。
 
 ```text
@@ -273,8 +276,11 @@ src/features/cases/
   与用例清单关联，未匹配的条目进 `unmatched`；
 - 导入：运行中心「导入结果」只提供「按引擎清单 / JUnit」两个选项，走 `run.import`；
   只写账本、不启动进程、导入的运行不能再次运行；
-- 页面：左运行列表（可拖宽）+ 右详情（概览 / 用例 / 套件）；搜索、状态、排序、套件筛选、分页；
-- 用例展开行：状态、消息、trace、stdout、步骤树（含每步参数与附件）、附件；
+- 页面：左运行列表（可拖宽，只显示状态、名称、时间、通过/失败/跳过计数与耗时）+ 右详情
+  （用例 / 套件 / 日志）；运行列表支持搜索、状态、排序，用例页签支持搜索、状态、套件筛选、
+  排序与分页；日志页签集中放运行命令、run.log 与运行产物；概览页签已移除（与头部统计重复）；
+- 用例展开行：只在有步骤、消息、trace、stdout 或附件时可展开；不展示账本不提供的描述、
+  标签、负责人等字段；
 - 附件：文本 / JSON 内联预览；图片点开时经 `run.attachment`（`runId` + `path`）读取账本
   artifacts（`reference` 模式按账本记录的结果目录回落），>16 MB 拒绝；
 - 不猜：账本没记录的命令 / 环境 / Git 不伪造；命令来自清单生成的 argv（适配器模式为
@@ -291,7 +297,7 @@ src/features/runs/
 │   ├── run-filters.ts            # 运行与用例的筛选、排序、分页
 │   ├── empty-index.ts            # 尚未加载运行记录时的空索引
 │   └── attachment.ts             # 图片附件按需读取（run.attachment）
-└── components/                   # head/toolbar/list/detail/case-detail/overview/cases/suites/status/empty
+└── components/                   # head/toolbar/list/detail/case-detail/cases/suites/log/artifacts/status/empty
 ```
 
 ```powershell
@@ -430,7 +436,9 @@ React 只负责左侧导航、标题、拖动区与业务按钮。
 - 诊断：激活失败时 Rust 用 `eprintln!` 打出 `kind`（`FrontendUnavailable` / `StylesheetLoad` / `ActivationTimeout` / `NativeApply` …）与 `detail`，终端可见；不要再把 `DecorationError` 只换成 `"native"` 丢掉
 - 拖动：只有空白区带 `data-tauri-drag-region`，双击由插件处理为最大化；左右留白用插件测量的
   `--tauri-plugin-decoration-left/right-clearance`，不写死控件宽度
-- 业务按钮：`actions` 数组声明，图标按钮 + tooltip；新增按钮不需要动窗口逻辑
+- 业务按钮：`actions` 数组声明，图标按钮 + tooltip；新增按钮不需要动窗口逻辑。
+  「运行中心」与「AI 助手」固定显示在窗口控件（最小化）左侧，四个页面共用；当前页没有 AI 面板时
+  AI 入口保留但置灰。
 
 ```tsx
 const actions: TitleBarAction[] = [
@@ -478,7 +486,7 @@ const actions: TitleBarAction[] = [
 
 - `src/features/cases/components/case-ai-panel.tsx`：用例管理页的 AI 面板，含上下文、引用用例、动作、来源行、快捷提问；≥1351px 停靠 344px，1221–1350px 停靠 280px，≤1220px 改为悬浮卡片。收起时加 `inert`，会话保留；关闭后焦点回到触发按钮，「打开源码」只在有活动用例时可用。
 - `src/components/settings-sheet.tsx`：右侧 Sheet，含外观、引擎状态、快捷键、关于；侧栏「设置」与 `Ctrl+,` 打开同一个面板。
-- 快捷键：`Ctrl+B` 侧边栏（shadcn 内置）、`Ctrl+J` AI 面板、`Ctrl+,` 设置、`Ctrl/Cmd+K` 或 `/` 聚焦用例搜索。用例页与数据页常驻，快捷键只由可见页响应；项目页 / 运行中心没有 AI 面板与全局快捷键。
+- 快捷键：`Ctrl+B` 侧边栏（shadcn 内置）、`Ctrl+J` AI 面板、`Ctrl+,` 设置、`Ctrl/Cmd+K` 或 `/` 聚焦用例搜索。用例页与数据页常驻，快捷键只由可见页响应；项目页 / 运行中心没有 AI 面板与全局快捷键（标题栏 AI 入口仍显示，置灰不可用）。
 - 主题：`src/components/theme-provider.tsx`（light / dark / system，存 `localStorage`）。没有用 `next-themes`：它会在客户端渲染 `<script>`，React 19 会报 "script tag while rendering"，且该脚本在纯 SPA 里不会执行。
 - 用例页 AI 回复目前是本地预置文案，接入 sidecar 后替换 `CaseAiPanel` 的 `send()` 即可；两个 AI 输入框都判断 `isComposing`，中文输入法回车选词不会误发送。
 

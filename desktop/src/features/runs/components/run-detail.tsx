@@ -1,50 +1,26 @@
-/** 运行详情外壳：状态头、关键数字、三个页签（概览 / 用例 / 套件）。 */
+/** 运行详情外壳：状态头、关键数字与三个页签（用例 / 套件 / 日志）。 */
 
 import * as React from "react"
 import { toast } from "sonner"
-import {
-  CopyIcon,
-  GitCommitHorizontalIcon,
-  ListChecksIcon,
-  PackageIcon,
-  PlayIcon,
-  SquareIcon,
-  TimerIcon,
-} from "lucide-react"
+import { SquareIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { cn } from "cn"
 import { cancelRun } from "@/features/workspace/client"
 import type { CaseFilters } from "../lib/run-filters"
-import {
-  formatBytes,
-  formatDateTime,
-  formatDuration,
-  formatPassRate,
-  rerunCommand,
-} from "../lib/run-format"
-import type { Run, RunIndex } from "../types"
-import { RunArtifacts } from "./run-artifacts"
+import { formatDateTime, formatDuration, formatPassRate } from "../lib/run-format"
+import type { Run } from "../types"
 import { RunCases } from "./run-cases"
 import { RunLog } from "./run-log"
-import { RunOverview } from "./run-overview"
 import { RunStatusChip, RunStatusIcon } from "./run-status"
 import { RunSuites } from "./run-suites"
 
-export type RunDetailTab = "overview" | "cases" | "suites" | "log"
+export type RunDetailTab = "cases" | "suites" | "log"
 
 const TAB_LABEL: Record<RunDetailTab, string> = {
-  overview: "概览",
   cases: "用例",
   suites: "套件",
   log: "日志",
-}
-
-const MODE_LABEL: Record<string, string> = {
-  command: "命令",
-  adapter: "Executor",
-  none: "仅结果",
-  import: "导入",
 }
 
 function Stat({
@@ -74,57 +50,25 @@ function Stat({
   )
 }
 
-function MetaChip({
-  icon,
-  children,
-  title,
-  muted = false,
-}: {
-  icon: React.ReactNode
-  children: React.ReactNode
-  title?: string
-  muted?: boolean
-}) {
-  return (
-    <span
-      title={title}
-      className={cn(
-        "inline-flex h-[22px] max-w-full items-center gap-1 rounded border px-1.5 text-[11px] whitespace-nowrap",
-        muted
-          ? "border-dashed border-border bg-transparent text-muted-foreground/60"
-          : "border-border bg-muted/40 text-foreground/75"
-      )}
-    >
-      {icon}
-      <span className="truncate">{children}</span>
-    </span>
-  )
-}
-
 export type RunDetailProps = {
   run: Run
-  index: RunIndex
   tab: RunDetailTab
   onTabChange: (tab: RunDetailTab) => void
   caseFilters: CaseFilters
   onCaseFiltersChange: (patch: Partial<CaseFilters>) => void
   caseSearchRef: React.RefObject<HTMLInputElement | null>
   onCopy: (text: string, message: string) => void
-  onOpenSuites: () => void
 }
 
 export function RunDetail({
   run,
-  index,
   tab,
   onTabChange,
   caseFilters,
   onCaseFiltersChange,
   caseSearchRef,
   onCopy,
-  onOpenSuites,
 }: RunDetailProps) {
-  const command = rerunCommand(run)
   const total = run.counts.total || 1
   const [canceling, setCanceling] = React.useState(false)
 
@@ -154,103 +98,39 @@ export function RunDetail({
               <RunStatusChip run={run} />
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground/70">
-              <span className="run-mono">{run.id}</span>
-              <span className="text-muted-foreground/35">·</span>
-              <span>第 {run.index} 次运行</span>
-              <span className="text-muted-foreground/35">·</span>
               <span>{formatDateTime(run.startedAt)}</span>
               <span className="text-muted-foreground/35">·</span>
-              <span className="inline-flex items-center gap-1">
-                <TimerIcon className="size-3" aria-hidden="true" />
-                {formatDuration(run.durationMs)}
-              </span>
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1">
-              <MetaChip
-                icon={<PlayIcon className="size-3" aria-hidden="true" />}
-                muted={!run.command}
-                title={
-                  run.command
-                    ? run.command
-                    : "这次运行没有记录命令（导入或 Executor 模式）。"
-                }
-              >
-                {run.command ? "已记录命令" : "命令未记录"}
-              </MetaChip>
-              <MetaChip
-                icon={<PlayIcon className="size-3" aria-hidden="true" />}
-                muted={!run.mode}
-                title="执行方式：命令 / Executor / 仅结果 / 导入"
-              >
-                执行 {run.mode ? (MODE_LABEL[run.mode] ?? run.mode) : "未记录"}
-              </MetaChip>
-              <MetaChip
-                icon={<ListChecksIcon className="size-3" aria-hidden="true" />}
-                muted={!run.env}
-                title={
-                  run.env
-                    ? "来自账本 env 字段"
-                    : "账本没有记录环境，不根据当前 .env 推断。"
-                }
-              >
-                环境 {run.env ?? "未记录"}
-              </MetaChip>
-              <MetaChip
-                icon={
-                  <GitCommitHorizontalIcon className="size-3" aria-hidden="true" />
-                }
-                muted={!run.git}
-                title={
-                  run.git
-                    ? "运行时的 Git 引用"
-                    : "账本不保存提交；侧栏 HEAD 是最近一次读取仓库时的状态。"
-                }
-              >
-                Git {run.git?.commit ?? "未记录"}
-              </MetaChip>
-              <MetaChip
-                icon={<PackageIcon className="size-3" aria-hidden="true" />}
-                title={`结果来源：${run.source.kind} · ${run.source.resultFiles} 个产物`}
-              >
-                {run.source.resultFiles} 个产物 · {formatBytes(run.artifacts.bytes)}
-              </MetaChip>
+              <span>第 {run.index} 次运行</span>
+              {run.env ? (
+                <>
+                  <span className="text-muted-foreground/35">·</span>
+                  <span>环境 {run.env}</span>
+                </>
+              ) : null}
+              {run.git ? (
+                <>
+                  <span className="text-muted-foreground/35">·</span>
+                  <span>
+                    Git {run.git.commit ?? run.git.branch ?? "已记录"}
+                  </span>
+                </>
+              ) : null}
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {run.status === "running" ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-[28px] gap-1 px-2 text-xs"
-                disabled={canceling}
-                onClick={() => void cancel()}
-              >
-                <SquareIcon className="size-3" aria-hidden="true" />
-                {canceling ? "取消中…" : "取消"}
-              </Button>
-            ) : null}
+          {run.status === "running" ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-[28px] gap-1 px-2 text-xs"
-              onClick={() => onCopy(run.id, "已复制运行 ID")}
+              className="h-[28px] shrink-0 gap-1 px-2 text-xs"
+              disabled={canceling}
+              onClick={() => void cancel()}
             >
-              <CopyIcon className="size-3" aria-hidden="true" />
-              运行 ID
+              <SquareIcon className="size-3" aria-hidden="true" />
+              {canceling ? "取消中…" : "取消"}
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              className="h-[28px] gap-1 px-2 text-xs"
-              onClick={() => onCopy(command, "已复制等价重跑命令")}
-            >
-              <CopyIcon className="size-3" aria-hidden="true" />
-              重跑命令
-            </Button>
-          </div>
+          ) : null}
         </div>
 
         <div className="run-stat-strip">
@@ -266,6 +146,9 @@ export function RunDetail({
             value={run.counts.skipped}
             tone={run.counts.skipped > 0 ? "warn" : "muted"}
           />
+          {run.counts.unknown > 0 ? (
+            <Stat label="未知" value={run.counts.unknown} tone="warn" />
+          ) : null}
           <Stat label="通过率" value={`${formatPassRate(run.passRate)}%`} />
           <Stat label="耗时" value={formatDuration(run.durationMs)} />
           <div className="run-stat-bar" aria-hidden="true">
@@ -310,36 +193,7 @@ export function RunDetail({
             </button>
           )
         })}
-        <span className="ml-auto hidden items-center gap-1 pr-2 text-[10px] text-muted-foreground/45 sm:inline-flex">
-          导出时 HEAD {index.repo.commit ?? "不可用"}
-        </span>
       </div>
-
-      {tab === "overview" ? (
-        <div className="run-overview-scroll">
-          <RunOverview
-            run={run}
-            index={index}
-            onCopy={onCopy}
-            onOpenCases={(patch) => {
-              if (patch) onCaseFiltersChange(patch)
-              onTabChange("cases")
-            }}
-            onOpenSuites={onOpenSuites}
-            onOpenCase={(item) => {
-              onCaseFiltersChange({
-                q: item.name,
-                suite: item.suite,
-                tab: "all",
-              })
-              onTabChange("cases")
-            }}
-          />
-          {run.artifactEntries && run.artifactEntries.length > 0 ? (
-            <RunArtifacts runId={run.id} entries={run.artifactEntries} />
-          ) : null}
-        </div>
-      ) : null}
 
       {tab === "cases" ? (
         <RunCases
@@ -364,7 +218,7 @@ export function RunDetail({
         />
       ) : null}
 
-      {tab === "log" ? <RunLog runId={run.id} /> : null}
+      {tab === "log" ? <RunLog key={run.id} run={run} onCopy={onCopy} /> : null}
     </div>
   )
 }
