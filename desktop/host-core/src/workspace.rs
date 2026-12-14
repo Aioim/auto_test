@@ -1014,6 +1014,38 @@ impl Workspace {
             error.data = Some(Value::Object(data));
             return Err(error);
         }
+        let python = self.python_string();
+        let checks = crate::preflight::check_tools(
+            manifest,
+            &python,
+            std::time::Duration::from_secs(8),
+        );
+        let failed: Vec<&crate::preflight::ToolCheck> =
+            checks.iter().filter(|check| !check.ok).collect();
+        if !failed.is_empty() {
+            let mut data = Map::new();
+            data.insert("code".into(), json!("E_TOOLCHAIN"));
+            data.insert("stage".into(), json!("toolchain"));
+            data.insert("message".into(), json!("运行环境缺少必需工具"));
+            data.insert(
+                "detail".into(),
+                Value::Array(
+                    failed
+                        .iter()
+                        .map(|check| check.as_value())
+                        .collect(),
+                ),
+            );
+            data.insert("python".into(), json!(python));
+            data.insert(
+                "hint".into(),
+                json!("在『项目配置』里选择该项目的 Python 解释器"),
+            );
+            data.insert("fix".into(), json!("project.python.repair"));
+            let mut error = HostError::new("E_TOOLCHAIN", "运行环境缺少必需工具");
+            error.data = Some(Value::Object(data));
+            return Err(error);
+        }
         if !self.can_host_run() {
             return Err(HostError::new(
                 "E_UNSUPPORTED",
@@ -2118,6 +2150,69 @@ authoring:
             .start_run(&json!({ "targets": [], "label": "untrusted" }))
             .expect_err("untrusted must not run");
         assert_eq!(error.code, "E_UNTRUSTED");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn start_run_reports_toolchain_failures() {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-toolchain-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let project = base.join("project");
+        let engine = base.join("engine");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(project.join("tests")).expect("tests");
+        std::fs::create_dir_all(&engine).expect("engine");
+        std::fs::create_dir_all(&app_data).expect("appdata");
+        std::fs::write(
+            engine.join("autotest.engine.yaml"),
+            r#"schemaVersion: 2
+id: "builtin-pytest"
+kind: "installed"
+protocol: "2.1"
+language: { id: "python", extensions: [".py"] }
+runtime:
+  kind: "python"
+  tools:
+    - { name: "python", probe: ["{python}", "-c", "import sys; sys.exit(2)"] }
+execution:
+  mode: "command"
+  cwd: "."
+  argv: ["{python}", "-c", "print(1)"]
+authoring:
+  roots:
+    - rootKind: "testCase"
+"#,
+        )
+        .expect("manifest");
+        let manifest = crate::manifest::load_manifest(&engine).expect("load manifest");
+        crate::trust::EngineTrust::new(&app_data)
+            .trust(&manifest, crate::trust::TrustScope::Installed, "test")
+            .expect("trust");
+        write_project_file(
+            &project,
+            &[ProjectRoot {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            Some("builtin-pytest"),
+        )
+        .expect("project file");
+        let host = Arc::new(
+            HostProject::open(&project, &app_data, &[engine]).expect("open project"),
+        );
+        assert!(host.trust.ok);
+        let workspace = Workspace::new(host, None);
+        let error = workspace
+            .start_run(&json!({ "targets": [], "label": "tools" }))
+            .expect_err("toolchain must fail");
+        assert_eq!(error.code, "E_TOOLCHAIN");
+        let data = error.data.expect("toolchain data");
+        assert_eq!(data["detail"][0]["name"], "tool:python");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

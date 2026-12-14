@@ -21,6 +21,7 @@ pub mod log;
 pub mod manifest;
 pub mod paths;
 pub mod plan;
+pub mod preflight;
 pub mod project;
 pub mod python;
 pub mod registry;
