@@ -8,7 +8,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core"
 
-import { SidecarError, sidecarCaller } from "@/lib/rpc"
+import { SidecarError } from "@/lib/rpc"
 import { workspaceProjectRoot } from "@/features/workspace/client"
 
 export interface EditDiagnostic {
@@ -119,16 +119,6 @@ export interface GitDiff {
 const EDIT_TIMEOUT_MS = 30_000
 const DRAFT_TIMEOUT_MS = 15_000
 
-const call = sidecarCaller(EDIT_TIMEOUT_MS)
-
-const HOST_FALLBACK_CODES = new Set([
-  "E_NO_PROVIDER",
-  "E_PROJECT_NOT_FOUND",
-  "E_UNSUPPORTED",
-  "E_INVALID_PARAMS",
-  "E_UNKNOWN",
-])
-
 function hostFailure(raw: unknown): SidecarError {
   const record = raw as { code?: unknown; message?: unknown; data?: unknown } | null
   if (record && typeof record.code === "string") {
@@ -147,21 +137,21 @@ function hostFailure(raw: unknown): SidecarError {
 async function hostOrCall<T>(
   command: string,
   args: Record<string, unknown>,
-  method: string,
-  params: Record<string, unknown>,
-  timeoutMs: number
+  _method: string,
+  _params: Record<string, unknown>,
+  _timeoutMs: number
 ): Promise<T> {
   if (isTauri()) {
     try {
       return await invoke<T>(command, args)
     } catch (raw) {
-      const failure = hostFailure(raw)
-      if (!HOST_FALLBACK_CODES.has(failure.code)) {
-        throw failure
-      }
+      throw hostFailure(raw)
     }
   }
-  return call<T>(method, params, timeoutMs)
+  throw new SidecarError({
+    code: "E_NO_PROVIDER",
+    message: "当前为浏览器预览，没有宿主通道",
+  })
 }
 
 /** 保存文本；`expectedVersion` 不一致时 sidecar 返回 `E_CONFLICT`。 */

@@ -7,7 +7,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core"
 
-import { rpc, SidecarError, type SidecarFailure } from "@/lib/rpc"
+import { SidecarError, type SidecarFailure } from "@/lib/rpc"
 import type {
   CasesProjection,
   DataPayload,
@@ -149,59 +149,40 @@ function failureOf(raw: unknown): WorkspaceFailure {
   }
 }
 
-async function call<T>(
-  method: string,
-  params: Record<string, unknown>,
-  timeoutMs: number
-): Promise<T> {
-  try {
-    return await rpc<T>(method, params, timeoutMs)
-  } catch (raw) {
-    throw new WorkspaceError(failureOf(raw))
-  }
-}
-
 /**
  * 优先走宿主的类型化命令；宿主没打开项目/没实现该方法时回落到 legacy `rpc`。
  *
  * 真正的业务错误（`E_ENGINE_*`、`E_CONFLICT` 等）不会被吞掉：只有「宿主没有这条
  * 通道」类错误才回落，否则两个实现的行为差异会被掩盖。
  */
-const HOST_FALLBACK_CODES = new Set([
-  "E_NO_PROVIDER",
-  "E_PROJECT_NOT_FOUND",
-  "E_UNSUPPORTED",
-  "E_INVALID_PARAMS",
-  "E_UNKNOWN",
-])
-
 async function hostOrRpc<T>(
   command: string,
   args: Record<string, unknown>,
-  method: string,
-  params: Record<string, unknown>,
-  timeoutMs: number
+  _method: string,
+  _params: Record<string, unknown>,
+  _timeoutMs: number
 ): Promise<T> {
   if (isTauri()) {
     try {
       return await invoke<T>(command, args)
     } catch (raw) {
-      const failure = failureOf(raw)
-      if (!HOST_FALLBACK_CODES.has(failure.code)) {
-        throw new WorkspaceError(failure)
-      }
+      throw new WorkspaceError(failureOf(raw))
     }
   }
-  return call<T>(method, params, timeoutMs)
+  throw new WorkspaceError({
+    code: "E_NO_PROVIDER",
+    stage: "ipc",
+    message: "当前为浏览器预览，没有宿主通道",
+  })
 }
 
 /** Like `hostOrRpc`, but `null` from the host also falls back to legacy `rpc`. */
 async function hostOrRpcMaybe<T>(
   command: string,
   args: Record<string, unknown>,
-  method: string,
-  params: Record<string, unknown>,
-  timeoutMs: number
+  _method: string,
+  _params: Record<string, unknown>,
+  _timeoutMs: number
 ): Promise<T> {
   if (isTauri()) {
     try {
@@ -210,13 +191,14 @@ async function hostOrRpcMaybe<T>(
         return result
       }
     } catch (raw) {
-      const failure = failureOf(raw)
-      if (!HOST_FALLBACK_CODES.has(failure.code)) {
-        throw new WorkspaceError(failure)
-      }
+      throw new WorkspaceError(failureOf(raw))
     }
   }
-  return call<T>(method, params, timeoutMs)
+  throw new WorkspaceError({
+    code: "E_NO_PROVIDER",
+    stage: "ipc",
+    message: "当前为浏览器预览，没有宿主通道",
+  })
 }
 
 /** 项目绑定的引擎事实：`project.open` 里 `project.engine` 的形状。 */
@@ -767,7 +749,9 @@ export function refreshWorkspace(kinds?: string[]): Promise<WorkspaceDelta> {
  * 的 `locator.file` / `group.file` 都是项目相对路径，不需要前端知道根 id。
  */
 export function readText(path: string, rootId?: string | null): Promise<FileContent> {
-  return call<FileContent>(
+  return hostOrRpc<FileContent>(
+    "host_fs_read_text",
+    { rootId: rootId ?? null, path },
     "fs.readText",
     { rootId: rootId ?? null, path },
     READ_TIMEOUT_MS

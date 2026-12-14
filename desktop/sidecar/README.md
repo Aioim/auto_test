@@ -1,4 +1,8 @@
-# autotest-core · JSON-RPC 2.0 Sidecar
+# autotest-core · JSON-RPC 2.0 Sidecar（已停用）
+
+> **生产运行时不再启动本进程。** Rust 宿主已接管文件/路径/监听/Git/项目配置/工作区/
+> 运行账本/运行执行与全部前端命令；本包仅保留为 `desktop/host-core` parity 测试的
+> Python 参照实现（不打包、不作为 Tauri 命令通道）。引擎适配器由宿主直接拉起。
 
 桌面端的 Python sidecar 入口。它只做四件事：
 

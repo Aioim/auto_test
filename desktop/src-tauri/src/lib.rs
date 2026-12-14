@@ -4,7 +4,6 @@ use tauri_plugin_decoration::WebviewWindowExt;
 mod diagnostics;
 pub mod host;
 mod logging;
-mod sidecar;
 
 /// 激活自定义窗口装饰失败时，恢复原生标题栏，保证窗口仍可用。
 async fn restore_window_chrome(
@@ -173,7 +172,6 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_decoration::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(sidecar::SidecarState::default())
         .manage(host::HostState::default())
         .setup(|app| {
             // Workspace notifications (`workspace.changed` / `workspace.build`)
@@ -202,9 +200,6 @@ pub fn run() {
             activate_window_chrome,
             open_path,
             diagnostics::export_diagnostics,
-            sidecar::rpc,
-            sidecar::sidecar_status,
-            sidecar::sidecar_restart,
             host::host_adapter_status,
             host::host_adapter_start,
             host::host_adapter_restart,
@@ -262,7 +257,6 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            app_handle.state::<sidecar::SidecarState>().shutdown();
             app_handle.state::<host::HostState>().adapter().shutdown();
         }
     });

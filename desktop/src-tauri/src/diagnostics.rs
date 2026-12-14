@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 use tauri::Manager;
 
-use crate::{logging, sidecar};
+use crate::{host, logging};
 
 /// 纯数据快照：`build` 不碰 Tauri，测试可以直接构造。
 pub struct Snapshot {
@@ -78,8 +78,9 @@ fn snapshot_from(app: &tauri::AppHandle) -> Snapshot {
             .app_data_dir()
             .ok()
             .map(|path| path.display().to_string()),
-        launch: sidecar::launch_description(app),
-        sidecar: app.state::<sidecar::SidecarState>().status(),
+        launch: Some(json!({ "kind": "host-adapter" })),
+        sidecar: serde_json::to_value(app.state::<host::HostState>().adapter().status())
+            .unwrap_or_else(|_| json!({ "status": "unknown" })),
         log_tail: logging::path()
             .map(|path| logging::tail_lines(&path, 200))
             .unwrap_or_default(),

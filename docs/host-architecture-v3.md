@@ -157,7 +157,9 @@ pytest 目录自动绑定内置引擎并签信任记录，其余可写目录生�
 编辑链路（`fs.writeText`、`edit.undo`、`git.diff`、`draft.*`、
 `cases.create/templates/validate`）已切到类型化命令；`cases.validate` 由宿主调用
 适配器 `validate`，`cases.create` 用引擎模板渲染后走宿主写入。legacy `rpc` 只剩
-项目打开等错误场景的回落。
+浏览器预览的报错路径（Tauri 内不再回落）。**sidecar 进程已从 Tauri 移除**：生产运行时
+只有宿主 + 引擎适配器子进程；`desktop/sidecar` Python 包仅作为 parity 测试的参照实现保留，
+不打包、不启动。
 `project.scan`、`project.python.detect` 已逐字段对拍，`project.python.repair` 已由宿主实现（当前项目）。
 legacy `rpc` 的 `workspace.*` 默认仍由 Python 回答；
 `AUTOTEST_HOST_WORKSPACE=1` 供旧客户端/测试走宿主网关，前端已不依赖它。
