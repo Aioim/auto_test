@@ -23,6 +23,7 @@ pub mod paths;
 pub mod plan;
 pub mod preflight;
 pub mod project;
+pub mod project_config;
 pub mod python;
 pub mod registry;
 pub mod run;
