@@ -872,7 +872,13 @@ export function recentProjects(): Promise<{
   recent: RecentProject[]
   current: string | null
 }> {
-  return call("project.recent", {}, READ_TIMEOUT_MS)
+  return hostOrRpc(
+    "host_project_recent",
+    {},
+    "project.recent",
+    {},
+    READ_TIMEOUT_MS
+  )
 }
 export interface ImportedRun {
   id: string

@@ -511,6 +511,17 @@ pub fn host_project_status(state: State<'_, HostState>) -> Option<Value> {
 }
 
 #[tauri::command]
+pub fn host_project_recent() -> Result<Value, HostError> {
+    let state = autotest_host_core::session_state::SessionState::load(
+        autotest_host_core::session_state::default_path(),
+    );
+    Ok(json!({
+        "recent": state.recent(),
+        "current": state.current(),
+    }))
+}
+
+#[tauri::command]
 pub fn host_fs_stat(
     state: State<'_, HostState>,
     root_id: Option<String>,

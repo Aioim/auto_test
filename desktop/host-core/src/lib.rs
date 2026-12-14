@@ -27,6 +27,7 @@ pub mod project_config;
 pub mod python;
 pub mod registry;
 pub mod run;
+pub mod session_state;
 pub mod state;
 pub mod supervisor;
 pub mod textio;
