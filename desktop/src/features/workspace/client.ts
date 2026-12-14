@@ -5,9 +5,9 @@
  * 抛 `E_NO_PROVIDER`，由 store 展示「不可用」，不伪造数据。
  */
 
-import { isTauri } from "@tauri-apps/api/core"
+import { invoke, isTauri } from "@tauri-apps/api/core"
 
-import { rpc, SidecarError } from "@/lib/rpc"
+import { rpc, SidecarError, type SidecarFailure } from "@/lib/rpc"
 import type {
   CasesProjection,
   DataPayload,
@@ -74,6 +74,16 @@ export function hasWorkspaceChannel(): boolean {
 
 function failureOf(raw: unknown): WorkspaceFailure {
   if (raw instanceof WorkspaceError) return raw.failure
+  if (
+    raw &&
+    typeof raw === "object" &&
+    !(raw instanceof SidecarError) &&
+    typeof (raw as { code?: unknown }).code === "string" &&
+    typeof (raw as { message?: unknown }).message === "string"
+  ) {
+    const plain = raw as SidecarFailure
+    raw = new SidecarError(plain)
+  }
   if (raw instanceof SidecarError) {
     const data = raw.data as
       | {
@@ -149,6 +159,64 @@ async function call<T>(
   } catch (raw) {
     throw new WorkspaceError(failureOf(raw))
   }
+}
+
+/**
+ * 优先走宿主的类型化命令；宿主没打开项目/没实现该方法时回落到 legacy `rpc`。
+ *
+ * 真正的业务错误（`E_ENGINE_*`、`E_CONFLICT` 等）不会被吞掉：只有「宿主没有这条
+ * 通道」类错误才回落，否则两个实现的行为差异会被掩盖。
+ */
+const HOST_FALLBACK_CODES = new Set([
+  "E_NO_PROVIDER",
+  "E_PROJECT_NOT_FOUND",
+  "E_UNSUPPORTED",
+  "E_INVALID_PARAMS",
+  "E_UNKNOWN",
+])
+
+async function hostOrRpc<T>(
+  command: string,
+  args: Record<string, unknown>,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs: number
+): Promise<T> {
+  if (isTauri()) {
+    try {
+      return await invoke<T>(command, args)
+    } catch (raw) {
+      const failure = failureOf(raw)
+      if (!HOST_FALLBACK_CODES.has(failure.code)) {
+        throw new WorkspaceError(failure)
+      }
+    }
+  }
+  return call<T>(method, params, timeoutMs)
+}
+
+/** Like `hostOrRpc`, but `null` from the host also falls back to legacy `rpc`. */
+async function hostOrRpcMaybe<T>(
+  command: string,
+  args: Record<string, unknown>,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs: number
+): Promise<T> {
+  if (isTauri()) {
+    try {
+      const result = await invoke<T | null>(command, args)
+      if (result !== null && result !== undefined) {
+        return result
+      }
+    } catch (raw) {
+      const failure = failureOf(raw)
+      if (!HOST_FALLBACK_CODES.has(failure.code)) {
+        throw new WorkspaceError(failure)
+      }
+    }
+  }
+  return call<T>(method, params, timeoutMs)
 }
 
 /** 项目绑定的引擎事实：`project.open` 里 `project.engine` 的形状。 */
@@ -539,13 +607,16 @@ export function checkProjectPaths(options: {
 }
 
 /** 打开当前项目的工作区：v2 清单（能力、根、引擎、各域版本）。 */
-export function openWorkspace(): Promise<WorkspaceManifest> {
-  return call<WorkspaceManifest>("workspace.open", {}, SCAN_TIMEOUT_MS).then(
-    (manifest) => {
-      openManifest = manifest
-      return manifest
-    }
+export async function openWorkspace(): Promise<WorkspaceManifest> {
+  const manifest = await hostOrRpc<WorkspaceManifest>(
+    "host_workspace_open",
+    {},
+    "workspace.open",
+    {},
+    SCAN_TIMEOUT_MS
   )
+  openManifest = manifest
+  return manifest
 }
 
 export function workspaceProjection(
@@ -573,31 +644,51 @@ export function workspaceProjection(
   since?: string | null
 ): Promise<CasesProjection | DataPayload | GitProjection | RunsProjection> {
   if (kind === "cases") {
-    return call<V2Projection<V2CaseUnit>>(
+    return hostOrRpc<V2Projection<V2CaseUnit>>(
+      "host_workspace_get",
+      { kind, since: since ?? null },
       "workspace.get",
       { kind, since: since ?? null },
       SCAN_TIMEOUT_MS
     ).then(casesFromV2)
   }
   if (kind === "data") {
-    return call<V2Projection<V2DataUnit>>(
+    return hostOrRpc<V2Projection<V2DataUnit>>(
+      "host_workspace_get",
+      { kind, since: since ?? null },
       "workspace.get",
       { kind, since: since ?? null },
       SCAN_TIMEOUT_MS
     ).then(dataFromV2)
   }
   if (kind === "git") {
-    return call<V2GitStatus>("workspace.git", {}, READ_TIMEOUT_MS).then((raw) =>
-      gitFromV2(raw, workspaceProjectRoot())
-    )
+    return hostOrRpc<V2GitStatus>(
+      "host_workspace_git",
+      {},
+      "workspace.git",
+      {},
+      READ_TIMEOUT_MS
+    ).then((raw) => gitFromV2(raw, workspaceProjectRoot()))
   }
-  return call<RunsProjection>("workspace.runs", { since: since ?? null }, READ_TIMEOUT_MS)
+  return hostOrRpc<RunsProjection>(
+    "host_workspace_runs",
+    { limit: 50, since: since ?? null },
+    "workspace.runs",
+    { since: since ?? null },
+    READ_TIMEOUT_MS
+  )
 }
 
 export function workspaceDelta(
   since: Record<string, string | undefined>
 ): Promise<WorkspaceDelta> {
-  return call<WorkspaceDelta>("workspace.delta", { since }, READ_TIMEOUT_MS)
+  return hostOrRpc<WorkspaceDelta>(
+    "host_workspace_delta",
+    { since },
+    "workspace.delta",
+    { since },
+    READ_TIMEOUT_MS
+  )
 }
 
 export interface GroupRowsPayload {
@@ -607,11 +698,19 @@ export interface GroupRowsPayload {
 
 /** Lazy parameter rows for the data page; the projection no longer ships them. */
 export function dataRows(ids: string[]): Promise<GroupRowsPayload> {
-  return call<GroupRowsPayload>("workspace.data.rows", { ids }, READ_TIMEOUT_MS)
+  return hostOrRpc<GroupRowsPayload>(
+    "host_workspace_data_rows",
+    { ids },
+    "workspace.data.rows",
+    { ids },
+    READ_TIMEOUT_MS
+  )
 }
 
 export function refreshWorkspace(kinds?: string[]): Promise<WorkspaceDelta> {
-  return call<WorkspaceDelta>(
+  return hostOrRpc<WorkspaceDelta>(
+    "host_workspace_refresh",
+    { kinds: kinds ?? null },
     "workspace.refresh",
     { kinds: kinds ?? null },
     REFRESH_TIMEOUT_MS
@@ -644,12 +743,20 @@ export interface WatchStatus {
 }
 
 export function watchStatus(): Promise<WatchStatus> {
-  return call<WatchStatus>("watch.status", {}, READ_TIMEOUT_MS)
+  return hostOrRpc<WatchStatus>(
+    "host_workspace_watch_status",
+    {},
+    "watch.status",
+    {},
+    READ_TIMEOUT_MS
+  )
 }
 
 /** 取消一次 v2 运行（command 走本地终止，adapter 转发给 Executor）。 */
 export function cancelRun(runId: string): Promise<{ runId: string; state: string }> {
-  return call<{ runId: string; state: string }>(
+  return hostOrRpcMaybe<{ runId: string; state: string }>(
+    "host_run_cancel",
+    { runId },
     "run.cancel",
     { runId },
     READ_TIMEOUT_MS
@@ -685,7 +792,15 @@ export function startRun(
   targets: string[],
   options: { label?: string | null; timeoutSec?: number | null } = {}
 ): Promise<StartedRun> {
-  return call<StartedRun>(
+  return hostOrRpc<StartedRun>(
+    "host_run_start",
+    {
+      targets,
+      filters: null,
+      env: null,
+      label: options.label ?? null,
+      timeoutSec: options.timeoutSec ?? null,
+    },
     "run.start",
     {
       targets,
@@ -697,7 +812,13 @@ export function startRun(
 }
 
 export function runStatus(runId: string): Promise<RunStatusPayload> {
-  return call<RunStatusPayload>("run.status", { runId }, READ_TIMEOUT_MS)
+  return hostOrRpcMaybe<RunStatusPayload>(
+    "host_run_status",
+    { runId },
+    "run.status",
+    { runId },
+    READ_TIMEOUT_MS
+  )
 }
 
 export interface RunLogPayload {
@@ -710,7 +831,13 @@ export interface RunLogPayload {
 
 /** 读取一次运行的持久化日志（账本 artifacts/run.log）。 */
 export function runLog(runId: string): Promise<RunLogPayload> {
-  return call<RunLogPayload>("run.log", { runId }, READ_TIMEOUT_MS)
+  return hostOrRpcMaybe<RunLogPayload>(
+    "host_run_log",
+    { runId },
+    "run.log",
+    { runId },
+    READ_TIMEOUT_MS
+  )
 }
 
 export interface AttachmentData {
@@ -720,7 +847,13 @@ export interface AttachmentData {
 
 /** v2 运行附件：账本 artifacts 内的文件（`reference` 模式由 sidecar 内部回落）。 */
 export function runAttachment(runId: string, path: string): Promise<AttachmentData> {
-  return call<AttachmentData>("run.attachment", { runId, path }, READ_TIMEOUT_MS)
+  return hostOrRpc<AttachmentData>(
+    "host_run_attachment",
+    { runId, path },
+    "run.attachment",
+    { runId, path },
+    READ_TIMEOUT_MS
+  )
 }
 
 /** Normalize any thrown value into the shared failure shape (also used by the store). */
@@ -757,7 +890,9 @@ export function importRun(
   format?: "junit" | null,
   label?: string | null
 ): Promise<ImportedRun> {
-  return call<ImportedRun>(
+  return hostOrRpc<ImportedRun>(
+    "host_run_import",
+    { dir, format: format ?? null, label: label ?? null },
     "run.import",
     { dir, format: format ?? null, label: label ?? null },
     SCAN_TIMEOUT_MS

@@ -56,6 +56,16 @@ impl RpcError {
             Some(json!({ "detail": detail.into() })),
         )
     }
+
+    /// Convert a host error into the WebView's failure shape; the host keeps the
+    /// same `{code, message, data}` vocabulary as the sidecar.
+    pub(crate) fn from_host(error: autotest_host_core::HostError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+            data: error.data,
+        }
+    }
 }
 
 /// Shared state managed by Tauri. Cloning is cheap (all fields are Arc).
@@ -307,17 +317,44 @@ pub async fn rpc(
     params: Option<Value>,
     timeout_ms: Option<u64>,
 ) -> Result<Value, RpcError> {
-    let state = app.state::<SidecarState>().inner().clone();
-    let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = state.call(&app, &method, params.unwrap_or_else(|| json!({})), timeout);
+    let params = params.unwrap_or_else(|| json!({}));
+    let host = app.state::<crate::host::HostState>().inner().clone();
+
+    // Desktop-generic methods can be served by the host before the Python
+    // sidecar is even spawned. The switch is off by default (`AUTOTEST_HOST_FS`),
+    // so the sidecar keeps answering until the host path is proven in the app.
+    if let Some(result) = host.try_handle(&method, &params) {
         if let Err(error) = &result {
-            // 打包后没有控制台：失败必须落盘，否则支持人员只能看到前端那一句话。
             crate::logging::log(
                 "ERROR",
                 "rpc",
-                &format!("{method} 失败：{}（{}）", error.message, error.code),
+                &format!("{method} 失败（host）：{}（{}）", error.message, error.code),
             );
+        }
+        return result.map_err(RpcError::from_host);
+    }
+
+    let state = app.state::<SidecarState>().inner().clone();
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
+    let host_for_observe = host.clone();
+    let params_for_host = params.clone();
+    let builtin_candidates = crate::host::builtin_candidates(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = state.call(&app, &method, params, timeout);
+        match &result {
+            Ok(_) => {
+                // The host mirrors the sidecar's project lifecycle so the
+                // `fs.*` switch always targets the same project.
+                host_for_observe.observe(&method, &params_for_host, &builtin_candidates);
+            }
+            Err(error) => {
+                // 打包后没有控制台：失败必须落盘，否则支持人员只能看到前端那一句话。
+                crate::logging::log(
+                    "ERROR",
+                    "rpc",
+                    &format!("{method} 失败：{}（{}）", error.message, error.code),
+                );
+            }
         }
         result
     })
@@ -439,7 +476,11 @@ fn spawn(app: &AppHandle) -> Result<Client, RpcError> {
                     Ok(Some(raw)) => raw,
                     Ok(None) => break,
                     Err(error) => {
-                        crate::logging::log("ERROR", "sidecar", &format!("读取 stdout 失败：{error}"));
+                        crate::logging::log(
+                            "ERROR",
+                            "sidecar",
+                            &format!("读取 stdout 失败：{error}"),
+                        );
                         eprintln!("sidecar: 读取 stdout 失败：{error}");
                         break;
                     }
@@ -740,7 +781,7 @@ fn path_separator() -> &'static str {
 /// Minimal shell-like splitter: whitespace separates, single/double quotes
 /// group, backslash escapes inside double quotes. Used only for
 /// `AUTOTEST_CORE_CMD`; no shell is involved.
-fn split_command_line(raw: &str) -> Vec<String> {
+pub(crate) fn split_command_line(raw: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;

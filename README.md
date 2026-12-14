@@ -99,6 +99,7 @@ python -m autotest_core          # 服务模式：stdin/stdout NDJSON
 - [`docs/repository-layout.md`](docs/repository-layout.md)：仓库布局与路径规则
 - [`docs/workspace-data-layer.md`](docs/workspace-data-layer.md)：文件服务 / 文件监听 / 语义 provider 的设计与协议
 - [`docs/sidecar-protocol.md`](docs/sidecar-protocol.md)：autotest-core 的 JSON-RPC 2.0 契约、方法表、事件与错误码
+- [`docs/host-architecture-v3.md`](docs/host-architecture-v3.md)：宿主（Rust）与适配器（进程）分层、迁移阶段与验收（实施中）
 - [`docs/project-path-config-design.md`](docs/project-path-config-design.md)：项目路径配置的数据结构、存储与校验规则
 - [`docs/project-config-ui-review.md`](docs/project-config-ui-review.md)：项目配置页的现状审视与优化方案（含布局原型）
 - [`docs/run-center-page.md`](docs/run-center-page.md)：运行中心的数据来源、聚合规则与页面结构

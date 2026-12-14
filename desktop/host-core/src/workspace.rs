@@ -1,0 +1,2043 @@
+//! Workspace v2: slim projections over analyzer units.
+//!
+//! The host's view of what an analyzer reported. Units are keyed by
+//! `(kind, uri)`; a revision counter per kind is what `workspace.get(since)`
+//! compares. Replacing a whole kind is atomic: units are validated before they
+//! reach the index, so a malformed analysis never partially overwrites the old
+//! projection.
+//!
+//! `workspace.get` stays small: case projections drop `resultKeys`/`runTarget`
+//! details (they come from `workspace.unit`), data projections never carry rows,
+//! and a case unit (one file) carries its key prefix once instead of repeating
+//! it on every case.
+//!
+//! Mirrors the sidecar's `workspace/index.py` + `workspace/service.py`; the
+//! analyzer is started lazily on the first `get` for an available, trusted kind.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+
+use super::adapter::AdapterError;
+use super::error::HostError;
+use super::ledger::Ledger;
+use super::plan;
+use super::python;
+use super::state::HostProject;
+use super::supervisor::AdapterSupervisor;
+use super::time::now_iso8601_ms;
+use super::watch::{
+    ChangeKind, FileChange, PollingWatcher, WatchSpec, DEFAULT_DEBOUNCE_MS, DEFAULT_EXCLUDE_DIRS,
+    DEFAULT_INTERVAL_MS,
+};
+
+/// Projection kinds, in payload order.
+pub const KINDS: [&str; 2] = ["cases", "data"];
+
+/// One analyzer unit as the index stores it.
+#[derive(Debug, Clone)]
+pub struct UnitRecord {
+    /// `cases` or `data`.
+    pub kind: &'static str,
+    pub uri: String,
+    pub version: String,
+    pub inputs: Vec<String>,
+    pub payload: Value,
+}
+
+#[derive(Default)]
+struct IndexState {
+    units: BTreeMap<&'static str, BTreeMap<String, UnitRecord>>,
+    revisions: BTreeMap<&'static str, u64>,
+}
+
+impl IndexState {
+    fn new() -> Self {
+        let mut state = IndexState::default();
+        for kind in KINDS {
+            state.units.insert(kind, BTreeMap::new());
+            state.revisions.insert(kind, 0);
+        }
+        state
+    }
+
+    fn version(&self, kind: &str) -> String {
+        format!("v{}", self.revisions.get(kind).copied().unwrap_or(0))
+    }
+}
+
+/// In-memory unit index and slim projections.
+pub struct WorkspaceIndex {
+    state: Mutex<IndexState>,
+}
+
+impl Default for WorkspaceIndex {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(IndexState::new()),
+        }
+    }
+}
+
+impl WorkspaceIndex {
+    fn lock(&self) -> std::sync::MutexGuard<'_, IndexState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn version(&self, kind: &str) -> String {
+        self.lock().version(kind)
+    }
+
+    pub fn versions(&self) -> Value {
+        let state = self.lock();
+        json!({
+            "cases": state.version("cases"),
+            "data": state.version("data"),
+        })
+    }
+
+    pub fn counts(&self) -> Value {
+        let state = self.lock();
+        json!({
+            "cases": state.units.get("cases").map(|units| units.len()).unwrap_or(0),
+            "data": state.units.get("data").map(|units| units.len()).unwrap_or(0),
+        })
+    }
+
+    /// Swap every unit of `kind` (`analyze(all)`).
+    pub fn replace_all(&self, kind: &'static str, units: Vec<UnitRecord>) {
+        let mut state = self.lock();
+        let store = state.units.entry(kind).or_default();
+        store.clear();
+        for unit in units {
+            store.insert(unit.uri.clone(), unit);
+        }
+        *state.revisions.entry(kind).or_default() += 1;
+    }
+
+    /// Replace only the given URIs (`analyze(files)`).
+    pub fn apply(&self, kind: &'static str, units: Vec<UnitRecord>) {
+        if units.is_empty() {
+            return;
+        }
+        let mut state = self.lock();
+        let store = state.units.entry(kind).or_default();
+        for unit in units {
+            store.insert(unit.uri.clone(), unit);
+        }
+        *state.revisions.entry(kind).or_default() += 1;
+    }
+
+    pub fn remove(&self, kind: &'static str, uris: &[String]) {
+        let mut state = self.lock();
+        let mut removed = false;
+        if let Some(store) = state.units.get_mut(kind) {
+            for uri in uris {
+                removed |= store.remove(uri).is_some();
+            }
+        }
+        if removed {
+            *state.revisions.entry(kind).or_default() += 1;
+        }
+    }
+
+    pub fn clear(&self, kind: Option<&'static str>) {
+        let mut state = self.lock();
+        let kinds: Vec<&'static str> = match kind {
+            Some(kind) => vec![kind],
+            None => KINDS.to_vec(),
+        };
+        for kind in kinds {
+            if let Some(store) = state.units.get_mut(kind) {
+                store.clear();
+            }
+            *state.revisions.entry(kind).or_default() += 1;
+        }
+    }
+
+    pub fn unit(&self, uri: &str) -> Option<UnitRecord> {
+        let state = self.lock();
+        for kind in KINDS {
+            if let Some(record) = state.units.get(kind).and_then(|units| units.get(uri)) {
+                return Some(record.clone());
+            }
+        }
+        None
+    }
+
+    /// Every catalog case (all `case` unit payloads), for result joining.
+    pub fn case_payloads(&self) -> Vec<Value> {
+        let state = self.lock();
+        let mut cases = Vec::new();
+        if let Some(units) = state.units.get("cases") {
+            for unit in units.values() {
+                if let Some(items) = unit.payload.get("cases").and_then(Value::as_array) {
+                    cases.extend(items.iter().filter(|item| item.is_object()).cloned());
+                }
+            }
+        }
+        cases
+    }
+
+    /// The `workspace.get` payload for one kind.
+    pub fn projection(&self, kind: &'static str, since: Option<&str>) -> Value {
+        let state = self.lock();
+        let version = state.version(kind);
+        let unchanged = since == Some(version.as_str());
+        let units: Vec<Value> = if unchanged {
+            Vec::new()
+        } else {
+            state
+                .units
+                .get(kind)
+                .map(|units| units.values().map(slim_describe).collect())
+                .unwrap_or_default()
+        };
+        json!({
+            "kind": kind,
+            "version": version,
+            "available": true,
+            "unchanged": unchanged,
+            "units": units,
+        })
+    }
+}
+
+/// `workspace.unit` payload (full, not slim).
+fn describe_full(unit: &UnitRecord) -> Value {
+    json!({
+        "uri": unit.uri,
+        "kind": unit.kind,
+        "version": unit.version,
+        "inputs": unit.inputs,
+        "payload": unit.payload,
+    })
+}
+
+fn slim_describe(unit: &UnitRecord) -> Value {
+    let mut value = json!({ "uri": unit.uri });
+    if unit.kind == "cases" {
+        let (prefix, payload) = slim_cases(&unit.payload);
+        if !prefix.is_empty() {
+            value["keyPrefix"] = json!(prefix);
+        }
+        value["payload"] = payload;
+    } else {
+        value["payload"] = slim_data(&unit.payload);
+    }
+    value
+}
+
+fn slim_cases(payload: &Value) -> (String, Value) {
+    let Some(items) = payload.get("cases").and_then(Value::as_array) else {
+        return (String::new(), json!({ "cases": [] }));
+    };
+    let cases: Vec<&Value> = items.iter().filter(|item| item.is_object()).collect();
+    let keys: Vec<String> = cases
+        .iter()
+        .map(|case| {
+            case.get("key")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    let mut prefix = key_prefix(&keys);
+    if !prefix.is_empty() && keys.iter().any(|key| key == &prefix) {
+        // A key that *is* the prefix would project as an empty string.
+        prefix.clear();
+    }
+    let slim: Vec<Value> = cases.iter().map(|case| slim_case(case, &prefix)).collect();
+    (prefix, json!({ "cases": slim }))
+}
+
+fn slim_case(case: &Value, prefix: &str) -> Value {
+    let key = case
+        .get("key")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let projected_key = key.strip_prefix(prefix).unwrap_or(&key).to_string();
+    let mut slim = Map::new();
+    slim.insert("key".into(), json!(projected_key));
+    if let Some(title) = case.get("title").and_then(Value::as_str) {
+        if !title.is_empty() && title != case_leaf(&key).as_str() {
+            slim.insert("title".into(), json!(title));
+        }
+    }
+    if let Some(line) = case
+        .get("locator")
+        .and_then(|locator| locator.get("line"))
+        .and_then(Value::as_i64)
+    {
+        if line > 0 {
+            slim.insert("line".into(), json!(line));
+        }
+    }
+    if let Some(tags) = case
+        .get("traits")
+        .and_then(|traits| traits.get("tags"))
+        .and_then(Value::as_array)
+    {
+        let tags: Vec<&str> = tags.iter().filter_map(Value::as_str).collect();
+        if !tags.is_empty() {
+            slim.insert("tags".into(), json!(tags));
+        }
+    }
+    if let Some(target) = case.get("runTarget").and_then(Value::as_str) {
+        if !target.is_empty() && target != key {
+            slim.insert("runTarget".into(), json!(target));
+        }
+    }
+    Value::Object(slim)
+}
+
+/// Longest common prefix cut at a `::`/`#`/`.`/`/` boundary.
+fn key_prefix(keys: &[String]) -> String {
+    if keys.len() < 2 || keys.iter().any(|key| key.is_empty()) {
+        return String::new();
+    }
+    let mut common = keys[0].clone();
+    for key in &keys[1..] {
+        let mut index = 0;
+        let left: Vec<char> = common.chars().collect();
+        let right: Vec<char> = key.chars().collect();
+        while index < left.len() && index < right.len() && left[index] == right[index] {
+            index += 1;
+        }
+        common = left[..index].iter().collect();
+        if common.is_empty() {
+            return String::new();
+        }
+    }
+
+    let mut cut = 0;
+    for separator in ["::", "#", ".", "/"] {
+        if let Some(found) = common.rfind(separator) {
+            cut = cut.max(found + separator.len());
+        }
+    }
+    let prefix = &common[..cut];
+    if prefix.chars().count() >= 8 {
+        prefix.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The name a reader derives when `title` is absent (same rule as the UI).
+fn case_leaf(key: &str) -> String {
+    let mut parts = key.split("::");
+    let first = parts.next().unwrap_or_default();
+    let rest: Vec<&str> = parts.collect();
+    let qualname = if rest.is_empty() {
+        first.to_string()
+    } else {
+        rest.join("::")
+    };
+    match qualname.rsplit_once('.') {
+        Some((_head, leaf)) => leaf.to_string(),
+        None => qualname,
+    }
+}
+
+fn slim_data(payload: &Value) -> Value {
+    let Some(groups) = payload.get("groups").and_then(Value::as_array) else {
+        return json!({ "groups": [] });
+    };
+    let keys = [
+        "id", "name", "source", "columns", "rowCount", "labels", "issues", "desc", "form",
+        "bindings",
+    ];
+    let groups: Vec<Value> = groups
+        .iter()
+        .filter(|group| group.is_object())
+        .map(|group| {
+            let mut slim = Map::new();
+            for key in keys {
+                if let Some(value) = group.get(key) {
+                    slim.insert(key.to_string(), value.clone());
+                }
+            }
+            Value::Object(slim)
+        })
+        .collect();
+    json!({ "groups": groups })
+}
+
+// ---------------------------------------------------------------------------
+// Service
+// ---------------------------------------------------------------------------
+
+/// One open workspace: projections + the lazy analyzer behind them.
+pub struct Workspace {
+    project: Arc<HostProject>,
+    python: Option<PathBuf>,
+    index: WorkspaceIndex,
+    adapter: AdapterSupervisor,
+    loaded: Mutex<bool>,
+    diagnostics: Mutex<Vec<Value>>,
+    opened: Mutex<bool>,
+    /// Analyzer cache namespace (`id:schema:entryHash:python`); a change
+    /// invalidates every cached unit, exactly like the sidecar.
+    namespace: Mutex<Option<String>>,
+    sink: Mutex<Option<Arc<dyn Fn(&str, Value) + Send + Sync>>>,
+    watcher: Mutex<Option<Arc<super::watch::PollingWatcher>>>,
+    runs: Mutex<Option<Arc<super::run::RunService>>>,
+    analysis_lock: Mutex<()>,
+}
+
+impl Workspace {
+    pub fn new(project: Arc<HostProject>, python: Option<PathBuf>) -> Self {
+        Self {
+            project,
+            python,
+            index: WorkspaceIndex::default(),
+            adapter: AdapterSupervisor::default(),
+            loaded: Mutex::new(false),
+            diagnostics: Mutex::new(Vec::new()),
+            opened: Mutex::new(false),
+            namespace: Mutex::new(None),
+            sink: Mutex::new(None),
+            watcher: Mutex::new(None),
+            runs: Mutex::new(None),
+            analysis_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn index(&self) -> &WorkspaceIndex {
+        &self.index
+    }
+
+    pub fn project(&self) -> &Arc<HostProject> {
+        &self.project
+    }
+
+    fn trusted(&self) -> bool {
+        self.project.trust.ok
+    }
+
+    fn available(&self) -> [(&'static str, bool); 4] {
+        match self.project.engine.as_ref() {
+            Some(manifest) => [
+                ("cases", manifest.has("cases")),
+                ("data", manifest.has("data")),
+                ("run", manifest.has("run")),
+                ("edit", manifest.has("edit")),
+            ],
+            None => [
+                ("cases", false),
+                ("data", false),
+                ("run", false),
+                ("edit", false),
+            ],
+        }
+    }
+
+    fn available_map(&self) -> Value {
+        let available = self.available();
+        let mut map = Map::new();
+        for (kind, enabled) in available {
+            map.insert(kind.to_string(), json!(enabled));
+        }
+        Value::Object(map)
+    }
+
+    fn has(&self, kind: &str) -> bool {
+        self.available()
+            .iter()
+            .any(|(name, enabled)| *name == kind && *enabled)
+    }
+
+    pub fn versions(&self) -> Value {
+        self.index.versions()
+    }
+
+    fn workspace_id(&self) -> String {
+        format!("v2:{}", self.project.root.to_string_lossy())
+    }
+
+    fn workspace_version(&self) -> String {
+        format!(
+            "cases:{}-data:{}",
+            self.index.version("cases"),
+            self.index.version("data")
+        )
+    }
+
+    fn roots_value(&self) -> Value {
+        let roots: Vec<Value> = self
+            .project
+            .file
+            .roots
+            .iter()
+            .map(|root| json!({ "id": root.id, "kind": root.kind, "path": root.path }))
+            .collect();
+        Value::Array(roots)
+    }
+
+    fn data_root(&self) -> String {
+        self.project
+            .file
+            .roots
+            .iter()
+            .find(|root| root.kind == "testData")
+            .map(|root| {
+                let path = root.path.replace('\\', "/");
+                let path = path.trim_matches('/');
+                if path.is_empty() || path == "." {
+                    String::new()
+                } else {
+                    path.to_string()
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    /// Resolve the interpreter used for `{python}`.
+    pub fn python_string(&self) -> String {
+        if let Some(python) = &self.python {
+            return python.to_string_lossy().to_string();
+        }
+        let engine_root = self
+            .project
+            .engine
+            .as_ref()
+            .map(|manifest| manifest.root().to_path_buf());
+        python::resolve_python(&self.project.root, engine_root.as_deref())
+            .map(|path| path.to_string_lossy().to_string())
+            .unwrap_or_else(|| "python".to_string())
+    }
+
+    /// The `workspace.open` payload.
+    pub fn open(&self) -> Value {
+        *self
+            .opened
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        let trusted = self.trusted();
+        let manifest = self.project.engine.as_ref();
+        let engine_root = manifest
+            .map(|manifest| manifest.root().to_string_lossy().to_string())
+            .unwrap_or_default();
+        let python = manifest.map(|_| self.python_string());
+        json!({
+            "schemaVersion": 2,
+            "workspaceId": self.workspace_id(),
+            "projectRoot": self.project.root.to_string_lossy(),
+            "engineRoot": engine_root,
+            "python": python,
+            "engine": manifest.map(|manifest| json!({
+                "id": manifest.id,
+                "version": manifest.version,
+                "root": manifest.root().to_string_lossy(),
+                "profile": manifest.profile(trusted),
+            })),
+            "roots": self.roots_value(),
+            "available": self.available_map(),
+            "version": self.versions(),
+            "workspaceVersion": self.workspace_version(),
+            "watching": self.watching(),
+            "trust": self.project.trust.as_value(),
+        })
+    }
+
+    /// The `workspace.delta` / `workspace.changed` payload.
+    pub fn delta(&self, since: Option<&Value>, reason: &str) -> Value {
+        let versions = self.versions();
+        let mut changed = Map::new();
+        for kind in KINDS {
+            let version = versions.get(kind).and_then(Value::as_str).unwrap_or("v0");
+            let previous = since
+                .and_then(|since| since.get(kind))
+                .and_then(Value::as_str);
+            if previous != Some(version) {
+                changed.insert(kind.to_string(), json!(true));
+            }
+        }
+        json!({
+            "workspaceId": self.workspace_id(),
+            "workspaceVersion": self.workspace_version(),
+            "ts": now_iso8601_ms(),
+            "reason": reason,
+            "versions": versions,
+            "changed": changed,
+        })
+    }
+
+    /// The `workspace.status` payload.
+    pub fn status(&self) -> Value {
+        let opened = *self
+            .opened
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let manifest = self.project.engine.as_ref();
+        let analyzer = self.adapter.status();
+        let loaded = *self
+            .loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let diagnostics = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len();
+        json!({
+            "mode": "v2",
+            "opened": opened,
+            "available": self.available_map(),
+            "counts": self.index.counts(),
+            "version": self.versions(),
+            "engine": manifest.map(|manifest| json!(manifest.id)),
+            "trust": self.project.trust.as_value(),
+            "executionMode": manifest.map(|manifest| json!(manifest.execution.mode)),
+            "namespace": self
+                .namespace
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+            "manifest": manifest.map(|manifest| json!({
+                "id": manifest.id,
+                "version": manifest.version,
+                "analysisSchema": manifest.analysis.as_ref().map(|analysis| analysis.schema),
+            })),
+            "analyzer": {
+                "state": if analyzer.status == "ready" { "running" } else { "idle" },
+                "loaded": loaded,
+                "engine": analyzer.engine_id,
+                "protocol": analyzer.protocol,
+                "diagnostics": diagnostics,
+                "lastError": analyzer.error.map(|error| json!({
+                    "code": error.code,
+                    "message": error.message,
+                })),
+            },
+            "watch": self.watch_status(),
+            "diagnostics": diagnostics,
+            "ledger": Ledger::new(&self.project.app_data, self.engine_id()).stats(),
+        })
+    }
+
+    /// The `workspace.get` payload for one kind.
+    pub fn get(&self, kind: &str, since: Option<&str>) -> Result<Value, HostError> {
+        let Some(kind) = KINDS.iter().find(|item| **item == kind).copied() else {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                format!("未知的投影类型：{kind}"),
+            ));
+        };
+        let trusted = self.trusted();
+        if !self.has(kind) {
+            let version = self.index.version(kind);
+            return Ok(json!({
+                "kind": kind,
+                "version": version,
+                "available": false,
+                "trusted": trusted,
+                "unchanged": since == Some(version.as_str()),
+                "units": [],
+            }));
+        }
+        if trusted {
+            self.ensure_loaded()?;
+        }
+        let mut payload = self.index.projection(kind, since);
+        payload["available"] = json!(true);
+        payload["trusted"] = json!(trusted);
+        if kind == "data" {
+            payload["dataRoot"] = json!(self.data_root());
+        }
+        Ok(payload)
+    }
+
+    /// The full record for one unit.
+    pub fn unit(&self, uri: &str) -> Result<Value, HostError> {
+        match self.index.unit(uri) {
+            Some(unit) => Ok(describe_full(&unit)),
+            None => Err(HostError::new(
+                "E_NOT_FOUND",
+                format!("工作区没有 unit：{uri}"),
+            )),
+        }
+    }
+
+    /// Lazy data rows from the analyzer (`rows`).
+    pub fn rows(&self, groups: &[Value]) -> Result<Value, HostError> {
+        if !self.has("data") || !self.trusted() {
+            return Ok(empty_rows(groups));
+        }
+        self.ensure_loaded()?;
+        let Some(client) = self.client()? else {
+            return Ok(empty_rows(groups));
+        };
+        let groups: Vec<Value> = groups.to_vec();
+        client
+            .request("rows", json!({ "groups": groups }), Duration::from_secs(30))
+            .map_err(adapter_error)
+    }
+
+    /// `workspace.refresh`: clear the selected kinds, re-analyze, and return the
+    /// delta (same shape as `workspace.delta`, `reason: "refresh"`).
+    ///
+    /// `kinds = None` or an empty list means both analysis kinds; an explicit
+    /// list is filtered, so a caller that only names host-side domains rebuilds
+    /// nothing (and `changed` is `{}`).
+    pub fn refresh_delta(&self, kinds: Option<&[String]>) -> Result<Value, HostError> {
+        let selected: Vec<&'static str> = match kinds {
+            None => KINDS.to_vec(),
+            Some(raw) if raw.is_empty() => KINDS.to_vec(),
+            Some(raw) => raw
+                .iter()
+                .filter_map(|kind| KINDS.iter().find(|item| **item == kind.as_str()).copied())
+                .collect(),
+        };
+        let before = self.versions();
+        for kind in &selected {
+            self.index.clear(Some(kind));
+        }
+        *self
+            .loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        if !selected.is_empty() {
+            self.ensure_loaded()?;
+        }
+
+        let versions = self.versions();
+        let mut changed = Map::new();
+        for kind in KINDS {
+            if !selected.contains(&kind) {
+                continue;
+            }
+            if before.get(kind) != versions.get(kind) {
+                changed.insert(kind.to_string(), json!(true));
+            }
+        }
+        Ok(json!({
+            "workspaceId": self.workspace_id(),
+            "workspaceVersion": self.workspace_version(),
+            "ts": now_iso8601_ms(),
+            "reason": "refresh",
+            "versions": versions,
+            "changed": changed,
+        }))
+    }
+
+    /// `workspace.data.rows`: lazy parameter rows for up to 100 groups.
+    pub fn data_rows(
+        &self,
+        ids: &[String],
+        offset: u64,
+        limit: u64,
+    ) -> Result<Value, HostError> {
+        let version = self.index.version("data");
+        if ids.is_empty() || !self.has("data") || !self.trusted() {
+            return Ok(json!({ "version": version, "groups": {} }));
+        }
+        self.ensure_loaded()?;
+        let Some(client) = self.client()? else {
+            return Ok(json!({ "version": self.index.version("data"), "groups": {} }));
+        };
+        let groups: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "id": id, "offset": offset, "limit": limit }))
+            .collect();
+        let raw = client
+            .request(
+                "rows",
+                json!({ "groups": groups }),
+                Duration::from_secs(30),
+            )
+            .map_err(adapter_error)?;
+
+        let mut out = Map::new();
+        if let Some(groups) = raw.get("groups").and_then(Value::as_object) {
+            for (id, entry) in groups {
+                let columns: Vec<String> = entry
+                    .get("columns")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|column| {
+                                column
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let rows: Vec<Value> = entry
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|row| {
+                                if row.is_object() {
+                                    row.clone()
+                                } else if let Some(values) = row.as_array() {
+                                    let mut object = Map::new();
+                                    for (index, column) in columns.iter().enumerate() {
+                                        object.insert(
+                                            column.clone(),
+                                            values.get(index).cloned().unwrap_or(Value::Null),
+                                        );
+                                    }
+                                    Value::Object(object)
+                                } else {
+                                    row.clone()
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.insert(id.clone(), Value::Array(rows));
+            }
+        }
+        Ok(json!({
+            "version": self.index.version("data"),
+            "groups": Value::Object(out),
+        }))
+    }
+
+    /// `watch.status` shape (the `running` flag is false: runs are not hosted yet).
+    pub fn watch_status(&self) -> Value {
+        let watcher = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        match watcher {
+            Some(watcher) => {
+                let mut status = watcher.status();
+                if let Some(object) = status.as_object_mut() {
+                    object.insert("running".into(), json!(false));
+                }
+                status
+            }
+            None => json!({
+                "watching": false,
+                "intervalMs": 0,
+                "debounceMs": 0,
+                "seq": 0,
+                "pending": 0,
+                "truncated": false,
+                "lastEventAt": Value::Null,
+                "roots": [],
+                "running": false,
+            }),
+        }
+    }
+
+    /// `workspace.diagnostics` payload.
+    pub fn diagnostics(&self) -> Value {
+        let items = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        json!({
+            "version": self.index.version("cases"),
+            "items": items,
+        })
+    }
+
+    /// `workspace.runs` / `run.history`: the run-ledger document, read-only.
+    ///
+    /// The ledger is still written by the Python host, so the Rust side reads the
+    /// same files; `limit` is clamped to 1..=200 like the RPC layer.
+    pub fn runs(&self, limit: usize, since: Option<&str>) -> Value {
+        Ledger::new(&self.project.app_data, self.engine_id()).index(limit.clamp(1, 200), since)
+    }
+
+    /// The engine id that scopes trust, analyzer and ledger.
+    pub fn engine_id(&self) -> String {
+        self.project
+            .engine
+            .as_ref()
+            .map(|manifest| manifest.id.clone())
+            .or_else(|| self.project.file.engine_id.clone())
+            .unwrap_or_default()
+    }
+
+    /// `run.import`: parse an existing JUnit results directory into the ledger.
+    pub fn import_run(
+        &self,
+        directory: &str,
+        format: Option<&str>,
+        label: &str,
+    ) -> Result<Value, HostError> {
+        let manifest = self.project.engine.as_ref().ok_or_else(|| {
+            HostError::new("E_ENGINE_NOT_FOUND", "当前项目没有绑定引擎")
+        })?;
+        let spec = manifest.execution.results.as_ref().ok_or_else(|| {
+            HostError::new("E_UNSUPPORTED", "该引擎没有声明结果目录")
+        })?;
+        if let Some(format) = format {
+            if format != spec.format {
+                return Err(HostError::new(
+                    "E_UNSUPPORTED",
+                    format!("结果格式为 {}，不能按 {format} 导入", spec.format),
+                ));
+            }
+        }
+        if directory.trim().is_empty() {
+            return Err(HostError::new("E_INVALID_PATH", "dir 不能为空"));
+        }
+        let candidate = {
+            let path = std::path::Path::new(directory);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                self.project.root.join(path)
+            }
+        };
+        let root = super::paths::canonicalize_lenient(&self.project.root)
+            .map_err(|error| HostError::io(format!("项目根无法解析：{error}")))?;
+        let resolved = super::paths::canonicalize_lenient(&candidate).map_err(|_| {
+            HostError::new("E_OUTSIDE_ROOT", "结果目录必须位于项目根内")
+        })?;
+        if !resolved.starts_with(&root) {
+            return Err(HostError::new(
+                "E_OUTSIDE_ROOT",
+                "结果目录必须位于项目根内",
+            ));
+        }
+        let cases = self.index.case_payloads();
+        super::run::import_results(
+            manifest,
+            &self.project.root,
+            &cases,
+            &self.project.app_data,
+            &resolved,
+            label,
+        )
+    }
+
+    /// `run.status` for a finished run; `None` means "not in the ledger yet".
+    pub fn run_status(&self, run_id: &str) -> Option<Value> {
+        super::run::run_status(&self.project.app_data, &self.engine_id(), run_id)
+    }
+
+    /// `run.log` for a finished run; `None` means "not in the ledger yet".
+    pub fn run_log(&self, run_id: &str) -> Option<Value> {
+        super::run::run_log(&self.project.app_data, &self.engine_id(), run_id)
+    }
+
+    /// `run.attachment`: ledger artifact copy or reference directory.
+    pub fn run_attachment(&self, run_id: &str, name: &str) -> Result<Value, HostError> {
+        super::run::run_attachment(
+            &self.project.app_data,
+            &self.engine_id(),
+            run_id,
+            name,
+        )
+    }
+
+    /// Command-mode engines can be started by the host; adapter-mode runs stay
+    /// in Python until the adapter execution path is migrated.
+    pub fn can_host_run(&self) -> bool {
+        self.project
+            .engine
+            .as_ref()
+            .map(|manifest| manifest.execution.mode == "command")
+            .unwrap_or(false)
+    }
+
+    fn run_service(&self) -> Result<Arc<super::run::RunService>, HostError> {
+        let manifest = self
+            .project
+            .engine
+            .as_ref()
+            .ok_or_else(|| HostError::new("E_ENGINE_NOT_FOUND", "当前项目没有绑定引擎"))?
+            .clone();
+        let python = self
+            .python
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "python".to_string());
+        let cases = self.index.case_payloads();
+        let sink = self
+            .sink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let mut slot = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok(slot
+            .get_or_insert_with(|| {
+                Arc::new(super::run::RunService::new(
+                    self.project.root.clone(),
+                    self.project.app_data.clone(),
+                    manifest,
+                    python,
+                    cases,
+                    sink,
+                    Some(self.adapter.clone()),
+                ))
+            })
+            .clone())
+    }
+
+    /// `run.start` (command mode only).
+    pub fn start_run(&self, params: &Value) -> Result<Value, HostError> {
+        if !self.can_host_run() {
+            return Err(HostError::new(
+                "E_UNSUPPORTED",
+                "该引擎的执行模式还不能由宿主运行",
+            ));
+        }
+        self.run_service()?.start(params)
+    }
+
+    /// `run.cancel`: `None` means this run was never started by the host, so the
+    /// gateway can forward to Python.
+    pub fn cancel_run(&self, run_id: &str) -> Option<Result<Value, HostError>> {
+        let service = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()?;
+        Some(service.cancel(run_id))
+    }
+
+    /// `run.status`: live job first, then the ledger.
+    pub fn run_status_live(&self, run_id: &str) -> Option<Value> {
+        if let Some(service) = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            if let Ok(status) = service.status(run_id) {
+                return Some(status);
+            }
+        }
+        self.run_status(run_id)
+    }
+
+    /// `run.log`: the live tail while running, the persisted log afterwards.
+    pub fn run_log_live(&self, run_id: &str) -> Option<Value> {
+        if let Some(service) = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            if let Ok(status) = service.status(run_id) {
+                if status.get("state").and_then(Value::as_str) == Some("running") {
+                    return Some(service.log(run_id));
+                }
+            }
+        }
+        self.run_log(run_id)
+    }
+
+    pub fn close(&self) {
+        let watcher = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(watcher) = watcher {
+            watcher.stop();
+        }
+        self.adapter.shutdown();
+        self.index.clear(None);
+        *self
+            .loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        *self
+            .opened
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+    }
+
+    /// Where `workspace.changed` / `workspace.build` notifications go.
+    pub fn set_event_sink(&self, sink: Arc<dyn Fn(&str, Value) + Send + Sync>) {
+        *self
+            .sink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sink);
+    }
+
+    pub fn watching(&self) -> bool {
+        self.watcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|watcher| watcher.is_watching())
+            .unwrap_or(false)
+    }
+
+    /// Start the polling watcher once; a second call is a no-op.
+    pub fn start_watching(self: &Arc<Self>) {
+        if self
+            .watcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+        {
+            return;
+        }
+        let Some(manifest) = self.project.engine.as_ref() else {
+            return;
+        };
+
+        let mut excluded: Vec<String> = DEFAULT_EXCLUDE_DIRS
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        for pattern in &manifest.watch.ignore {
+            for part in pattern.replace('\\', "/").trim_matches('/').split('/') {
+                if !part.is_empty()
+                    && !part.contains(['*', '?', '['])
+                    && !excluded.iter().any(|name| name == part)
+                {
+                    excluded.push(part.to_string());
+                }
+            }
+        }
+
+        let extensions = plan::watch_extensions(manifest);
+        let mut specs: Vec<WatchSpec> = Vec::new();
+        for root in &self.project.file.roots {
+            let mut spec = WatchSpec::new(root.id.clone(), self.project.root.clone());
+            spec.extensions = extensions.clone();
+            spec.exclude_dirs = excluded.clone();
+            if !root.path.is_empty() && root.path != "." {
+                spec.subdirs = vec![root.path.clone()];
+            }
+            specs.push(spec);
+        }
+        if let Some(analysis) = manifest.analysis.as_ref() {
+            let mut exact_files = Vec::new();
+            let mut include_names = Vec::new();
+            for input in &analysis.global_inputs {
+                if input.contains(['*', '?', '[']) {
+                    if let Some(name) = input.rsplit('/').next() {
+                        if !name.is_empty() && !include_names.iter().any(|item| item == name) {
+                            include_names.push(name.to_string());
+                        }
+                    }
+                } else {
+                    exact_files.push(input.clone());
+                }
+            }
+            if !exact_files.is_empty() || !include_names.is_empty() {
+                let mut spec = WatchSpec::new("global", self.project.root.clone());
+                spec.exact_files = exact_files;
+                spec.include_names = include_names;
+                spec.exclude_dirs = excluded;
+                specs.push(spec);
+            }
+        }
+        if specs.is_empty() {
+            return;
+        }
+
+        let weak = Arc::downgrade(self);
+        let watcher = Arc::new(PollingWatcher::new(
+            specs,
+            Duration::from_millis(DEFAULT_INTERVAL_MS),
+            Duration::from_millis(DEFAULT_DEBOUNCE_MS),
+            Arc::new(move |changes: &[FileChange], truncated: bool| {
+                if let Some(workspace) = weak.upgrade() {
+                    workspace.on_watch_batch(changes, truncated);
+                }
+            }),
+        ));
+        watcher.prime();
+        watcher.start();
+        *self
+            .watcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(watcher);
+    }
+
+    /// Apply one debounced watcher batch: plan → analyze(files/all) → events.
+    pub fn on_watch_batch(&self, changes: &[FileChange], truncated: bool) {
+        if (changes.is_empty() && !truncated) || !self.trusted() {
+            return;
+        }
+        let Some(manifest) = self.project.engine.as_ref() else {
+            return;
+        };
+
+        let deleted: Vec<String> = changes
+            .iter()
+            .filter(|change| change.kind == ChangeKind::Deleted)
+            .map(|change| change.path.clone())
+            .collect();
+        let mut invalidated = false;
+        if !deleted.is_empty() {
+            for kind in KINDS {
+                if self.has(kind) {
+                    self.index.remove(kind, &deleted);
+                    invalidated = true;
+                }
+            }
+        }
+
+        let planned: Vec<plan::Change> = changes
+            .iter()
+            .map(|change| plan::Change {
+                uri: change.path.clone(),
+                kind: change.kind.as_str().to_string(),
+            })
+            .collect();
+        let results_dir = manifest
+            .execution
+            .results
+            .as_ref()
+            .map(|results| results.dir.clone());
+        let tasks = plan::plan_changes(
+            &planned,
+            Some(manifest),
+            &self.project.file.roots,
+            Some(&self.project.root),
+            results_dir.as_deref(),
+            false,
+            truncated,
+        );
+        if tasks.is_empty() {
+            if invalidated {
+                self.emit_changed(&KINDS);
+            }
+            return;
+        }
+
+        self.emit_build("running", None);
+        let outcome = if tasks.iter().any(|task| task.mode == "all") {
+            self.reload_all()
+        } else {
+            let mut files: Vec<String> = tasks
+                .iter()
+                .flat_map(|task| task.files.iter().cloned())
+                .collect();
+            files.sort();
+            files.dedup();
+            self.analyze_files(&files)
+        };
+        match outcome {
+            Ok(()) => self.emit_build("ok", None),
+            Err(error) => {
+                crate::log::log(
+                    "ERROR",
+                    "workspace",
+                    &format!("分析失败：{}（{}）", error.message, error.code),
+                );
+                self.emit_build("error", Some(&error));
+            }
+        }
+    }
+
+    fn emit_build(&self, state: &str, error: Option<&HostError>) {
+        let now = now_iso8601_ms();
+        let payload = json!({
+            "domain": "all",
+            "kinds": ["cases", "data"],
+            "state": state,
+            "attempt": 1,
+            "reason": "",
+            "queuedAt": Value::Null,
+            "startedAt": if state == "running" { json!(now) } else { Value::Null },
+            "finishedAt": if state == "running" { Value::Null } else { json!(now) },
+            "elapsedMs": 0,
+            "error": error.map(|error| json!({
+                "code": error.code,
+                "stage": "analyze",
+                "message": error.message,
+            })),
+        });
+        self.emit("workspace.build", payload);
+    }
+
+    fn emit_changed(&self, kinds: &[&'static str]) {
+        if kinds.is_empty() {
+            return;
+        }
+        let versions = self.versions();
+        let mut changed = Map::new();
+        for kind in kinds {
+            changed.insert((*kind).to_string(), json!(true));
+        }
+        self.emit(
+            "workspace.changed",
+            json!({
+                "workspaceId": self.workspace_id(),
+                "workspaceVersion": self.workspace_version(),
+                "reason": "watch",
+                "versions": versions,
+                "changed": changed,
+            }),
+        );
+    }
+
+    fn emit(&self, event: &str, mut payload: Value) {
+        let sink = self
+            .sink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(sink) = sink else {
+            return;
+        };
+        if let Value::Object(map) = &mut payload {
+            map.insert("type".into(), json!(event));
+            if !map.contains_key("ts") {
+                map.insert("ts".into(), json!(now_iso8601_ms()));
+            }
+        }
+        // Events are advisory: a failing sink must not break the workspace.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sink(event, payload);
+        }));
+    }
+
+    /// Namespace sync + analyzer start; `None` when the engine has no analyzer.
+    fn prepare(&self) -> Result<Option<Arc<super::adapter::AdapterClient>>, HostError> {
+        let Some(manifest) = self.project.engine.as_ref() else {
+            return Ok(None);
+        };
+        if !manifest.has("cases") && !manifest.has("data") {
+            return Ok(None);
+        }
+        let Some(analysis) = manifest.analysis.as_ref() else {
+            return Ok(None);
+        };
+        if analysis.adapter.is_none() {
+            return Ok(None);
+        }
+
+        // A change in analysis semantics, adapter bytes or interpreter
+        // invalidates every cached unit before the new analysis lands.
+        let namespace = format!(
+            "{}:{}:{}:{}",
+            manifest.id,
+            analysis.schema,
+            manifest
+                .adapter_entry_hash()
+                .unwrap_or_else(|| "-".to_string()),
+            self.python_string()
+        );
+        {
+            let mut current = self
+                .namespace
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if current.as_deref() != Some(namespace.as_str()) {
+                *current = Some(namespace);
+                self.index.clear(None);
+            }
+        }
+        self.start_adapter()
+    }
+
+    fn ensure_loaded(&self) -> Result<(), HostError> {
+        if *self
+            .loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        {
+            return Ok(());
+        }
+        self.reload_all()
+    }
+
+    /// Force a full rebuild (`analyze(all)`), used by refresh and global inputs.
+    pub fn reload_all(&self) -> Result<(), HostError> {
+        let _guard = self
+            .analysis_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(client) = self.prepare()? else {
+            return Ok(());
+        };
+        let units = self.analyze_all_with(&client)?;
+        let changed = self.install_units(units, true);
+        *self
+            .loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        self.emit_changed(&changed);
+        Ok(())
+    }
+
+    /// Incremental rebuild for project-relative files (`analyze(files)`).
+    pub fn analyze_files(&self, files: &[String]) -> Result<(), HostError> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let _guard = self
+            .analysis_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(client) = self.prepare()? else {
+            return Ok(());
+        };
+        let result = client
+            .request(
+                "analyze",
+                json!({
+                    "analysisId": format!("an-{}", token_hex(6)),
+                    "stream": false,
+                    "mode": "files",
+                    "files": files,
+                    "hashes": {},
+                    "roots": self.roots_value(),
+                    "options": { "projectRoot": self.project.root.to_string_lossy() },
+                }),
+                self.analyze_timeout(&client),
+            )
+            .map_err(adapter_error)?;
+        self.store_diagnostics(&result);
+        let units = validate_units(&result)?;
+        let changed = self.install_units(units, false);
+        *self
+            .loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        self.emit_changed(&changed);
+        Ok(())
+    }
+
+    fn analyze_all_with(
+        &self,
+        client: &super::adapter::AdapterClient,
+    ) -> Result<Vec<UnitRecord>, HostError> {
+        let result = client
+            .request(
+                "analyze",
+                json!({
+                    "analysisId": format!("an-{}", token_hex(6)),
+                    "stream": false,
+                    "mode": "all",
+                    "files": [],
+                    "hashes": {},
+                    "roots": self.roots_value(),
+                    "options": { "projectRoot": self.project.root.to_string_lossy() },
+                }),
+                self.analyze_timeout(client),
+            )
+            .map_err(adapter_error)?;
+        self.store_diagnostics(&result);
+        validate_units(&result)
+    }
+
+    fn analyze_timeout(&self, client: &super::adapter::AdapterClient) -> Duration {
+        let mut timeout_ms = self
+            .project
+            .engine
+            .as_ref()
+            .and_then(|manifest| manifest.analysis.as_ref())
+            .map(|analysis| analysis.max_analyze_ms)
+            .unwrap_or(120_000)
+            .max(1000);
+        if let Some(hello) = client.hello_info() {
+            if let Some(limit) = hello.limits.get("maxAnalyzeMs").and_then(Value::as_u64) {
+                if limit > 0 {
+                    timeout_ms = limit;
+                }
+            }
+        }
+        Duration::from_millis(timeout_ms)
+    }
+
+    fn install_units(&self, units: Vec<UnitRecord>, replace: bool) -> Vec<&'static str> {
+        let mut changed = Vec::new();
+        for kind in KINDS {
+            let selected: Vec<UnitRecord> = units
+                .iter()
+                .filter(|unit| unit.kind == kind)
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            if replace {
+                self.index.replace_all(kind, selected);
+            } else {
+                self.index.apply(kind, selected);
+            }
+            changed.push(kind);
+        }
+        changed
+    }
+
+    fn store_diagnostics(&self, result: &Value) {
+        let diagnostics = result
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        *self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = diagnostics;
+    }
+
+    /// Start the analyzer if needed and return it.
+    fn start_adapter(&self) -> Result<Option<Arc<super::adapter::AdapterClient>>, HostError> {
+        let Some(manifest) = self.project.engine.as_ref() else {
+            return Ok(None);
+        };
+        let Some(launch) = manifest.adapter_launch(&self.python_string()) else {
+            return Ok(None);
+        };
+        match self.adapter.ensure_started_with(&launch) {
+            Ok(client) => Ok(Some(client)),
+            Err(error) if error.code == "E_NO_PROVIDER" => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn client(&self) -> Result<Option<Arc<super::adapter::AdapterClient>>, HostError> {
+        self.start_adapter()
+    }
+}
+
+fn empty_rows(groups: &[Value]) -> Value {
+    let mut map = Map::new();
+    for group in groups {
+        let id = group.get("id").map(|id| id.to_string()).unwrap_or_default();
+        map.insert(id, json!({ "columns": [], "rows": [], "total": 0 }));
+    }
+    json!({ "groups": map })
+}
+
+fn adapter_error(error: AdapterError) -> HostError {
+    error.to_host_error()
+}
+
+fn token_hex(bytes: usize) -> String {
+    // Not cryptographic: it only has to be unique per analysis in one process.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{counter:x}{nanos:x}")
+        .chars()
+        .cycle()
+        .take(bytes * 2)
+        .collect()
+}
+
+fn schema_error(message: impl Into<String>) -> HostError {
+    let message = message.into();
+    let mut data = Map::new();
+    data.insert("code".into(), json!("E_ENGINE_SCHEMA"));
+    data.insert("stage".into(), json!("analysis"));
+    data.insert("message".into(), json!(message));
+    let mut error = HostError::new("E_ENGINE_SCHEMA", message);
+    error.data = Some(Value::Object(data));
+    error
+}
+
+/// Validate analyzer units before they reach the index.
+fn validate_units(result: &Value) -> Result<Vec<UnitRecord>, HostError> {
+    let Some(units) = result.get("units") else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = units.as_array() else {
+        return Err(schema_error("analysis.units 必须是数组"));
+    };
+    let mut records = Vec::with_capacity(items.len());
+    for (index, unit) in items.iter().enumerate() {
+        let Some(object) = unit.as_object() else {
+            return Err(schema_error(format!("units[{index}] 必须是对象")));
+        };
+        let raw_kind = object.get("kind").and_then(Value::as_str).unwrap_or("");
+        let kind = match raw_kind {
+            "case" => "cases",
+            "data" => "data",
+            other => return Err(schema_error(format!("units[{index}].kind 非法：{other}"))),
+        };
+        let uri = object
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|uri| !uri.is_empty())
+            .ok_or_else(|| schema_error(format!("units[{index}].uri 必须是非空字符串")))?;
+        let version = required_string(object.get("version"), "unit.version")?;
+        let inputs = string_list(object.get("inputs"), "unit.inputs")?;
+        let payload = object
+            .get("payload")
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or_else(|| schema_error(format!("units[{index}].payload 必须是对象")))?;
+        let payload = if kind == "cases" {
+            normalize_case_payload(&payload, index)?
+        } else {
+            normalize_data_payload(&payload, index)?
+        };
+        records.push(UnitRecord {
+            kind,
+            uri: uri.to_string(),
+            version,
+            inputs,
+            payload,
+        });
+    }
+    Ok(records)
+}
+
+/// Rebuild a `case` payload the way the sidecar's validator does.
+///
+/// Adapters may omit fields, but the projection is a contract: every case comes
+/// out with the same keys (`title`, `locator`, `resultKeys`, `runTarget`,
+/// `traits`), and duplicate keys are rejected before they reach the index.
+fn normalize_case_payload(
+    payload: &Map<String, Value>,
+    unit_index: usize,
+) -> Result<Value, HostError> {
+    let Some(raw_cases) = payload.get("cases") else {
+        return Err(schema_error(format!(
+            "units[{unit_index}].payload.cases 必须是数组"
+        )));
+    };
+    let Some(items) = raw_cases.as_array() else {
+        return Err(schema_error(format!(
+            "units[{unit_index}].payload.cases 必须是数组"
+        )));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut cases = Vec::with_capacity(items.len());
+    for (case_index, item) in items.iter().enumerate() {
+        let field = format!("units[{unit_index}].payload.cases[{case_index}]");
+        let case = item
+            .as_object()
+            .ok_or_else(|| schema_error(format!("{field} 必须是对象")))?;
+        let key = required_string(case.get("key"), &format!("{field}.key"))?;
+        if !seen.insert(key.clone()) {
+            return Err(schema_error(format!("用例 key 重复：{key}")));
+        }
+        let title = required_string(case.get("title"), &format!("{field}.title"))?;
+        let locator = match case.get("locator") {
+            None | Some(Value::Null) => Value::Null,
+            Some(value) => {
+                let locator = value
+                    .as_object()
+                    .ok_or_else(|| schema_error(format!("{field}.locator 必须是对象")))?;
+                let uri = required_string(locator.get("uri"), &format!("{field}.locator.uri"))?;
+                let line =
+                    non_negative_int(locator.get("line"), &format!("{field}.locator.line"), 0)?;
+                let end_line = non_negative_int(
+                    locator.get("endLine"),
+                    &format!("{field}.locator.endLine"),
+                    line,
+                )?;
+                if end_line < line {
+                    return Err(schema_error(format!(
+                        "{field}.locator.endLine 不能小于 line"
+                    )));
+                }
+                json!({ "uri": uri, "line": line, "endLine": end_line })
+            }
+        };
+        let result_keys = string_list(case.get("resultKeys"), &format!("{field}.resultKeys"))?;
+        let run_target = optional_string(case.get("runTarget"), &format!("{field}.runTarget"))?;
+        let traits = match case.get("traits") {
+            None | Some(Value::Null) => json!({}),
+            Some(value) if value.is_object() => value.clone(),
+            Some(_) => return Err(schema_error(format!("{field}.traits 必须是对象"))),
+        };
+        cases.push(json!({
+            "key": key,
+            "title": title,
+            "locator": locator,
+            "resultKeys": result_keys,
+            "runTarget": run_target,
+            "traits": traits,
+        }));
+    }
+    Ok(json!({ "cases": cases }))
+}
+
+/// Rebuild a `data` payload the way the sidecar's validator does (defaults for
+/// `desc`, `form`, `bindings`, `ranges`; no passthrough of unknown keys).
+fn normalize_data_payload(
+    payload: &Map<String, Value>,
+    unit_index: usize,
+) -> Result<Value, HostError> {
+    let Some(raw_groups) = payload.get("groups") else {
+        return Err(schema_error(format!(
+            "units[{unit_index}].payload.groups 必须是数组"
+        )));
+    };
+    let Some(items) = raw_groups.as_array() else {
+        return Err(schema_error(format!(
+            "units[{unit_index}].payload.groups 必须是数组"
+        )));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut groups = Vec::with_capacity(items.len());
+    for (group_index, item) in items.iter().enumerate() {
+        let field = format!("units[{unit_index}].payload.groups[{group_index}]");
+        let group = item
+            .as_object()
+            .ok_or_else(|| schema_error(format!("{field} 必须是对象")))?;
+        let id = required_string(group.get("id"), &format!("{field}.id"))?;
+        if !seen.insert(id.clone()) {
+            return Err(schema_error(format!("数据组 id 重复：{id}")));
+        }
+        let name = required_string(group.get("name"), &format!("{field}.name"))?;
+        let source = group
+            .get("source")
+            .and_then(Value::as_object)
+            .ok_or_else(|| schema_error(format!("{field}.source 必须是对象")))?;
+        let source_uri = required_string(source.get("uri"), &format!("{field}.source.uri"))?;
+        if !source_uri.starts_with("file:") && !source_uri.starts_with("virtual:") {
+            return Err(schema_error(format!(
+                "{field}.source.uri 必须以 file: 或 virtual: 开头"
+            )));
+        }
+        let format = required_string(source.get("format"), &format!("{field}.source.format"))?;
+        let ranges = match source.get("ranges") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut ranges = Vec::with_capacity(items.len());
+                for (range_index, item) in items.iter().enumerate() {
+                    let range_field = format!("{field}.source.ranges[{range_index}]");
+                    let range = item
+                        .as_object()
+                        .ok_or_else(|| schema_error(format!("{range_field} 必须是对象")))?;
+                    let start = non_negative_int(
+                        range.get("startLine"),
+                        &format!("{range_field}.startLine"),
+                        0,
+                    )?;
+                    let end = non_negative_int(
+                        range.get("endLine"),
+                        &format!("{range_field}.endLine"),
+                        0,
+                    )?;
+                    if end < start {
+                        return Err(schema_error(format!(
+                            "{range_field}.endLine 不能小于 startLine"
+                        )));
+                    }
+                    ranges.push(json!({ "startLine": start, "endLine": end }));
+                }
+                ranges
+            }
+            Some(_) => return Err(schema_error(format!("{field}.source.ranges 必须是数组"))),
+        };
+        let columns = match group.get("columns") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut columns = Vec::with_capacity(items.len());
+                for (column_index, item) in items.iter().enumerate() {
+                    let column_field = format!("{field}.columns[{column_index}]");
+                    let column = item
+                        .as_object()
+                        .ok_or_else(|| schema_error(format!("{column_field} 必须是对象")))?;
+                    let column_name =
+                        required_string(column.get("name"), &format!("{column_field}.name"))?;
+                    let column_type = column
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("string")
+                        .to_string();
+                    let secret = column
+                        .get("secret")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    columns.push(json!({
+                        "name": column_name,
+                        "type": column_type,
+                        "secret": secret,
+                    }));
+                }
+                columns
+            }
+            Some(_) => return Err(schema_error(format!("{field}.columns 必须是数组"))),
+        };
+        let row_count = non_negative_int(group.get("rowCount"), &format!("{field}.rowCount"), 0)?;
+        let labels = match group.get("labels") {
+            None | Some(Value::Null) => json!({}),
+            Some(value) if value.is_object() => value.clone(),
+            Some(_) => return Err(schema_error(format!("{field}.labels 必须是对象"))),
+        };
+        let issues = match group.get("issues") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut issues = Vec::with_capacity(items.len());
+                for (issue_index, item) in items.iter().enumerate() {
+                    let issue_field = format!("{field}.issues[{issue_index}]");
+                    let issue = item
+                        .as_object()
+                        .ok_or_else(|| schema_error(format!("{issue_field} 必须是对象")))?;
+                    let code = required_string(issue.get("code"), &format!("{issue_field}.code"))?;
+                    let level =
+                        required_string(issue.get("level"), &format!("{issue_field}.level"))?;
+                    if !matches!(level.as_str(), "info" | "warn" | "error") {
+                        return Err(schema_error(format!("{issue_field}.level 非法：{level}")));
+                    }
+                    let message =
+                        required_string(issue.get("message"), &format!("{issue_field}.message"))?;
+                    issues.push(json!({ "code": code, "level": level, "message": message }));
+                }
+                issues
+            }
+            Some(_) => return Err(schema_error(format!("{field}.issues 必须是数组"))),
+        };
+        let desc =
+            optional_string(group.get("desc"), &format!("{field}.desc"))?.unwrap_or_default();
+        let form = optional_string(group.get("form"), &format!("{field}.form"))?
+            .unwrap_or_else(|| "mapping".to_string());
+        if !matches!(form.as_str(), "list" | "mapping") {
+            return Err(schema_error(format!("{field}.form 非法：{form}")));
+        }
+        let bindings = normalize_bindings(group.get("bindings"), &field)?;
+        let mut source_value = Map::new();
+        source_value.insert("uri".into(), json!(source_uri));
+        source_value.insert("format".into(), json!(format));
+        if !ranges.is_empty() {
+            source_value.insert("ranges".into(), Value::Array(ranges));
+        }
+        groups.push(json!({
+            "id": id,
+            "name": name,
+            "source": Value::Object(source_value),
+            "columns": columns,
+            "rowCount": row_count,
+            "labels": labels,
+            "issues": issues,
+            "desc": desc,
+            "form": form,
+            "bindings": bindings,
+        }));
+    }
+    Ok(json!({ "groups": groups }))
+}
+
+fn normalize_bindings(value: Option<&Value>, group_field: &str) -> Result<Vec<Value>, HostError> {
+    const MAX_BINDINGS: usize = 2000;
+    let Some(Value::Array(items)) = value else {
+        if matches!(value, None | Some(Value::Null)) {
+            return Ok(Vec::new());
+        }
+        return Err(schema_error(format!("{group_field}.bindings 必须是数组")));
+    };
+    if items.len() > MAX_BINDINGS {
+        return Err(schema_error(format!(
+            "{group_field}.bindings 最多 {MAX_BINDINGS} 条"
+        )));
+    }
+    let mut bindings = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let field = format!("{group_field}.bindings[{index}]");
+        let binding = item
+            .as_object()
+            .ok_or_else(|| schema_error(format!("{field} 必须是对象")))?;
+        let test_file = required_string(binding.get("testFile"), &format!("{field}.testFile"))?;
+        let class_name = optional_string(binding.get("className"), &format!("{field}.className"))?
+            .unwrap_or_default();
+        let test_name = required_string(binding.get("testName"), &format!("{field}.testName"))?;
+        let marker_line =
+            non_negative_int(binding.get("markerLine"), &format!("{field}.markerLine"), 0)?;
+        let params = string_list(binding.get("params"), &format!("{field}.params"))?;
+        let fixtures = string_list(binding.get("fixtures"), &format!("{field}.fixtures"))?;
+        bindings.push(json!({
+            "testFile": test_file,
+            "className": class_name,
+            "testName": test_name,
+            "markerLine": marker_line,
+            "params": params,
+            "fixtures": fixtures,
+        }));
+    }
+    Ok(bindings)
+}
+
+fn required_string(value: Option<&Value>, field: &str) -> Result<String, HostError> {
+    match value.and_then(Value::as_str) {
+        Some(text) if !text.is_empty() => Ok(text.to_string()),
+        _ => Err(schema_error(format!("{field} 必须是非空字符串"))),
+    }
+}
+
+fn optional_string(value: Option<&Value>, field: &str) -> Result<Option<String>, HostError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(schema_error(format!("{field} 必须是字符串"))),
+    }
+}
+
+fn string_list(value: Option<&Value>, field: &str) -> Result<Vec<String>, HostError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut result = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let Some(text) = item.as_str().filter(|text| !text.is_empty()) else {
+                    return Err(schema_error(format!("{field}[{index}] 必须是非空字符串")));
+                };
+                result.push(text.to_string());
+            }
+            Ok(result)
+        }
+        Some(_) => Err(schema_error(format!("{field} 必须是字符串数组"))),
+    }
+}
+
+fn non_negative_int(value: Option<&Value>, field: &str, default: i64) -> Result<i64, HostError> {
+    match value {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Number(number)) if number.as_i64().map(|value| value >= 0).unwrap_or(false) => {
+            Ok(number.as_i64().unwrap_or(default))
+        }
+        Some(_) => Err(schema_error(format!("{field} 必须是非负整数"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case_unit(uri: &str, cases: Value) -> UnitRecord {
+        UnitRecord {
+            kind: "cases",
+            uri: uri.to_string(),
+            version: "v1".to_string(),
+            inputs: vec![],
+            payload: json!({ "cases": cases }),
+        }
+    }
+
+    #[test]
+    fn case_projection_shares_the_key_prefix() {
+        let index = WorkspaceIndex::default();
+        index.replace_all(
+            "cases",
+            vec![case_unit(
+                "file:tests/test_a.py",
+                json!([
+                    { "key": "tests/test_a.py::test_one", "title": "test_one", "locator": { "line": 3 } },
+                    { "key": "tests/test_a.py::test_two", "title": "test_two" },
+                ]),
+            )],
+        );
+        let projection = index.projection("cases", None);
+        let unit = &projection["units"][0];
+        assert_eq!(unit["keyPrefix"], "tests/test_a.py::");
+        assert_eq!(unit["payload"]["cases"][0]["key"], "test_one");
+        assert_eq!(unit["payload"]["cases"][0]["line"], 3);
+        // Title equals the key leaf: omitted (the reader derives it).
+        assert!(unit["payload"]["cases"][0].get("title").is_none());
+        assert_eq!(projection["version"], "v1");
+        assert_eq!(projection["unchanged"], false);
+    }
+
+    #[test]
+    fn unchanged_projection_carries_no_units_and_bumps_revision() {
+        let index = WorkspaceIndex::default();
+        index.replace_all("cases", vec![case_unit("file:a.py", json!([]))]);
+        assert_eq!(index.projection("cases", Some("v1"))["unchanged"], true);
+        assert_eq!(
+            index.projection("cases", Some("v1"))["units"]
+                .as_array()
+                .map(Vec::len),
+            Some(0)
+        );
+        index.apply("cases", vec![case_unit("file:b.py", json!([]))]);
+        assert_eq!(index.version("cases"), "v2");
+        assert_eq!(index.counts()["cases"], 2);
+    }
+
+    #[test]
+    fn run_target_and_tags_are_kept_only_when_they_add_something() {
+        let index = WorkspaceIndex::default();
+        index.replace_all(
+            "cases",
+            vec![case_unit(
+                "file:a.py",
+                json!([
+                    { "key": "pkg/a.py::test_x", "runTarget": "pkg/a.py::test_x" },
+                    { "key": "pkg/a.py::test_y", "runTarget": "pkg/a.py::test_y[1]", "traits": { "tags": ["smoke"] } },
+                ]),
+            )],
+        );
+        let cases = &index.projection("cases", None)["units"][0]["payload"]["cases"];
+        assert!(cases[0].get("runTarget").is_none());
+        assert_eq!(cases[1]["runTarget"], "pkg/a.py::test_y[1]");
+        assert_eq!(cases[1]["tags"][0], "smoke");
+    }
+
+    #[test]
+    fn data_projection_never_carries_rows_and_keeps_the_known_keys() {
+        let unit = UnitRecord {
+            kind: "data",
+            uri: "file:test_data/demo.yaml".to_string(),
+            version: "v1".to_string(),
+            inputs: vec![],
+            payload: json!({
+                "groups": [{
+                    "id": "demo#g",
+                    "name": "g",
+                    "rowCount": 2,
+                    "rows": [["a"], ["b"]],
+                    "secretPaths": ["0.1"],
+                    "columns": [{ "name": "a", "type": "string", "secret": false }],
+                }],
+            }),
+        };
+        let index = WorkspaceIndex::default();
+        index.replace_all("data", vec![unit]);
+        let projection = index.projection("data", None);
+        let group = &projection["units"][0]["payload"]["groups"][0];
+        assert_eq!(group["rowCount"], 2);
+        assert!(group.get("rows").is_none());
+        assert!(group.get("secretPaths").is_none());
+    }
+
+    #[test]
+    fn key_prefix_needs_two_keys_and_a_boundary() {
+        assert_eq!(
+            key_prefix(&["tests/a.py::test_x".into(), "tests/a.py::test_y".into()]),
+            "tests/a.py::"
+        );
+        assert_eq!(key_prefix(&["a".into(), "ab".into()]), "");
+        assert_eq!(key_prefix(&["abc::x".into()]), "");
+    }
+
+    #[test]
+    fn case_leaf_matches_the_ui_rule() {
+        assert_eq!(case_leaf("tests/a.py::test_one"), "test_one");
+        assert_eq!(case_leaf("pkg.Class.test"), "test");
+        assert_eq!(case_leaf("plain"), "plain");
+    }
+
+    #[test]
+    fn units_are_validated_before_entering_the_index() {
+        let result = json!({
+            "units": [
+                { "kind": "case", "uri": "file:a.py", "version": "v1", "payload": { "cases": [] } },
+            ],
+        });
+        let units = validate_units(&result).expect("valid");
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].kind, "cases");
+
+        let bad = json!({ "units": [{ "kind": "nope", "uri": "file:a.py" }] });
+        assert_eq!(
+            validate_units(&bad).expect_err("bad kind").code,
+            "E_ENGINE_SCHEMA"
+        );
+    }
+}

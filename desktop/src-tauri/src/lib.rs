@@ -2,6 +2,7 @@ use tauri::Manager;
 use tauri_plugin_decoration::WebviewWindowExt;
 
 mod diagnostics;
+pub mod host;
 mod logging;
 mod sidecar;
 
@@ -63,10 +64,7 @@ async fn activate_window_chrome(window: tauri::WebviewWindow) -> Result<&'static
 ///
 /// `project_root` 是必需参数：`open_path` 是一个「启动文件」原语，若不限制在
 /// 项目根内，WebView 里的任何脚本都能把任意本地可执行文件交给系统执行。
-fn validate_open_path(
-    path: &str,
-    project_root: &str,
-) -> Result<std::path::PathBuf, String> {
+fn validate_open_path(path: &str, project_root: &str) -> Result<std::path::PathBuf, String> {
     if path.is_empty() {
         return Err("路径不能为空".into());
     }
@@ -176,13 +174,24 @@ pub fn run() {
         .plugin(tauri_plugin_decoration::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(sidecar::SidecarState::default())
+        .manage(host::HostState::default())
         .setup(|app| {
+            // Workspace notifications (`workspace.changed` / `workspace.build`)
+            // are forwarded to the WebView through the app handle.
+            app.state::<host::HostState>()
+                .attach_app(app.handle().clone());
+            autotest_host_core::log::set_sink(Box::new(|level, target, message| {
+                logging::log(level, target, message);
+            }));
             // 打包后没有控制台：日志必须在窗口出现之前就落盘，否则第一次启动
             // 失败（sidecar 起不来、Python 缺失）不会留下任何证据。
             match app.path().app_log_dir() {
                 Ok(directory) => {
                     if let Err(error) = logging::init(&directory) {
-                        eprintln!("logging: 日志目录不可写（{}）：{error}", directory.display());
+                        eprintln!(
+                            "logging: 日志目录不可写（{}）：{error}",
+                            directory.display()
+                        );
                     }
                 }
                 Err(error) => eprintln!("logging: 取日志目录失败：{error}"),
@@ -195,7 +204,39 @@ pub fn run() {
             diagnostics::export_diagnostics,
             sidecar::rpc,
             sidecar::sidecar_status,
-            sidecar::sidecar_restart
+            sidecar::sidecar_restart,
+            host::host_adapter_status,
+            host::host_adapter_start,
+            host::host_adapter_restart,
+            host::host_adapter_shutdown,
+            host::host_project_open,
+            host::host_project_close,
+            host::host_project_status,
+            host::host_fs_stat,
+            host::host_fs_read_text,
+            host::host_fs_list,
+            host::host_fs_write_text,
+            host::host_edit_undo,
+            host::host_git_status,
+            host::host_workspace_open,
+            host::host_workspace_status,
+            host::host_workspace_get,
+            host::host_workspace_unit,
+            host::host_workspace_rows,
+            host::host_workspace_refresh,
+            host::host_workspace_delta,
+            host::host_workspace_data_rows,
+            host::host_workspace_diagnostics,
+            host::host_workspace_watch_status,
+            host::host_workspace_git,
+            host::host_workspace_close,
+            host::host_workspace_runs,
+            host::host_run_import,
+            host::host_run_status,
+            host::host_run_log,
+            host::host_run_start,
+            host::host_run_cancel,
+            host::host_run_attachment
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -203,6 +244,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             app_handle.state::<sidecar::SidecarState>().shutdown();
+            app_handle.state::<host::HostState>().adapter().shutdown();
         }
     });
 }
@@ -242,7 +284,10 @@ mod tests {
         std::fs::write(&path, b"x").expect("write probe file");
         let result = validate_open_path(
             path.to_str().expect("utf-8 probe path"),
-            path.parent().expect("probe parent").to_str().expect("utf-8 root"),
+            path.parent()
+                .expect("probe parent")
+                .to_str()
+                .expect("utf-8 root"),
         );
         std::fs::remove_file(&path).ok();
         assert!(result.is_ok(), "{result:?}");

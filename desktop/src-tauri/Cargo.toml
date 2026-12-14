@@ -18,6 +18,12 @@ tauri-build = { version = "=2.7.4", features = [] }
 tauri = { version = "=2.12.5", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# YAML 文档（项目文件 / 引擎清单）与完整性哈希：宿主接管项目配置阶段引入。
+# serde_yaml 已进入维护期，但它的字节级行为与仓库里的 Python 实现一致，且
+# 只在宿主本地读取自己的生成物，不处理不可信网络输入。
+serde_yaml = "0.9"
+sha2 = "0.10"
+autotest-host-core = { path = "../host-core" }
 tauri-plugin-decoration = "=3.0.5"
 # 「添加项目」里的「浏览…」：原生目录选择器（Windows 走 IFileOpenDialog）。
 # 2.9 起要求 tauri ^2.13，而这里锁在 2.12.5，所以固定 2.8.0（要求 ^2.12）。
