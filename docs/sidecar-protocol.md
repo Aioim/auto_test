@@ -3,7 +3,9 @@
 > 组件：`desktop/sidecar`（产品名 `autotest-core`）
 > 版本：协议 `1` / sidecar `0.3.0` / 适配器协议 `2.1`
 > 传输：NDJSON over stdio，UTF-8，一行一个 JSON 值
-> 状态：已实现（Python）；Tauri 侧走 `rpc` 命令与 `rpc:event` 事件
+> 状态：**历史 / 测试契约**。生产运行时 Tauri 不再启动 sidecar，也没有 `rpc` 命令；
+> 现行架构见 `docs/host-architecture-v3.md`。本协议仅用于 `desktop/host-core` 的
+> parity 测试参照实现（`python -m autotest_core`），以及 conformance 契约测试。
 >
 > **协议从 1 重新开始编号**（见 `docs/engine-plugin-solution.md` §3）：没有旧版本
 > 兼容层，旧客户端、旧清单、旧项目配置一律拒绝。当前版本已落地「引擎包 + 注册表 +

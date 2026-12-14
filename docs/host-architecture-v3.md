@@ -1,17 +1,13 @@
 # 宿主（Rust）与适配器（进程）分层 · v3
 
-> 状态：实施中（第 1 阶段：适配器协议客户端 + 进程监管；
-> 第 2 阶段完成：文本边界 / 路径策略 / 文件服务 / Git / 项目配置 / 引擎清单 / 信任 /
-> 宿主项目状态 / 编辑快照与撤销，`fs.*`、`edit.undo`、`git.status` 默认由宿主回答；
-> 第 3 阶段完成：工作区投影、监听 / 变更计划 / 增量分析、事件推送、运行账本与命令/
-> 适配器运行均由宿主承担；前端 workspace/run 读路径已切到类型化命令。宿主核心抽成
-> **`desktop/host-core`（不依赖 Tauri）**，`src-tauri/src/host/mod.rs` 只留命令与
-> `HostState`；第 4 阶段进行中：`project.recent/roots/info/config.set/paths/validate`
-> 与 `project.open` 返回形状已由宿主实现并与 Python 对拍，`project.open` 的自动绑定/
-> 新建 descriptor 与 `scan`/`python.*` 仍在 Python）
-> 替代关系：本文描述**终态**；`docs/sidecar-protocol.md` 的 `fs.*` / `git.*` /
-> `watch.*` / `workspace.*` 会逐阶段迁到 Rust 宿主，迁移完成前仍由
-> `desktop/sidecar`（Python）提供。删除时机见 §6。
+> 状态：**已完成（阶段 1–4）**。生产运行时 = **Rust 宿主 + 引擎适配器子进程**：
+> 文件/路径/监听/Git/项目配置/工作区/运行账本/编辑草稿/项目扫描/解释器检测与修复/
+> 用例模板与校验全部由 `desktop/host-core` + Tauri 类型化命令承担；Tauri 不再启动
+> Python sidecar，也没有 legacy `rpc` 命令。
+>
+> `desktop/sidecar` Python 包仅保留为 host-core parity 测试的参照实现（`python -m
+> autotest_core`），不打包、不启动、不参与生产；协议文档见
+> `docs/sidecar-protocol.md`（已标注历史/测试用途）。
 
 ## 1. 决策
 
@@ -84,13 +80,13 @@
 | `plan.rs` | 变更计划：testCase/数据/代码根与全局输入（`conftest.py`、`**/group-meta.yaml`）→ `analyze(all)` / `analyze(files)`；运行中忽略结果目录；`**/` 与 `fnmatchcase` 语义 |
 | `ledger.rs` | 运行账本**只读**实现：按 Python 的 `ledger/store.py` 路径与记录格式读取 `<appData>/runs/<engineId>`，按 `results/index.py` 组装 `workspace.runs` / `run.history` 文档；空账本、坏记录、`since` 命中、engine 作用域、stats 均与 Python 对拍一致；不写、不删 |
 | `run.rs` | 结果导入（L1）与**命令/适配器模式运行**：JUnit XML 解析、`key → resultKeys → 标题启发式` join、计数规则、账本记录写入/保留清理/`artifacts` copy·reference；`RunService` 负责 argv/targets/filters/env 展开、进程组/进程树、超时与取消、有界日志尾、`run.finished` 事件、并发 `E_RUN_BUSY`；`run.status`/`run.log` 对活动运行返回内存尾、对已结束运行读账本；`run.attachment` 读取账本拷贝或 reference 目录（路径越界/大小/空名校验、mime + base64）；适配器模式的顶层/case/step 附件复制到账本；与 Python 对拍导入记录、status/log/attachment，以及命令模式**活运行**记录（归一化 id/时间戳/command 后逐字段相等） |
-| `error.rs` | `HostError`：`{code, message, data}`，错误码沿用 `E_ENGINE_CRASH / E_ENGINE_TIMEOUT / E_ENGINE_PROTOCOL / E_NO_PROVIDER`，前端 `SidecarError` 可直接复用 |
-| `src-tauri/src/host/mod.rs` | 薄命令层：`HostState`、`host_adapter_*`、`host_project_*`、`host_fs_*`、`host_edit_undo`、`host_git_status`、`host_workspace_*`；工作区事件转发到 `rpc:event` |
+| `error.rs` | `HostError`：`{code, message, data}`，错误码沿用 `E_ENGINE_CRASH / E_ENGINE_TIMEOUT / E_ENGINE_PROTOCOL / E_NO_PROVIDER`，前端 `HostError` 直接复用 |
+| `src-tauri/src/host/mod.rs` | 薄命令层：`HostState`、`host_adapter_*`、`host_project_*`、`host_fs_*`、`host_draft_*`、`host_case_*`、`host_edit_undo`、`host_git_*`、`host_workspace_*`；工作区事件转发到 `host:event` |
 
 ### 3.1 测试
 
 ```powershell
-# 宿主核心：163 个测试，包含用真实 `python -m autotest_core` 做的逐字段对拍
+# 宿主核心：245 个测试，包含用真实 `python -m autotest_core` 做的逐字段对拍
 cargo test --manifest-path desktop/host-core/Cargo.toml
 ```
 
@@ -125,14 +121,13 @@ Git 状态 / 引擎根回退 / 越界拒绝）。
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | 1（本次） | 适配器客户端 + 监督进程 + 类型化命令 | `cargo test`：假适配器握手、collect、流式批量、坏 major、崩溃、超时、噪声行 |
-| 2（完成） | 宿主接管项目配置、根与信任；`fs.*` / `edit.undo` / `git.status` 落到 Rust，legacy `rpc` 对这些方法改走宿主。**已落地**：`textio` / `paths` / `fs` / `git` / `project` / `manifest` / `trust` / `appdata` / `registry` / `state` / `edit` + 类型化命令 + `rpc` 网关 + `host::parity` 双实现对拍；读写默认走宿主。**待做**：阶段 3（`workspace.*` 投影/缓存/失效 + 前端类型化命令），之后阶段 4 删除 Python 宿主层 | `host::parity` 在真实 `python -m autotest_core` 上逐字段比较 stat / readText / list / writeText / undo（双向）/ 冲突 / 二进制 / Git / 引擎根 / 越界 |
-| 3（进行中） | 宿主接管工作区：适配器 collect → 投影/缓存/版本失效 → `workspace.*`；前端改用类型化命令。**已落地**：投影与懒加载、`watch`/`plan`、增量 `analyze(files)`、`workspace.changed`/`workspace.build` 事件、宿主核心独立 crate；**待做**：前端切类型化命令、运行账本 | 打开 `engine/` 示例项目，用例/数据/诊断/运行中心全部由宿主提供；Python sidecar 只被调用来跑适配器 |
-| 4 | 删除 Python sidecar 的 `fs/watch/git/project/workspace` 实现与 52 方法宿主协议；只保留 `engine/scripts/adapter_v2.py` 与 conformance 假适配器；文档与 PyInstaller 打包同步下线 | 仓库不再有 `python -m autotest_core` 入口；`desktop/sidecar` 只剩适配器与协议测试 |
+| 2（完成） | 宿主接管项目配置、根与信任；`fs.*` / `edit.undo` / `git.status` 落到 Rust。`textio` / `paths` / `fs` / `git` / `project` / `manifest` / `trust` / `appdata` / `registry` / `state` / `edit` + 类型化命令 + `host::parity` 双实现对拍 | `host::parity` 在真实 `python -m autotest_core` 上逐字段比较 stat / readText / list / writeText / undo（双向）/ 冲突 / 二进制 / Git / 引擎根 / 越界 |
+| 3（完成） | 宿主接管工作区：适配器 collect → 投影/缓存/版本失效 → `workspace.*`；前端类型化命令；运行账本与命令/适配器运行 | 打开 `engine/` 示例项目，用例/数据/诊断/运行中心全部由宿主提供 |
+| 4（完成） | Tauri 移除 sidecar 进程与 `rpc` 命令；前端全部走类型化命令；项目/扫描/解释器/用例/草稿链路迁到宿主；Python sidecar 仅作为 parity 测试参照 | 生产运行时只有宿主 + 引擎适配器；Tauri 无 `sidecar.rs`/`rpc`；前端无侧车调用 |
 
 阶段 3 进展：`workspace.*` 的投影、懒加载与增量分析已实现；**前端读路径已切到
 类型化命令**（`openWorkspace` / `workspaceProjection` / `workspaceDelta` /
-`dataRows` / `refreshWorkspace` / `watchStatus` 优先 `invoke("host_workspace_*")`，
-宿主没打开项目或没实现时自动回落到 legacy `rpc`）。命令清单：
+`dataRows` / `refreshWorkspace` / `watchStatus` 走 `invoke("host_workspace_*")`）。命令清单：
 `host_workspace_open/status/get/unit/rows/refresh/delta/data_rows/diagnostics/
 watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_cancel`、
 `host_run_status`、`host_run_log`、`host_run_attachment`、`host_run_list`、`host_run_latest`；并用同一个 conformance 假适配器与 Python 做逐字段对拍
@@ -152,31 +147,35 @@ watch_status/git/close/runs`、`host_run_import`、`host_run_start`、`host_run_
 `project.paths`、`project.validate`（当前项目）已由宿主回答并逐字段对拍；`host_project_open`
 已返回与 `project.open` 相同的 `{schemaVersion, project}` 形状：已有配置可重建 descriptor，
 pytest 目录自动绑定内置引擎并签信任记录，其余可写目录生成空 descriptor；不可写目录或
-内置引擎缺失时以只读方式打开，只有非法 descriptor/路径才回落 sidecar。前端
+内置引擎缺失时以只读方式打开，只有非法 descriptor/路径才返回错误。前端
 `openProject` 已优先走 `host_project_open`。
 编辑链路（`fs.writeText`、`edit.undo`、`git.diff`、`draft.*`、
 `cases.create/templates/validate`）已切到类型化命令；`cases.validate` 由宿主调用
-适配器 `validate`，`cases.create` 用引擎模板渲染后走宿主写入。legacy `rpc` 只剩
-浏览器预览的报错路径（Tauri 内不再回落）。**sidecar 进程已从 Tauri 移除**：生产运行时
-只有宿主 + 引擎适配器子进程；`desktop/sidecar` Python 包仅作为 parity 测试的参照实现保留，
-不打包、不启动。
+适配器 `validate`，`cases.create` 用引擎模板渲染后走宿主写入。**Tauri 内已无
+`rpc` 命令**：生产运行时只有宿主 + 引擎适配器子进程；`desktop/sidecar` Python 包
+仅作为 parity 测试参照保留，不打包、不启动。
 `project.scan`、`project.python.detect` 已逐字段对拍，`project.python.repair` 已由宿主实现（当前项目）。
-legacy `rpc` 的 `workspace.*` 默认仍由 Python 回答；
-`AUTOTEST_HOST_WORKSPACE=1` 供旧客户端/测试走宿主网关，前端已不依赖它。
 
 ## 5. 兼容与证据
 
 - 适配器协议不变：`docs/engine-plugin-solution.md` §4.4 的方法、参数、通知、
   超时、错误码一律照旧；`desktop/sidecar/conformance` 是共同的契约测试。
-- 前端错误对象形状不变：`{code, message, data?}`，现有 `SidecarError` 继续可用。
-- 旧通道保留到阶段 3 结束：`rpc` 命令仍可用，避免一次性大爆炸。
+- 前端错误对象形状不变：`{code, message, data?}`，统一由 `HostError` 承载。
+- 通知事件通道：`host:event`（`workspace.changed` / `workspace.build` / `run.*`）。
 
-## 6. 删除清单（阶段 4 完成后）
+## 6. 阶段 4 删除结果
 
-- `desktop/sidecar/autotest_core/*`（协议/方法/服务/工作区/引擎注册表）
-- `desktop/sidecar/build.ps1` / `build.sh` 的 PyInstaller 打包
-- `src-tauri/src/sidecar.rs` 与 `AUTOTEST_CORE_*` 启动路径
-- `docs/sidecar-protocol.md` 改为「历史契约」，现行契约由本文件 + 适配器协议承担
+已删除：
+
+- `src-tauri/src/sidecar.rs`、`SidecarState`、`rpc`/`sidecar_status`/`sidecar_restart`
+- 前端 `rpc`/`sidecarCaller`/sidecar 状态流与 `Sidecar*` 命名
+- 生产启动路径中的 `AUTOTEST_CORE_*` / `python -m autotest_core`
+
+保留（仅测试参照，不打包）：
+
+- `desktop/sidecar/autotest_core/*`：host-core parity 测试用 Python 对照实现
+- `desktop/sidecar/conformance`：适配器契约测试
+- `docs/sidecar-protocol.md`：历史/测试契约说明
 
 ## 7. 非目标
 
