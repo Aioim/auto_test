@@ -1730,8 +1730,8 @@ impl Workspace {
                 "引擎未受信任，不能丢弃草稿",
             ));
         }
-        let cleared = super::draft::DraftStore::new(&self.project.app_data)
-            .clear(&self.project_id(), path);
+        let cleared =
+            super::draft::DraftStore::new(&self.project.app_data).clear(&self.project_id(), path);
         Ok(json!({ "cleared": cleared }))
     }
 
@@ -3391,9 +3391,8 @@ authoring:
             .join("..")
             .join("..")
             .join("engine");
-        let host = Arc::new(
-            HostProject::open(&project, &app_data, &[engine]).expect("open project"),
-        );
+        let host =
+            Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
         let workspace = Workspace::new(host, None);
         let templates = workspace.case_templates();
         assert_eq!(templates["create"], true, "{templates}");
@@ -3402,8 +3401,9 @@ authoring:
             .as_array()
             .expect("templates")
             .iter()
-            .any(|template| template["id"] == "pytest-case"
-                && template["roots"][0]["id"] == "tests"));
+            .any(
+                |template| template["id"] == "pytest-case" && template["roots"][0]["id"] == "tests"
+            ));
         let _ = std::fs::remove_dir_all(&base);
     }
 

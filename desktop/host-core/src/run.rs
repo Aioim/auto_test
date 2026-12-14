@@ -29,8 +29,8 @@ const LOG_TAIL_CHARS: usize = 64 * 1024;
 
 #[path = "run_attachments.rs"]
 mod run_attachments;
-pub(crate) use run_attachments::{copy_attachments, copy_case_attachments};
 pub use run_attachments::run_attachment;
+pub(crate) use run_attachments::{copy_attachments, copy_case_attachments};
 
 #[path = "run_command.rs"]
 mod run_command;
@@ -39,17 +39,15 @@ pub(crate) use run_command::{pathext, run_error};
 
 #[path = "run_storage.rs"]
 mod run_storage;
-pub use run_storage::{run_log, run_record_path, run_status};
 pub(crate) use run_storage::ui_status;
-use run_storage::{
-    artifacts_info, engine_dir, new_run_id, prune, to_posix, write_run,
-};
+use run_storage::{artifacts_info, engine_dir, new_run_id, prune, to_posix, write_run};
+pub use run_storage::{run_log, run_record_path, run_status};
 
 #[path = "run_results.rs"]
 mod run_results;
+use run_results::aggregate_cases;
 pub use run_results::import_results;
 pub(crate) use run_results::{join_results, parse_junit, results_counts};
-use run_results::aggregate_cases;
 
 #[derive(Clone)]
 enum JobState {
@@ -175,14 +173,7 @@ impl RunService {
             .unwrap_or(1800)
             .clamp(1, 7200);
         if self.manifest.execution.mode == "adapter" {
-            return self.start_adapter(
-                params,
-                targets,
-                filters,
-                env_label,
-                label,
-                timeout_sec,
-            );
+            return self.start_adapter(params, targets, filters, env_label, label, timeout_sec);
         }
         let plan = build_plan(
             &self.manifest,
@@ -315,9 +306,9 @@ impl RunService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let Some(job) = active.filter(|job| job.run_id == run_id) else {
-            return self.status(run_id).or_else(|_| {
-                Err(run_error("E_RUN_NOT_FOUND", "运行不存在"))
-            });
+            return self
+                .status(run_id)
+                .or_else(|_| Err(run_error("E_RUN_NOT_FOUND", "运行不存在")));
         };
         let running = matches!(
             &*job
@@ -348,10 +339,7 @@ impl RunService {
         timeout_sec: u64,
     ) -> Result<Value, HostError> {
         let Some(supervisor) = self.adapter.clone() else {
-            return Err(run_error(
-                "E_ENGINE_UNAVAILABLE",
-                "没有可用的适配器进程",
-            ));
+            return Err(run_error("E_ENGINE_UNAVAILABLE", "没有可用的适配器进程"));
         };
         self.ensure_idle()?;
         let run_id = new_run_id();
@@ -629,7 +617,11 @@ impl AdapterWorker {
     }
 
     fn record(&self, outcome: &Value) -> Result<Value, HostError> {
-        let state = match outcome.get("state").and_then(Value::as_str).unwrap_or("failed") {
+        let state = match outcome
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("failed")
+        {
             "passed" => "succeeded",
             "failed" | "error" => "failed",
             "canceled" => "canceled",
@@ -649,7 +641,13 @@ impl AdapterWorker {
         let mut counts = Map::new();
         let source_counts = outcome.get("counts").cloned().unwrap_or(json!({}));
         for key in [
-            "passed", "failed", "skipped", "broken", "error", "unknown", "unmatched",
+            "passed",
+            "failed",
+            "skipped",
+            "broken",
+            "error",
+            "unknown",
+            "unmatched",
         ] {
             let value = source_counts.get(key).and_then(Value::as_i64).unwrap_or(0);
             counts.insert(key.into(), json!(value));
@@ -662,7 +660,13 @@ impl AdapterWorker {
         let unmatched: Vec<Value> = outcome
             .get("unmatched")
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter(|item| item.is_object()).cloned().collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item.is_object())
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         let finished_at = now_iso8601_ms();
         let mut record = Map::new();
@@ -689,7 +693,10 @@ impl AdapterWorker {
         record.insert("finishedAt".into(), json!(finished_at));
         record.insert(
             "durationMs".into(),
-            json!(outcome.get("durationMs").and_then(Value::as_u64).unwrap_or(0)),
+            json!(outcome
+                .get("durationMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)),
         );
         record.insert("state".into(), json!(state));
         record.insert("mode".into(), json!("adapter"));
@@ -742,7 +749,12 @@ impl AdapterWorker {
                 spec.max_bytes,
             );
         } else {
-            prune(&self.app_data, &self.manifest.id, 50, 2 * 1024 * 1024 * 1024);
+            prune(
+                &self.app_data,
+                &self.manifest.id,
+                50,
+                2 * 1024 * 1024 * 1024,
+            );
         }
         Ok(record)
     }
@@ -823,9 +835,7 @@ impl Worker {
                 .results
                 .as_ref()
                 .map(|spec| spec.join.clone())
-                .unwrap_or_else(|| {
-                    vec!["key".into(), "resultKeys".into(), "title".into()]
-                });
+                .unwrap_or_else(|| vec!["key".into(), "resultKeys".into(), "title".into()]);
             let join = join_results(&self.cases, &entries, &order);
             let results = self
                 .manifest
@@ -862,7 +872,8 @@ impl Worker {
             record.insert("mode".into(), json!(self.manifest.execution.mode));
             let mut record = Value::Object(record);
             if !tail_text.is_empty() {
-                if let Some(log) = write_run_log(&self.app_data, &self.manifest.id, &self.run_id, &tail_text)
+                if let Some(log) =
+                    write_run_log(&self.app_data, &self.manifest.id, &self.run_id, &tail_text)
                 {
                     record["log"] = json!(log);
                 }
@@ -870,25 +881,16 @@ impl Worker {
             let spec = self.manifest.execution.results.as_ref();
             if let Some(spec) = spec {
                 if let Some(dir) = self.results_dir.as_ref() {
-                    if let Some(info) = artifacts_info(
-                        &self.app_data,
-                        &self.manifest.id,
-                        &self.run_id,
-                        &dir,
-                        spec,
-                    ) {
+                    if let Some(info) =
+                        artifacts_info(&self.app_data, &self.manifest.id, &self.run_id, &dir, spec)
+                    {
                         record["artifacts"] = info;
                     }
                 }
             }
             let status = ui_status(&record);
             record["status"] = json!(status);
-            write_run(
-                &self.app_data,
-                &self.manifest.id,
-                &self.run_id,
-                &record,
-            )?;
+            write_run(&self.app_data, &self.manifest.id, &self.run_id, &record)?;
             prune(
                 &self.app_data,
                 &self.manifest.id,
@@ -945,7 +947,9 @@ fn read_lines<T: std::io::Read + Send + 'static>(
     Some(std::thread::spawn(move || {
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
             counter.fetch_add(1, Ordering::SeqCst);
-            let mut lines = lines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lines = lines
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if lines.len() == LOG_TAIL_LINES {
                 lines.pop_front();
             }
@@ -955,7 +959,9 @@ fn read_lines<T: std::io::Read + Send + 'static>(
 }
 
 fn tail_of(lines: &Arc<Mutex<std::collections::VecDeque<String>>>, limit: usize) -> Vec<Value> {
-    let lines = lines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let lines = lines
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     lines
         .iter()
         .rev()
@@ -966,7 +972,9 @@ fn tail_of(lines: &Arc<Mutex<std::collections::VecDeque<String>>>, limit: usize)
 }
 
 fn tail_text(lines: &Arc<Mutex<std::collections::VecDeque<String>>>) -> String {
-    let lines = lines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let lines = lines
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let text = lines.iter().cloned().collect::<Vec<_>>().join("\n");
     if text.chars().count() <= LOG_TAIL_CHARS {
         text

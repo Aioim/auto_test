@@ -61,8 +61,7 @@ impl HostProject {
             let detected = super::autobind::detect_pytest_roots(project_root);
             let engine_id = match &detected {
                 Some(_) => {
-                    let Some(engine_root) =
-                        super::appdata::builtin_engine_root(builtin_candidates)
+                    let Some(engine_root) = super::appdata::builtin_engine_root(builtin_candidates)
                     else {
                         return Self::open_read_only(project_root, app_data);
                     };
@@ -129,8 +128,8 @@ impl HostProject {
             engine_id: None,
             roots: Vec::new(),
         };
-        let policy = PathPolicy::build(&root, None, &[], &[])
-            .map_err(|error| error.to_host_error())?;
+        let policy =
+            PathPolicy::build(&root, None, &[], &[]).map_err(|error| error.to_host_error())?;
         Ok(Self {
             root: root.clone(),
             file,
@@ -498,8 +497,9 @@ mod tests {
         let base = temp_dir("no-config");
         let root = base.join("project");
         std::fs::create_dir_all(&root).expect("project");
-        let host = HostProject::open_or_materialize(&root, &base.join("appdata"), &[builtin_engine()])
-            .expect("read-only open");
+        let host =
+            HostProject::open_or_materialize(&root, &base.join("appdata"), &[builtin_engine()])
+                .expect("read-only open");
         assert!(host.engine.is_none());
         assert!(host.file.roots.is_empty());
         assert!(crate::project::project_file_path(&root).is_file());

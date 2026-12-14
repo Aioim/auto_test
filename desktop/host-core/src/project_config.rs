@@ -167,7 +167,9 @@ impl ProjectConfigStore {
         let previous = self.entries.get(&key);
         let python = match python.0 {
             None => previous.and_then(|config| config.python.clone()),
-            Some(value) => value.map(|path| path.trim().to_string()).filter(|path| !path.is_empty()),
+            Some(value) => value
+                .map(|path| path.trim().to_string())
+                .filter(|path| !path.is_empty()),
         };
         let config = ProjectConfig {
             root: canonicalize_lenient(root).unwrap_or_else(|_| root.to_path_buf()),

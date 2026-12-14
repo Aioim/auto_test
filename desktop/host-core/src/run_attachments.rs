@@ -32,9 +32,8 @@ fn read_within(base: &Path, name: &str) -> Result<Vec<u8>, HostError> {
     let relative = safe_relative(name)?;
     let base = canonicalize_lenient(base)
         .map_err(|error| attachment_error("E_IO", format!("附件目录无法解析：{error}")))?;
-    let target = canonicalize_lenient(&base.join(&relative)).map_err(|_| {
-        attachment_error("E_NOT_FOUND", format!("附件不存在：{name}"))
-    })?;
+    let target = canonicalize_lenient(&base.join(&relative))
+        .map_err(|_| attachment_error("E_NOT_FOUND", format!("附件不存在：{name}")))?;
     if !target.starts_with(&base) {
         return Err(attachment_error("E_OUTSIDE_ROOT", "附件路径越界"));
     }
@@ -47,7 +46,12 @@ fn read_within(base: &Path, name: &str) -> Result<Vec<u8>, HostError> {
         .map_err(|error| attachment_error("E_IO", format!("附件读取失败：{error}")))
 }
 
-fn read_artifact_file(app_data: &Path, engine_id: &str, run_id: &str, name: &str) -> Result<Vec<u8>, HostError> {
+fn read_artifact_file(
+    app_data: &Path,
+    engine_id: &str,
+    run_id: &str,
+    name: &str,
+) -> Result<Vec<u8>, HostError> {
     let base = engine_dir(app_data, engine_id)
         .join("artifacts")
         .join(run_id);
@@ -98,7 +102,9 @@ fn write_artifact(
     let relative = name.replace('\\', "/");
     let relative = relative.trim_start_matches('/');
     if relative.is_empty()
-        || relative.split('/').any(|part| part == ".." || part.is_empty())
+        || relative
+            .split('/')
+            .any(|part| part == ".." || part.is_empty())
     {
         return None;
     }
@@ -191,14 +197,7 @@ fn copy_step_attachments(
             ));
         }
         if let Some(nested) = step.get_mut("steps").and_then(Value::as_array_mut) {
-            copy_step_attachments(
-                app_data,
-                engine_id,
-                run_id,
-                project_root,
-                nested,
-                depth + 1,
-            );
+            copy_step_attachments(app_data, engine_id, run_id, project_root, nested, depth + 1);
         }
     }
 }
@@ -221,14 +220,7 @@ pub(crate) fn copy_case_attachments(
             ));
         }
         if let Some(steps) = case.get_mut("steps").and_then(Value::as_array_mut) {
-            copy_step_attachments(
-                app_data,
-                engine_id,
-                run_id,
-                project_root,
-                steps,
-                0,
-            );
+            copy_step_attachments(app_data, engine_id, run_id, project_root, steps, 0);
         }
     }
 }

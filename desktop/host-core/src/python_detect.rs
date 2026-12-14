@@ -54,7 +54,11 @@ fn which_python() -> Option<PathBuf> {
     None
 }
 
-fn candidates(project_root: &Path, engine_root: Option<&Path>, configured: Option<&str>) -> Vec<Candidate> {
+fn candidates(
+    project_root: &Path,
+    engine_root: Option<&Path>,
+    configured: Option<&str>,
+) -> Vec<Candidate> {
     let mut found = Vec::new();
     if let Some(configured) = configured.filter(|value| !value.trim().is_empty()) {
         found.push(Candidate {
@@ -186,9 +190,16 @@ fn probe(candidate: &Candidate) -> Value {
         }
     };
     let text = String::from_utf8_lossy(&output.stdout);
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
     let version = lines.first().map(|line| line.to_string());
-    let pytest = lines.get(1).filter(|line| **line != "-").map(|line| line.to_string());
+    let pytest = lines
+        .get(1)
+        .filter(|line| **line != "-")
+        .map(|line| line.to_string());
     let ok = output.status.success() && version.is_some();
     json!({
         "path": candidate.path.to_string_lossy(),
@@ -205,11 +216,7 @@ fn probe(candidate: &Candidate) -> Value {
 }
 
 /// `{configured, effective, candidates}` for one project.
-pub fn detect(
-    project_root: &Path,
-    engine_root: Option<&Path>,
-    configured: Option<&str>,
-) -> Value {
+pub fn detect(project_root: &Path, engine_root: Option<&Path>, configured: Option<&str>) -> Value {
     let found = candidates(project_root, engine_root, configured);
     let effective = found
         .first()

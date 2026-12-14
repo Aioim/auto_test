@@ -46,15 +46,26 @@ pub(super) fn engine_dir(app_data: &Path, engine_id: &str) -> PathBuf {
     Ledger::new(app_data, engine_id).root().join(engine_id)
 }
 
-pub(super) fn write_run(app_data: &Path, engine_id: &str, run_id: &str, run: &Value) -> Result<(), HostError> {
+pub(super) fn write_run(
+    app_data: &Path,
+    engine_id: &str,
+    run_id: &str,
+    run: &Value,
+) -> Result<(), HostError> {
     let directory = engine_dir(app_data, engine_id);
     std::fs::create_dir_all(&directory).map_err(|error| {
-        HostError::io(format!("无法创建账本目录：{}（{error}）", directory.display()))
+        HostError::io(format!(
+            "无法创建账本目录：{}（{error}）",
+            directory.display()
+        ))
     })?;
     let text = serde_json::to_string_pretty(run)
         .map_err(|error| HostError::io(format!("运行记录无法序列化：{error}")))?;
-    atomic_write(&directory.join(format!("{run_id}.json")), format!("{text}\n").as_bytes())
-        .map_err(|error| HostError::io(format!("写入运行记录失败：{error}")))
+    atomic_write(
+        &directory.join(format!("{run_id}.json")),
+        format!("{text}\n").as_bytes(),
+    )
+    .map_err(|error| HostError::io(format!("写入运行记录失败：{error}")))
 }
 
 pub(super) fn artifacts_info(
@@ -170,7 +181,11 @@ pub(super) fn prune(app_data: &Path, engine_id: &str, max_runs: u64, max_bytes: 
     let mut runs: Vec<(String, String, u64, u64, PathBuf)> = Vec::new();
     for item in reader.filter_map(Result::ok) {
         let path = item.path();
-        if !path.extension().map(|extension| extension == "json").unwrap_or(false) {
+        if !path
+            .extension()
+            .map(|extension| extension == "json")
+            .unwrap_or(false)
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -179,7 +194,11 @@ pub(super) fn prune(app_data: &Path, engine_id: &str, max_runs: u64, max_bytes: 
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
-        let id = value.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let started = value
             .get("startedAt")
             .and_then(Value::as_str)
@@ -193,7 +212,10 @@ pub(super) fn prune(app_data: &Path, engine_id: &str, max_runs: u64, max_bytes: 
     runs.sort_by(|left, right| {
         (left.0.as_str(), left.1.as_str()).cmp(&(right.0.as_str(), right.1.as_str()))
     });
-    let mut total: u64 = runs.iter().map(|(_, _, size, artifacts, _)| size + artifacts).sum();
+    let mut total: u64 = runs
+        .iter()
+        .map(|(_, _, size, artifacts, _)| size + artifacts)
+        .sum();
     while (runs.len() as u64 > max_runs.max(1) || total > max_bytes) && runs.len() > 1 {
         let (_, id, size, artifacts, path) = runs.remove(0);
         let _ = std::fs::remove_file(path);
@@ -226,7 +248,10 @@ fn tree_size(directory: &Path) -> u64 {
 
 /// Public helper for tests: the ledger file of a run.
 pub fn run_record_path(app_data: &Path, engine_id: &str, run_id: &str) -> PathBuf {
-    Ledger::new(app_data, engine_id).root().join(engine_id).join(format!("{run_id}.json"))
+    Ledger::new(app_data, engine_id)
+        .root()
+        .join(engine_id)
+        .join(format!("{run_id}.json"))
 }
 
 pub(crate) fn ui_status(run: &Value) -> &'static str {
@@ -296,4 +321,3 @@ pub fn run_log(app_data: &Path, engine_id: &str, run_id: &str) -> Option<Value> 
         "chars": text.chars().count(),
     }))
 }
-

@@ -217,7 +217,10 @@ mod tests {
         let mut state = SessionState::load(&state_path);
         state.remember_project(&project, "project");
         state.remember_project(&project, "project");
-        assert_eq!(state.current(), Some(project.canonicalize().unwrap().to_string_lossy().as_ref()));
+        assert_eq!(
+            state.current(),
+            Some(project.canonicalize().unwrap().to_string_lossy().as_ref())
+        );
         assert_eq!(state.recent().len(), 1);
         let reloaded = SessionState::load(&state_path);
         assert_eq!(reloaded.recent().len(), 1);
@@ -230,7 +233,10 @@ mod tests {
         let base = temp_dir("corrupt");
         std::fs::write(base.join("state.json"), "{oops").expect("corrupt");
         let state = SessionState::load(base.join("state.json"));
-        assert!(state.describe()["warning"].as_str().unwrap().contains("读取 sidecar 状态失败"));
+        assert!(state.describe()["warning"]
+            .as_str()
+            .unwrap()
+            .contains("读取 sidecar 状态失败"));
         assert!(state.recent().is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }

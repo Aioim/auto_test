@@ -40,7 +40,9 @@ fn which(name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() || name.contains('/') || name.contains('\\') {
         if path.is_file() {
-            return Some(crate::paths::canonicalize_lenient(path).unwrap_or_else(|_| path.to_path_buf()));
+            return Some(
+                crate::paths::canonicalize_lenient(path).unwrap_or_else(|_| path.to_path_buf()),
+            );
         }
     }
     let Some(path_env) = std::env::var_os("PATH") else {
@@ -49,9 +51,7 @@ fn which(name: &str) -> Option<PathBuf> {
     for directory in std::env::split_paths(&path_env) {
         let candidate = directory.join(name);
         if candidate.is_file() {
-            return Some(
-                crate::paths::canonicalize_lenient(&candidate).unwrap_or(candidate),
-            );
+            return Some(crate::paths::canonicalize_lenient(&candidate).unwrap_or(candidate));
         }
         #[cfg(windows)]
         {
@@ -235,24 +235,16 @@ fn check_one(tool: &super::manifest::ToolProbe, python: &str, timeout: Duration)
     ToolCheck {
         name: tool.name.clone(),
         ok: true,
-        message: format!(
-            "{} {}",
-            tool.name,
-            version.as_deref().unwrap_or("")
-        )
-        .trim()
-        .to_string(),
+        message: format!("{} {}", tool.name, version.as_deref().unwrap_or(""))
+            .trim()
+            .to_string(),
         detail: Some(found.to_string_lossy().into_owned()),
         version,
     }
 }
 
 /// Probe every declared tool; `{python}` is resolved before the probe runs.
-pub fn check_tools(
-    manifest: &EngineManifest,
-    python: &str,
-    timeout: Duration,
-) -> Vec<ToolCheck> {
+pub fn check_tools(manifest: &EngineManifest, python: &str, timeout: Duration) -> Vec<ToolCheck> {
     manifest
         .runtime
         .tools
@@ -311,7 +303,11 @@ authoring:
         );
         let checks = check_tools(&manifest, "python", Duration::from_secs(8));
         assert!(!checks[0].ok);
-        assert!(checks[0].message.contains("退出码 2"), "{}", checks[0].message);
+        assert!(
+            checks[0].message.contains("退出码 2"),
+            "{}",
+            checks[0].message
+        );
     }
 
     #[test]
@@ -324,6 +320,10 @@ authoring:
         );
         let checks = check_tools(&manifest, "python", Duration::from_secs(8));
         assert!(!checks[0].ok);
-        assert!(checks[0].message.contains("2.7 < 3.10"), "{}", checks[0].message);
+        assert!(
+            checks[0].message.contains("2.7 < 3.10"),
+            "{}",
+            checks[0].message
+        );
     }
 }

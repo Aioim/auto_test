@@ -312,10 +312,7 @@ pub(super) fn build_plan(
     if !cwd.starts_with(&root) {
         return Err(run_error("E_OUTSIDE_ROOT", "execution.cwd 超出项目根"));
     }
-    let results_dir = execution
-        .results
-        .as_ref()
-        .map(|spec| root.join(&spec.dir));
+    let results_dir = execution.results.as_ref().map(|spec| root.join(&spec.dir));
     if results_dir.is_none()
         && execution
             .argv
@@ -477,11 +474,7 @@ pub(super) fn build_plan(
     if let Some(env_label) = env_label.filter(|label| !label.is_empty()) {
         dynamic.push(env_label.to_string());
         for item in &execution.env_argv {
-            argv.push(render(
-                item,
-                &[("value", env_label)],
-                "execution.env.argv",
-            )?);
+            argv.push(render(item, &[("value", env_label)], "execution.env.argv")?);
         }
     }
     if argv.is_empty() {

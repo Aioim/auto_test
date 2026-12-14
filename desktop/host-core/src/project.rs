@@ -493,11 +493,8 @@ pub fn validate_roots(roots: &[ProjectRoot]) -> Result<Vec<ProjectRoot>, Project
                 Some(&format!("roots[{index}].kind")),
             ));
         }
-        let normalized_path = normalize_root_path(
-            Some(&root.path),
-            &format!("roots[{index}].path"),
-            path,
-        )?;
+        let normalized_path =
+            normalize_root_path(Some(&root.path), &format!("roots[{index}].path"), path)?;
         normalized.push(ProjectRoot {
             id: root.id.clone(),
             kind: root.kind.clone(),

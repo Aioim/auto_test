@@ -252,7 +252,10 @@ mod tests {
         std::fs::write(base.join("pytest.ini"), "[pytest]\naddopts = -q\n").expect("ini");
         std::fs::write(base.join("setup.cfg"), "[tool:pytest]\naddopts = -x\n").expect("cfg");
         let config = read_pytest_config(&base).expect("config");
-        assert_eq!(config.path.file_name().and_then(|name| name.to_str()), Some("pytest.ini"));
+        assert_eq!(
+            config.path.file_name().and_then(|name| name.to_str()),
+            Some("pytest.ini")
+        );
         assert_eq!(config.addopts, "-q");
         let _ = std::fs::remove_dir_all(&base);
     }

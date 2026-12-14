@@ -108,11 +108,18 @@ fn root_id(path: &str, fallback: &str) -> String {
             }
         })
         .collect();
-    cleaned = cleaned.trim_matches(|character| matches!(character, '-' | '.' | '_')).to_string();
+    cleaned = cleaned
+        .trim_matches(|character| matches!(character, '-' | '.' | '_'))
+        .to_string();
     if cleaned.is_empty() {
         return fallback.to_string();
     }
-    if !cleaned.chars().next().map(char::is_alphabetic).unwrap_or(false) {
+    if !cleaned
+        .chars()
+        .next()
+        .map(char::is_alphabetic)
+        .unwrap_or(false)
+    {
         cleaned = format!("root-{cleaned}");
     }
     if cleaned == "engine" {
@@ -217,8 +224,12 @@ mod tests {
         std::fs::write(base.join("tests").join("api").join("test_users.py"), "").expect("test");
         std::fs::create_dir_all(base.join("test_data")).expect("data");
         let roots = detect_pytest_roots(&base).expect("pytest roots");
-        assert!(roots.iter().any(|root| root.kind == "testCase" && root.path == "tests"));
-        assert!(roots.iter().any(|root| root.kind == "testData" && root.path == "test_data"));
+        assert!(roots
+            .iter()
+            .any(|root| root.kind == "testCase" && root.path == "tests"));
+        assert!(roots
+            .iter()
+            .any(|root| root.kind == "testData" && root.path == "test_data"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

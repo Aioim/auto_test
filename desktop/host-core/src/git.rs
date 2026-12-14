@@ -122,7 +122,11 @@ pub fn status(root: &Path) -> Value {
 /// untracked files).
 pub fn diff(root: &Path, path: Option<&str>) -> Value {
     let status = status(root);
-    if !status.get("available").and_then(Value::as_bool).unwrap_or(false) {
+    if !status
+        .get("available")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         return json!({
             "available": false,
             "reason": status.get("reason").cloned().unwrap_or(Value::Null),

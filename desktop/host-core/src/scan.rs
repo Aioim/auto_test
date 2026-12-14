@@ -764,12 +764,8 @@ pub fn scan_project(
                                     "引擎清单 id={} 与项目声明 {engine_id} 不一致",
                                     loaded.id
                                 )),
-                                Err(error) => {
-                                    warnings.push(format!(
-                                        "项目内的引擎清单无法加载：{}",
-                                        error.message
-                                    ))
-                                }
+                                Err(error) => warnings
+                                    .push(format!("项目内的引擎清单无法加载：{}", error.message)),
                             }
                         }
                     }
@@ -782,12 +778,22 @@ pub fn scan_project(
         .as_ref()
         .map(|manifest| manifest.language.test_patterns.clone())
         .filter(|patterns| !patterns.is_empty())
-        .unwrap_or_else(|| GENERIC_TEST_PATTERNS.iter().map(|p| p.to_string()).collect());
+        .unwrap_or_else(|| {
+            GENERIC_TEST_PATTERNS
+                .iter()
+                .map(|p| p.to_string())
+                .collect()
+        });
     let data_patterns: Vec<String> = manifest
         .as_ref()
         .map(|manifest| manifest.language.data_patterns.clone())
         .filter(|patterns| !patterns.is_empty())
-        .unwrap_or_else(|| GENERIC_DATA_PATTERNS.iter().map(|p| p.to_string()).collect());
+        .unwrap_or_else(|| {
+            GENERIC_DATA_PATTERNS
+                .iter()
+                .map(|p| p.to_string())
+                .collect()
+        });
     let mut result = scan_tree(
         root,
         &test_patterns,

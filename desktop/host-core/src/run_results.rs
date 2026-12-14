@@ -104,7 +104,11 @@ fn collect_xml(directory: &Path, files: &mut Vec<PathBuf>) {
             continue;
         };
         if file_type.is_dir() {
-            if path.file_name().map(|name| name != "__pycache__").unwrap_or(false) {
+            if path
+                .file_name()
+                .map(|name| name != "__pycache__")
+                .unwrap_or(false)
+            {
                 collect_xml(&path, files);
             }
         } else if path
@@ -229,7 +233,9 @@ fn parse_document(input: &str) -> Result<Vec<Value>, HostError> {
 }
 
 fn find_after(input: &str, from: usize, needle: &str) -> Option<usize> {
-    input[from..].find(needle).map(|index| from + index + needle.len())
+    input[from..]
+        .find(needle)
+        .map(|index| from + index + needle.len())
 }
 
 fn close_frame(frame: Frame, frames: &mut [Frame], results: &mut Vec<Value>) {
@@ -345,7 +351,11 @@ fn parse_attrs(raw: &str) -> HashMap<String, String> {
         };
         let key = rest[..eq].trim().to_string();
         rest = rest[eq + 1..].trim_start();
-        let Some(quote) = rest.chars().next().filter(|value| *value == '"' || *value == '\'') else {
+        let Some(quote) = rest
+            .chars()
+            .next()
+            .filter(|value| *value == '"' || *value == '\'')
+        else {
             break;
         };
         let after = &rest[quote.len_utf8()..];
@@ -381,7 +391,9 @@ fn decode_entities(raw: &str) -> String {
             "quot" => Some('"'),
             "apos" => Some('\''),
             other if other.starts_with("#x") || other.starts_with("#X") => {
-                u32::from_str_radix(&other[2..], 16).ok().and_then(char::from_u32)
+                u32::from_str_radix(&other[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
             }
             other if other.starts_with('#') => {
                 other[1..].parse::<u32>().ok().and_then(char::from_u32)
@@ -438,8 +450,7 @@ fn strip_param_suffix(text: &str) -> String {
 }
 
 pub(crate) fn join_results(cases: &[Value], entries: &[Value], order: &[String]) -> JoinResult {
-    let allowed: std::collections::HashSet<&str> =
-        order.iter().map(String::as_str).collect();
+    let allowed: std::collections::HashSet<&str> = order.iter().map(String::as_str).collect();
     let mut by_key: HashMap<String, &Value> = HashMap::new();
     let mut alias_index: HashMap<String, &Value> = HashMap::new();
     let mut title_index: HashMap<(String, String), Vec<&Value>> = HashMap::new();
@@ -512,8 +523,15 @@ pub(crate) fn join_results(cases: &[Value], entries: &[Value], order: &[String])
             None => unmatched.push(unmatched_entry(entry)),
             Some(case) => {
                 let case_key = case.get("key").and_then(Value::as_str).unwrap_or("");
-                let status = entry.get("status").and_then(Value::as_str).unwrap_or("unknown");
-                let status = if STATUSES.contains(&status) { status } else { "unknown" };
+                let status = entry
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let status = if STATUSES.contains(&status) {
+                    status
+                } else {
+                    "unknown"
+                };
                 matched.push(json!({
                     "key": case_key,
                     "title": entry
@@ -538,7 +556,10 @@ pub(crate) fn join_results(cases: &[Value], entries: &[Value], order: &[String])
 
 fn unmatched_entry(entry: &Value) -> Value {
     let mut value = Map::new();
-    value.insert("resultKeys".into(), entry.get("resultKeys").cloned().unwrap_or(json!([])));
+    value.insert(
+        "resultKeys".into(),
+        entry.get("resultKeys").cloned().unwrap_or(json!([])),
+    );
     value.insert(
         "title".into(),
         json!(entry
@@ -551,7 +572,10 @@ fn unmatched_entry(entry: &Value) -> Value {
     }
     value.insert(
         "status".into(),
-        json!(entry.get("status").and_then(Value::as_str).unwrap_or("unknown")),
+        json!(entry
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")),
     );
     value.insert(
         "durationMs".into(),
@@ -647,7 +671,10 @@ pub(crate) fn results_counts(entries: &[Value], join: &JoinResult) -> Value {
     }
     counts.insert("unmatched".into(), json!(join.unmatched.len()));
     for entry in &join.matched {
-        let status = entry.get("status").and_then(Value::as_str).unwrap_or("unknown");
+        let status = entry
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
         if COUNTERS.contains(&status) {
             let current = counts.get(status).and_then(Value::as_i64).unwrap_or(0);
             counts.insert(status.into(), json!(current + 1));
@@ -680,10 +707,7 @@ pub(crate) fn aggregate_cases(cases: &[Value], join: &JoinResult) -> Value {
                 item.insert("key".into(), json!(key));
                 item.insert(
                     "title".into(),
-                    json!(entry
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&key)),
+                    json!(entry.get("title").and_then(Value::as_str).unwrap_or(&key)),
                 );
                 item.insert("status".into(), json!(status));
                 item.insert(
@@ -698,7 +722,10 @@ pub(crate) fn aggregate_cases(cases: &[Value], join: &JoinResult) -> Value {
                         .unwrap_or("none")),
                 );
                 for field in ["message", "stdout", "trace"] {
-                    item.insert(field.into(), entry.get(field).cloned().unwrap_or(Value::Null));
+                    item.insert(
+                        field.into(),
+                        entry.get(field).cloned().unwrap_or(Value::Null),
+                    );
                 }
                 item.insert("steps".into(), json!([]));
                 item.insert("attachments".into(), json!([]));

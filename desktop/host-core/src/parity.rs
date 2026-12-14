@@ -687,9 +687,7 @@ fn host_matches_the_sidecar_for_fs_and_git() {
     assert_eq!(py_files, host_files, "git status files");
 
     let py_diff = sidecar.result("git.diff", json!({ "path": "tests/a.py" }));
-    let host_diff = host
-        .git_diff(None, "tests/a.py")
-        .expect("host git diff");
+    let host_diff = host.git_diff(None, "tests/a.py").expect("host git diff");
     assert_eq!(py_diff, host_diff, "git.diff");
 }
 

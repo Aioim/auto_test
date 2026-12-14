@@ -63,9 +63,8 @@ impl DraftStore {
                 HostError::new("E_EDIT_FAILED", format!("创建草稿目录失败：{error}"))
             })?;
         }
-        super::fs::atomic_write(&target, record.to_string().as_bytes()).map_err(|error| {
-            HostError::new("E_EDIT_FAILED", format!("写入草稿失败：{error}"))
-        })?;
+        super::fs::atomic_write(&target, record.to_string().as_bytes())
+            .map_err(|error| HostError::new("E_EDIT_FAILED", format!("写入草稿失败：{error}")))?;
         self.prune(project_id);
         Ok(without_text(&record))
     }
@@ -122,7 +121,11 @@ impl DraftStore {
             .filter_map(Result::ok)
             .filter_map(|entry| {
                 let path = entry.path();
-                if path.extension().map(|extension| extension == "json").unwrap_or(false) {
+                if path
+                    .extension()
+                    .map(|extension| extension == "json")
+                    .unwrap_or(false)
+                {
                     let modified = entry.metadata().ok()?.modified().ok()?;
                     Some((modified, path))
                 } else {
@@ -163,11 +166,9 @@ fn sha1_hex(bytes: &[u8]) -> String {
             words[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for index in 16..80 {
-            words[index] = (words[index - 3]
-                ^ words[index - 8]
-                ^ words[index - 14]
-                ^ words[index - 16])
-                .rotate_left(1);
+            words[index] =
+                (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
+                    .rotate_left(1);
         }
         let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
         for (index, word) in words.iter().enumerate() {
