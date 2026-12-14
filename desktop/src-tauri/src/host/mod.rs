@@ -101,11 +101,28 @@ impl HostState {
         builtin_candidates: &[PathBuf],
     ) -> Result<Value, HostError> {
         let app_data = appdata::default_app_data();
-        let project = Arc::new(HostProject::open_or_materialize(
+        let mut project = HostProject::open_or_materialize(
             Path::new(path),
             &app_data,
             builtin_candidates,
-        )?);
+        )?;
+        // The bundled engine is app code: mirror the sidecar's `ensure_bundled`
+        // and sign its trust record so a fresh app-data directory can edit/run.
+        if let Some(manifest) = project.engine.as_ref() {
+            if manifest.id == "builtin-pytest" && !project.trust.ok {
+                let trust = autotest_host_core::trust::EngineTrust::new(&app_data);
+                let _ = trust.trust(
+                    manifest,
+                    autotest_host_core::trust::TrustScope::Installed,
+                    "bundled",
+                );
+                project.trust = trust.check(
+                    manifest,
+                    autotest_host_core::trust::TrustScope::Installed,
+                );
+            }
+        }
+        let project = Arc::new(project);
         let description = project.describe();
         let workspace = Arc::new(Workspace::new(Arc::clone(&project), None));
         if let Some(app) = self
@@ -567,10 +584,23 @@ pub async fn host_project_open(
     app: tauri::AppHandle,
     state: State<'_, HostState>,
     path: String,
+    engine_id: Option<String>,
 ) -> Result<Value, HostError> {
     let host = state.inner().clone();
     let candidates = builtin_candidates(&app);
     run_blocking(move || {
+        if let Some(engine_id) = engine_id.filter(|id| !id.trim().is_empty()) {
+            let declared = autotest_host_core::project::load_project_file(std::path::Path::new(&path))
+                .ok()
+                .flatten()
+                .and_then(|file| file.engine_id);
+            if declared.as_deref() != Some(engine_id.as_str()) {
+                return Err(HostError::new(
+                    "E_UNSUPPORTED",
+                    "宿主不改变项目绑定的引擎，交给 sidecar 处理",
+                ));
+            }
+        }
         host.open_project(&path, &candidates)?;
         let workspace = host
             .workspace()

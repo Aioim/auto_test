@@ -285,7 +285,9 @@ export async function openProject(
   root: string,
   engineId?: string | null
 ): Promise<ProjectSummary> {
-  const result = await call<{ schemaVersion: number; project: ProjectSummary }>(
+  const result = await hostOrRpc<{ schemaVersion: number; project: ProjectSummary }>(
+    "host_project_open",
+    { path: root, engineId: engineId ?? null },
     "project.open",
     { path: root, save: true, engineId: engineId ?? null },
     SCAN_TIMEOUT_MS
