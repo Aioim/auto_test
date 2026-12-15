@@ -78,3 +78,6 @@ desktop/src-tauri/gen/schemas/
 
 # ===== Rust host core =====
 desktop/host-core/target/
+
+# ===== 仓库根 Cargo 构建缓存 =====
+.cargo-target/

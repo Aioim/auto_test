@@ -44,7 +44,7 @@
                                 │ NDJSON JSON-RPC 2.0（唯一长连接协议）
 ┌───────────────────────────────▼─────────────────────────────────────────┐
 │ 适配器进程（每 项目×引擎 一个）                                           │
-│  engine/scripts/adapter_v2.py（pytest）或其它语言的 analyzer              │
+│  resources/engines/builtin-pytest/scripts/adapter_v2.py（pytest）或其它语言的 analyzer │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -63,7 +63,7 @@
 | `manifest.rs` | 引擎清单 `autotest.engine.yaml`：`serde` 严格结构（未知字段拒绝）、占位符作用域校验、派生能力与 profile、`adapter_launch({python})`、清单/入口/完整性哈希 |
 | `trust.rs` | 信任记录 `trust-v2.json`：installed 严格（清单/入口/完整性哈希任一变化即撤销）、project 会话级（变化只警告）；与 Python 记录格式互通 |
 | `time.rs` | 统一的 UTC ISO-8601（秒 / 毫秒），`generatedAt` 与信任记录共用 |
-| `appdata.rs` | 应用数据目录（与 Python 同一规则：`AUTOTEST_APP_DATA` → `AUTOTEST_STATE_DIR` → 平台默认 `autotest-core`）与内置引擎定位（环境变量 → 打包资源 → 开发检出） |
+| `appdata.rs` | 应用数据目录（与 Python 同一规则：`AUTOTEST_APP_DATA` → `AUTOTEST_STATE_DIR` → 平台默认 `autotest-core`）与内置引擎定位（环境变量 → 打包资源 → 桌面端检出内置副本 `desktop/resources/engines/builtin-pytest`） |
 | `registry.rs` | 注册表 `engines-v2.json`：按 id 查找、停用即视为未找到、清单 id 必须与注册 id 一致 |
 | `state.rs` | `HostProject`：项目文件 + 引擎清单 + 信任 + 路径策略合成一个打开的项目；读操作始终可用，写操作要求 `trusted`（否则 `E_UNTRUSTED`） |
 | `edit.rs` | 编辑快照与一步撤销：写前把旧内容存到 `.autotest/edits/<session>/`（索引 + 备份，结构与 Python 完全一致，任一侧都能撤销另一侧的保存）；索引是项目内不可信输入，会话名/备份名与解析后的路径都重新校验 |

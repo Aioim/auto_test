@@ -1,9 +1,0 @@
-{
-  "project": "../fixtures/java",
-  "roots": [{ "id": "cases", "kind": "testCase", "path": "src/test/java" }],
-  "validate": {
-    "invalid": { "uri": "Broken.java", "text": "package x;\nclass Broken {\n" },
-    "valid": { "uri": "Good.java", "text": "package x;\nclass Good {}\n" },
-    "code": "JAVA_SYNTAX"
-  }
-}

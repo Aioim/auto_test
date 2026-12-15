@@ -1,7 +1,8 @@
 use tauri::Manager;
 use tauri_plugin_decoration::WebviewWindowExt;
 
-mod diagnostics;
+include!(concat!(env!("OUT_DIR"), "/invoke_handler.rs"));
+
 pub mod host;
 mod logging;
 
@@ -172,12 +173,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_decoration::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(host::HostState::default())
         .setup(|app| {
-            // Workspace notifications (`workspace.changed` / `workspace.build`)
-            // are forwarded to the WebView through the app handle.
-            app.state::<host::HostState>()
-                .attach_app(app.handle().clone());
             autotest_host_core::log::set_sink(Box::new(|level, target, message| {
                 logging::log(level, target, message);
             }));
@@ -194,72 +190,23 @@ pub fn run() {
                 }
                 Err(error) => eprintln!("logging: 取日志目录失败：{error}"),
             }
+            let state = autotest_host_core::v5::state::V5State::new(
+                autotest_host_core::v5::state::V5State::default_dir(),
+            );
+            if let Err(error) = autotest_host_core::v5::run::purge_legacy_runs(&state) {
+                logging::log(
+                    "WARN",
+                    "host",
+                    &format!("清理旧运行记录失败：{}", error.message),
+                );
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            activate_window_chrome,
-            open_path,
-            diagnostics::export_diagnostics,
-            host::host_adapter_status,
-            host::host_adapter_start,
-            host::host_adapter_restart,
-            host::host_adapter_shutdown,
-            host::host_project_open,
-            host::host_project_close,
-            host::host_project_status,
-            host::host_project_recent,
-            host::host_project_roots,
-            host::host_project_info,
-            host::host_project_config_set,
-            host::host_project_paths,
-            host::host_project_validate,
-            host::host_project_python_detect,
-            host::host_project_python_repair,
-            host::host_project_scan,
-            host::host_fs_stat,
-            host::host_fs_read_text,
-            host::host_fs_list,
-            host::host_fs_write_text,
-            host::host_edit_undo,
-            host::host_draft_save,
-            host::host_draft_get,
-            host::host_draft_list,
-            host::host_draft_clear,
-            host::host_git_diff,
-            host::host_case_templates,
-            host::host_case_create,
-            host::host_case_validate,
-            host::host_git_status,
-            host::host_workspace_open,
-            host::host_workspace_status,
-            host::host_workspace_get,
-            host::host_workspace_unit,
-            host::host_workspace_rows,
-            host::host_workspace_refresh,
-            host::host_workspace_delta,
-            host::host_workspace_data_rows,
-            host::host_workspace_diagnostics,
-            host::host_workspace_watch_status,
-            host::host_workspace_git,
-            host::host_workspace_close,
-            host::host_workspace_runs,
-            host::host_run_import,
-            host::host_run_status,
-            host::host_run_log,
-            host::host_run_start,
-            host::host_run_cancel,
-            host::host_run_attachment,
-            host::host_run_list,
-            host::host_run_latest
-        ])
+        .invoke_handler(autotest_invoke_handler!())
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            app_handle.state::<host::HostState>().adapter().shutdown();
-        }
-    });
+    app.run(|_, _| {});
 }
 
 #[cfg(test)]

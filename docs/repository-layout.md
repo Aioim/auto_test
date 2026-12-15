@@ -1,91 +1,63 @@
-# 仓库布局与路径约定
+# 仓库布局与路径约定（V5）
 
 ## 1. 目录
 
 ```text
 auto_test/
-├── engine/                 # Python 引擎（pytest / Playwright / 配置 / 数据）
+├── desktop/                    # Tauri 2 + React 客户端
 │   ├── src/
-│   ├── pages/
-│   ├── tests/
-│   ├── scripts/
-│   ├── environments/
-│   ├── test_data/
-│   ├── output/             # gitignore：运行产物
-│   ├── logs/               # gitignore：日志
-│   ├── .env                # gitignore：本机凭据
-│   ├── .env.example
-│   ├── pyproject.toml
-│   ├── requirements.lock
-│   └── README.md
-├── desktop/                # Tauri 2 + React 客户端
-│   ├── src/
-│   ├── src-tauri/
-│   └── sidecar/            # Python JSON-RPC 薄层，复用 engine/
-├── docs/
-├── browser-extension/      # 独立 MV3 项目
-├── .github/workflows/      # CI
-├── .pre-commit-config.yaml
+│   │   ├── features/structure/ # 工作区、组件、作用域、运行时、扫描
+│   │   ├── features/v5-cases/  # 语义用例、模板、批量运行
+│   │   ├── features/v5-data/   # 数据组、行、绑定、校验
+│   │   ├── features/v5-editor/ # 源码编辑、草稿、历史、撤销
+│   │   └── features/v5-runs/   # 运行中心、对比、套件/步骤
+│   ├── src-tauri/              # Tauri 壳与 V5 命令
+│   ├── host-core/              # Rust 宿主核心（无 Tauri 依赖）
+│   └── tests/                  # Node 纯逻辑测试
+├── docs/                       # V5 设计与历史文档
+│   ├── v5-workspace-solution.md
+│   ├── v5-implementation-status.md
+│   └── README.md               # 当前/历史文档索引
+├── browser-extension/          # 独立 MV3 项目，不参与桌面端运行
+├── .github/workflows/ci.yml    # desktop + host-core CI
 └── README.md
 ```
 
-`engine/` 与 `desktop/` 是平级项目，不存在 `desktop/` 嵌套在 Python 工程里的情况。
+V5 已删除 Python 引擎、sidecar、内置引擎包和旧项目描述路径。运行时不存在 `engine/`、`desktop/sidecar/`、`desktop/resources/engines/` 依赖。`engine_bak/` 若存在只是本机备份，不参与构建、运行或测试。
 
-## 2. Python 路径
+## 2. 工作区与路径
 
-- `engine/` 是 Python 工程根；`src/config/path.py` 由自身位置推导 `PROJECT_ROOT`，即 `engine/`。
-- `environments/`、`test_data/`、`output/`、`logs/`、`.env`、`backups/` 都相对 `engine/` 解析。
-- 所有 Python 命令默认在 `engine/` 下执行：
+- 用户在结构页登记工作区根目录；扫描结果模型是 `Workspace → Component → TestScope`。
+- 工作区 ID、组件 ID、作用域 ID 稳定保存；目录移动由用户显式重定位，缺失目录保留并标记。
+- 相对路径以工作区根为基准；作用域内的 `testPaths`、`dataRoots` 和可编辑的 `codeRoots` 是 V5 文件写边界。
+- 规范路径、绝对路径、`..`、拒绝目录和符号链接逃逸由 V5 文件层拒绝。
+- 允许项目通过可选的 `autotest.toml` 覆盖扫描结果；不读取 `.autotest`、`projects.json`、引擎清单、注册表或信任记录。
 
-```bash
-cd engine
-pytest
-ruff check .
-mypy src pages tests scripts
-```
+## 3. 状态目录
 
-- pre-commit 在仓库根执行：
+- `AUTOTEST_STATE_DIR` 是唯一的显式状态目录覆盖。
+- 默认位置：
+  - Windows：`%LOCALAPPDATA%\autotest`
+  - macOS：`~/Library/Application Support/autotest`
+  - Linux：`$XDG_STATE_HOME/autotest`，否则 `~/.local/state/autotest`
+- 状态目录内包含 `workspaces.json`、各工作区/作用域的状态、语义 `analysis.json`/`summary.json`、草稿、编辑快照、运行记录、锁和释放的 pytest 适配器。
+- V5 不迁移旧状态；schema 版本不匹配时明确报错。
 
-```bash
-pre-commit install
-pre-commit run --all-files
-```
+## 4. 语义适配器
 
-## 3. Git / 客户端路径
+- 宿主把 `desktop/host-core/src/v5/adapters/pytest/` 中的脚本释放到状态目录的 `adapters/v5-pytest-<N>/`。
+- 适配器版本通过 `ADAPTER_VERSION` 记录在语义索引和运行记录中；版本变化会让旧索引标记为过期。
+- 适配器使用作用域选定的项目运行时执行；语义收集和时间戳/缓存写入状态目录，不向项目写宿主缓存、`.pytest_cache` 或结果文件。
 
-- Git 中持久化的用例、数据目录、配置路径是**仓库相对路径**，包含 `engine/` 前缀，例如：
-  - `engine/tests/api/user/create_user.case.yaml`
-  - `engine/test_data/catalog.yaml`
-  - `engine/test_data/baseline/<version>/manifest.json`
-- 客户端可以在展示层去掉 `engine/` 前缀（模块树显示 `tests/api/user`），但索引、API、提交和运行 pin 必须保存完整仓库路径。
-- `case_id` 与文件路径解耦；移动文件走 Git PR，不改变 `case_id`。
-- 项目配置页登记的项目根路径与代码 / 数据 / 用例路径当前是本机配置（localStorage），不写入 Git；相对路径以项目根路径为基准，和本节“仓库相对路径”是两套概念。迁移到 `autotest.yaml` 时再按需转成仓库相对路径。
+## 5. CI 与验证
 
-## 4. CI 与产物
+- CI 当前只有 desktop 与 host-core 两段，不再运行 Python 引擎或 sidecar 测试。
+- desktop：`npm ci` 后执行 `npm run check`（typecheck、lint、5 个 Node 测试文件、vite build）。
+- host-core：CI 在仓库根创建 Python 3.11 `.venv`，安装 `pytest` 和 `pytest-xdist`，再执行
+  `cargo test --manifest-path desktop/host-core/Cargo.toml --lib`。xdist 集成测试在
+  本地没有 xdist 时跳过；CI 环境会实际执行。
+- 运行测试产物仍在各工作区的 V5 状态目录，不参与 Git。
 
-- `.github/workflows/ci.yml` 的 `run` 步骤使用 `working-directory: engine`。
-- `actions/upload-artifact` 的 `path` 仍相对仓库根，因此必须写 `engine/...`：
-  - `engine/coverage.xml`
-  - `engine/output/allure-results`
-  - `engine/output/screenshots`
-  - `engine/output/videos`
-  - `engine/output/traces`
-- `AUTOTEST_ALLURE__RESULTS_DIR` 等配置值保持 `output/...` 的相对形式，由 `PROJECT_ROOT=engine/` 解析。
+## 6. 文档
 
-## 5. Sidecar
-
-- `desktop/sidecar` 不复制 Python 引擎；只依赖标准库，通过 stdio 子进程调用引擎包里的
-  适配器（内置引擎是 `engine/scripts/adapter_v2.py`）。
-- 开发时 `cd desktop/sidecar` 后 `python -m autotest_core`。引擎不再靠路径推断：清单在
-  `engine/autotest.engine.yaml`，项目配置（引擎 + 根）在 `<appData>/projects.json`，项目里的
-  `.autotest/autotest.project.yaml` 由配置生成（项目根下的同名文件是旧位置，不再读取），
-  注册表在 `<appData>/engines-v2.json`（`appData` 默认 `%APPDATA%\autotest-core`）；
-  `AUTOTEST_BUILTIN_ENGINE` / `AUTOTEST_APP_DATA` 可覆盖内置引擎目录与应用数据目录。
-  `AUTOTEST_PYTHON` 既是启动 sidecar 的解释器，也是引擎 `{python}` 解析的第一优先
-  （其后依次是项目 `.venv`、引擎 `.venv`、当前解释器、PATH）。
-- PyInstaller 打包时把 `../../engine/src` 加入 `--paths`（当前 sidecar 不 import engine，保留给后续方法）。
-- 协议、方法表与错误码见 `docs/sidecar-protocol.md`；Tauri 侧 manager 在 `desktop/src-tauri/src/sidecar.rs`。
-
-## 6. 历史文档
-
-`docs/code-review-2026-12-03.md`、`docs/code-review-2026-12-04.md`、`docs/superpowers/*` 等是迁移前的历史记录，其中路径仍按旧布局，不代表当前文件位置。当前布局以本文和根 `README.md` 为准。
+当前 V5 文档以 `docs/v5-workspace-solution.md`、`docs/v5-implementation-status.md` 和本文为准。旧引擎、sidecar、引擎清单/信任和 V4 页面文档属于历史记录，见[文档索引](README.md)。

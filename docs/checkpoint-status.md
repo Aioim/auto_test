@@ -1,5 +1,7 @@
 # 检查点实施状态（滚动更新）
 
+> 历史文档：记录 V4 引擎/检查点状态，不代表当前 V5 文件路径、注册表或运行时。
+>
 > 依据 `docs/engine-plugin-solution.md` v1.1。本文件只记录**已落地**与**待办**，
 > 详细契约见 `docs/sidecar-protocol.md`。
 
@@ -178,4 +180,3 @@ desktop  npm run build                               → ✓ built
 - 「引擎」视图：`EngineManagementPage`（侧栏可进）。
 - 「项目配置」视图：已替换为 `ProjectPage`（基于 `autotest.project.yaml`）。
 - 旧 `ProjectConfigPage` 仍在仓库中，仅被标题栏项目下拉的「添加项目」使用。
-

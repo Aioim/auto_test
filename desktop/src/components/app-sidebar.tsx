@@ -1,10 +1,9 @@
 import * as React from "react"
 import { cn } from "cn"
 import {
-  ActivityIcon,
   DatabaseIcon,
   FlaskConicalIcon,
-  FolderCogIcon,
+  FolderTreeIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PlayIcon,
@@ -12,11 +11,9 @@ import {
 } from "lucide-react"
 
 import { Sidebar, useSidebar } from "@/components/ui/sidebar"
-import { ProjectSwitcher } from "@/features/projects/components/project-switcher"
-import type { RecentProject } from "@/features/workspace/client"
 
 /** 左侧导航可切换的页面。 */
-export type ShellView = "cases" | "catalog" | "projects" | "runs"
+export type ShellView = "structure" | "cases" | "catalog" | "runs"
 
 export type ShellRecentRun = {
   id: string
@@ -133,22 +130,12 @@ export type AppSidebarProps = {
   view: ShellView
   caseCount: number
   datasetCount: number
-  projectCount: number
   runCount: number
   recentRuns: ShellRecentRun[]
-  /** 项目切换：列表与当前项目由 App 统一提供。 */
-  projects: RecentProject[]
-  currentProject: string | null
-  /** 当前页面的仓库状态（Git 快照 + 索引来源），由页面填充，停在侧栏底部。 */
-  status?: React.ReactNode
-  onSelectProject: (path: string, name: string) => void
-  onAddProject: () => void
   onNavigate: (view: ShellView) => void
   onOpenRun: (runId: string) => void
   onOpenRuns: () => void
   onOpenSettings: () => void
-  /** 诊断：走 sidecar 的 `project.validate`，把真实检查结果回给用户。 */
-  onDiagnose: () => void
 }
 
 /**
@@ -161,24 +148,24 @@ export function AppSidebar({
   view,
   caseCount,
   datasetCount,
-  projectCount,
   runCount,
   recentRuns,
-  projects,
-  currentProject,
-  status,
-  onSelectProject,
-  onAddProject,
   onNavigate,
   onOpenRun,
   onOpenRuns,
   onOpenSettings,
-  onDiagnose,
 }: AppSidebarProps) {
   const { state, toggleSidebar } = useSidebar()
   const collapsed = state === "collapsed"
 
   const workspace: NavItem[] = [
+    {
+      id: "structure",
+      label: "结构",
+      icon: FolderTreeIcon,
+      active: view === "structure",
+      onSelect: () => onNavigate("structure"),
+    },
     {
       id: "cases",
       label: "用例管理",
@@ -194,14 +181,6 @@ export function AppSidebar({
       active: view === "catalog",
       count: datasetCount,
       onSelect: () => onNavigate("catalog"),
-    },
-    {
-      id: "projects",
-      label: "项目配置",
-      icon: FolderCogIcon,
-      active: view === "projects",
-      count: projectCount,
-      onSelect: () => onNavigate("projects"),
     },
   ]
 
@@ -222,12 +201,6 @@ export function AppSidebar({
       label: "设置",
       icon: Settings2Icon,
       onSelect: onOpenSettings,
-    },
-    {
-      id: "diagnose",
-      label: "诊断",
-      icon: ActivityIcon,
-      onSelect: onDiagnose,
     },
   ]
 
@@ -256,17 +229,6 @@ export function AppSidebar({
           collapsed ? "px-0" : "px-2.5"
         )}
       >
-        {/* 项目切换放在导航之上：先确定在哪个项目里工作，再进入各工具区。 */}
-        <div className="flex-none pb-1.5">
-          <ProjectSwitcher
-            recent={projects}
-            current={currentProject}
-            collapsed={collapsed}
-            onSelectProject={onSelectProject}
-            onAddProject={onAddProject}
-          />
-        </div>
-
         {/* 只要求能滚、不显示滚动条：导航项比内容区矮时用滚轮继续翻，
             但左侧导航不放滑块（与内容区面板的滚动条是两回事）。 */}
         <div className="no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto">

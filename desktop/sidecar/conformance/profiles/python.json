@@ -1,9 +1,0 @@
-{
-  "project": "../fixtures/python",
-  "roots": [{ "id": "cases", "kind": "testCase", "path": "tests" }],
-  "validate": {
-    "invalid": { "uri": "tests/bad.py", "text": "def broken(:\n    pass\n" },
-    "valid": { "uri": "tests/good.py", "text": "def test_ok():\n    pass\n" },
-    "code": "PY_SYNTAX"
-  }
-}

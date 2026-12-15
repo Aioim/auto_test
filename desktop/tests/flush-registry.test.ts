@@ -9,7 +9,7 @@ import {
   flushAllEditors,
   pendingEditors,
   registerEditFlusher,
-} from "../src/features/editing/lib/flush-registry.ts"
+} from "../src/lib/edit-flush.ts"
 
 test("flushAllEditors is a no-op when nothing is registered", async () => {
   assert.equal(pendingEditors(), 0)

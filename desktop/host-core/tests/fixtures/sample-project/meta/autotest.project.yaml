@@ -1,0 +1,9 @@
+# 此文件由「项目配置」自动生成，请勿手工编辑：下次保存或打开项目会覆盖。
+# 修改入口：桌面端「项目配置」页（引擎 + 根）→ 保存。
+schemaVersion: 2
+engine: { id: "builtin-pytest" }
+roots:
+  - { id: "tests", kind: "testCase", path: "tests" }
+  - { id: "test_data", kind: "testData", path: "test_data" }
+  - { id: "code", kind: "code", path: "." }
+  - { id: "pages", kind: "code", path: "pages" }

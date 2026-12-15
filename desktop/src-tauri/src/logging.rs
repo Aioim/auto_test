@@ -91,6 +91,7 @@ fn numbered(path: &Path, index: u32) -> PathBuf {
 }
 
 /// 读日志尾部若干行；文件不存在时返回空。诊断包只需要「最近发生了什么」。
+#[cfg(test)]
 pub fn tail_lines(path: &Path, max_lines: usize) -> Vec<String> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();

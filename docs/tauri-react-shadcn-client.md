@@ -5,7 +5,7 @@
 > 数据/DB/Git 能力复用现有 Python 核心，做成 **sidecar**。
 > 关联：[可复用客户端设计](reusable-client-design.md)、[中小企业测试数据方案](sme-test-data-solution.md)
 >
-> **布局说明（2026-12）**：仓库根是 `engine/`（Python）+ `desktop/`（本客户端）两个平级项目；sidecar 复用 `../../engine/src`，不复制引擎。
+> **布局说明（2026-12）**：仓库根是 `engine/`（Python）+ `desktop/`（本客户端）两个平级项目；桌面端自带内置引擎包 `desktop/resources/engines/builtin-pytest/`，运行时不依赖同级的 `engine/`，sidecar 仅作 parity 测试参照。
 
 ---
 

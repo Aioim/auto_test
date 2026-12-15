@@ -31,14 +31,6 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "resources": {
-      "../../engine/autotest.engine.yaml": "engines/builtin-pytest/autotest.engine.yaml",
-      "../../engine/pyproject.toml": "engines/builtin-pytest/pyproject.toml",
-      "../../engine/scripts": "engines/builtin-pytest/scripts",
-      "../../engine/src": "engines/builtin-pytest/src",
-      "../../engine/pages": "engines/builtin-pytest/pages",
-      "../../engine/templates": "engines/builtin-pytest/templates"
-    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
