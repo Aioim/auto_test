@@ -4,6 +4,8 @@ V5 桌面自动化测试工作台：基于 Tauri 2 + React 19 + Rust，直接管
 
 V4 的 Python 引擎、sidecar、引擎清单、注册表、信任记录和旧项目描述文件已不在运行时路径中。当前桌面端只使用 V5 工作区状态和 V5 Tauri 命令。
 
+原引擎的分析链路另精简保留在 `engines/builtin-pytest/`（仅清单 + 分析适配器，不含模板、`src/`、`pages/` 或旧工具脚本）。V5 宿主当前使用 `desktop/host-core/src/v5/adapters/pytest/` 的内嵌适配器，尚未加载该包。
+
 ## 目录
 
 ```text
@@ -14,6 +16,8 @@ auto_test/
 │   ├── host-core/          # Rust 宿主核心（不依赖 Tauri）
 │   ├── tests/              # 前端纯逻辑测试
 │   └── README.md
+├── engines/
+│   └── builtin-pytest/     # 精简 pytest 引擎分析包（清单 + 分析适配器；V5 暂未加载）
 ├── docs/                   # V5 设计、状态与历史记录
 │   ├── v5-workspace-solution.md
 │   ├── v5-implementation-status.md
@@ -23,7 +27,7 @@ auto_test/
 └── README.md
 ```
 
-`engine/`、`desktop/sidecar/` 和 `desktop/resources/engines/` 已删除。`engine_bak/` 如果存在于本地，只是备份，不参与构建、运行或测试。
+`engine/`、`desktop/sidecar/`、`desktop/resources/engines/` 和 `desktop/scripts/pack_engine.py` 已删除。`engines/builtin-pytest/` 是独立保留的精简分析包，V5 当前不加载、也不会自动打包它。`engine_bak/` 如果存在于本地，只是备份，不参与构建、运行或测试。
 
 ## 快速开始
 

@@ -14,6 +14,8 @@ auto_test/
 │   ├── src-tauri/              # Tauri 壳与 V5 命令
 │   ├── host-core/              # Rust 宿主核心（无 Tauri 依赖）
 │   └── tests/                  # Node 纯逻辑测试
+├── engines/
+│   └── builtin-pytest/         # 精简 pytest 引擎分析包（清单 + 分析适配器；V5 暂未加载）
 ├── docs/                       # V5 设计与历史文档
 │   ├── v5-workspace-solution.md
 │   ├── v5-implementation-status.md
@@ -23,7 +25,7 @@ auto_test/
 └── README.md
 ```
 
-V5 已删除 Python 引擎、sidecar、内置引擎包和旧项目描述路径。运行时不存在 `engine/`、`desktop/sidecar/`、`desktop/resources/engines/` 依赖。`engine_bak/` 若存在只是本机备份，不参与构建、运行或测试。
+V5 已删除旧 Python 引擎工程、sidecar、内置引擎资源和旧项目描述路径。运行时不存在 `engine/`、`desktop/sidecar/`、`desktop/resources/engines/` 依赖。原分析链路精简后保留为 `engines/builtin-pytest/`（仅清单、分析适配器和 semantic providers；不含模板、`src/`、`pages/`、`pyproject.toml`、独立工具脚本或缓存），它目前不在 V5 运行时路径里：V5 使用 [第 4 节](#4-语义适配器) 所述的 `desktop/host-core/src/v5/adapters/pytest/` 内嵌适配器，也不随安装包复制该目录。`engine_bak/` 若存在只是本机备份，不参与构建、运行或测试。
 
 ## 2. 工作区与路径
 
