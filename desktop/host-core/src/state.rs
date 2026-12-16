@@ -1,14 +1,14 @@
-//! One open project: descriptor + engine + trust + path policy.
+//! One open project: roots + implicit engine + path policy.
 //!
 //! Opening a project is where the pieces built so far meet:
 //!
-//! 1. read `.autotest/autotest.project.yaml` (roots come from the user's
-//!    configuration, never from an engine's directory conventions);
-//! 2. resolve the bound engine (bundled package or a registered one) and load
-//!    its manifest;
+//! 1. read the roots from the machine-local configuration (a legacy descriptor
+//!    may seed them for projects another tool created);
+//! 2. attach the bundled pytest engine as app code;
 //! 3. build the [`PathPolicy`] from the declared roots plus the engine's
 //!    `authoring` root kinds;
-//! 4. check the trust record — writes stay blocked until the engine is trusted.
+//! 4. limit writes to the roots the engine declares as authorable. The bundled
+//!    engine is app code, so there is no separate trust or registry state.
 //!
 //! The host exposes this state through typed commands; once the legacy `rpc`
 //! channel is switched over, the same state answers `fs.*` and `git.status`.
@@ -26,168 +26,79 @@ use super::fs;
 use super::git;
 use super::manifest::{load_manifest, EngineManifest};
 use super::paths::PathPolicy;
-use super::project::{load_project_file, ProjectFileV2};
-use super::registry::Registry;
-use super::trust::{EngineTrust, TrustScope, TrustState};
+use super::project::ProjectFileV2;
 
-/// Builtin engine id; it lives next to the application, not in the registry.
+/// Builtin engine id; the engine ships next to the application.
 pub const BUILTIN_ENGINE_ID: &str = "builtin-pytest";
 
-/// A project that passed descriptor + engine validation.
+/// A project that passed root/engine validation.
 #[derive(Debug)]
 pub struct HostProject {
     pub root: PathBuf,
     pub file: ProjectFileV2,
     pub engine: Option<EngineManifest>,
     pub policy: PathPolicy,
-    pub trust: TrustState,
     pub app_data: PathBuf,
     pub backups: EditBackups,
 }
 
 impl HostProject {
-    /// Open an existing descriptor, or materialize one from `projects.json`
-    /// when the descriptor was removed but the machine-local config remains.
+    /// Open a project directory, deriving roots and the pytest engine when the
+    /// machine-local configuration has none yet.
     ///
-    /// A pytest project without a bound engine (for example right after the
-    /// 「添加项目」form saved its roots) is bound to the bundled engine first:
-    /// saving roots must not turn a runnable project read-only.
+    /// The app-data configuration is the source of truth for roots; a legacy
+    /// descriptor in `.autotest/` is only read as a fallback. The bundled
+    /// engine is implicit and never needs to be written into the project.
+    /// Nothing in the project directory is required to be writable: a
+    /// read-only checkout still opens with its configured roots.
     pub fn open_or_materialize(
         project_root: &Path,
         app_data: &Path,
         builtin_candidates: &[PathBuf],
     ) -> Result<Self, HostError> {
-        Self::auto_bind_builtin(project_root, app_data, builtin_candidates);
-        if super::project::project_file_path(project_root).is_file() {
-            return Self::open(project_root, app_data, builtin_candidates);
-        }
+        let root = canonical_project_root(project_root)?;
         let store = super::project_config::ProjectConfigStore::new(app_data);
-        let Some(config) = store.get(project_root) else {
-            let detected = super::autobind::detect_pytest_roots(project_root);
-            let engine_id = match &detected {
-                Some(_) => {
-                    let Some(engine_root) = super::appdata::builtin_engine_root(builtin_candidates)
-                    else {
-                        return Self::open_read_only(project_root, app_data);
-                    };
-                    let manifest = match super::manifest::load_manifest(&engine_root) {
-                        Ok(manifest) => manifest,
-                        Err(_) => {
-                            return Self::open_read_only(project_root, app_data);
-                        }
-                    };
-                    Some(manifest.id)
-                }
-                None => None,
-            };
-            let roots = detected.unwrap_or_default();
-            super::project_config::ProjectConfigStore::new(app_data).set(
-                project_root,
-                engine_id.clone(),
+        let config = store.get(&root);
+        let descriptor =
+            super::project::load_project_file(&root).map_err(|error| error.to_host_error())?;
+
+        // Roots: the machine-local configuration wins; a descriptor created
+        // by another tool fills in when no roots are saved yet. Only when both
+        // are empty do we scan the directory for pytest evidence.
+        let mut roots = match &config {
+            Some(config) if !config.roots.is_empty() => config.roots.clone(),
+            _ => descriptor
+                .as_ref()
+                .map(|file| file.roots.clone())
+                .unwrap_or_default(),
+        };
+        if roots.is_empty() {
+            roots = super::autobind::detect_pytest_roots(&root).unwrap_or_default();
+        }
+
+        // Save the derived roots app-side so the next open needs no scan. The
+        // project directory may be read-only; that must not stop the open.
+        let roots_changed = config.as_ref().is_none_or(|config| config.roots != roots);
+        if !roots.is_empty() && roots_changed {
+            let mut store = super::project_config::ProjectConfigStore::new(app_data);
+            store.set(
+                &root,
                 roots.clone(),
                 super::project_config::PythonChoice(None),
                 None,
             );
-            if super::project::write_project_file(project_root, &roots, engine_id.as_deref())
-                .is_err()
-            {
-                return Self::open_read_only(project_root, app_data);
-            }
-            return Self::open(project_root, app_data, builtin_candidates);
-        };
-        if super::project::write_project_file(
-            project_root,
-            &config.roots,
-            config.engine_id.as_deref(),
-        )
-        .is_err()
-        {
-            return Self::open_read_only(project_root, app_data);
         }
-        Self::open(project_root, app_data, builtin_candidates)
+
+        if roots.is_empty() && config.is_none() && descriptor.is_none() {
+            return Self::open_read_only(&root, app_data);
+        }
+        Self::open(&root, app_data, builtin_candidates)
     }
 
-    /// Bind the bundled pytest engine when the directory looks like a pytest
-    /// project and neither the saved configuration nor the descriptor names an
-    /// engine.
+    /// Open a directory with no roots and no engine, without writing anything.
     ///
-    /// Mirrors the sidecar's `_auto_configure_builtin`: the 「添加项目」form
-    /// saves roots without an engine id (the product has no engine picker), so
-    /// the next open has to pick the bundled engine back up. Nothing is
-    /// written for directories without pytest evidence, and a read-only project
-    /// directory keeps its previous configuration.
-    fn auto_bind_builtin(project_root: &Path, app_data: &Path, builtin_candidates: &[PathBuf]) {
-        let config = super::project_config::ProjectConfigStore::new(app_data).get(project_root);
-        if config
-            .as_ref()
-            .is_some_and(|config| config.engine_id.is_some())
-        {
-            return;
-        }
-        let descriptor = match super::project::load_project_file(project_root) {
-            Ok(descriptor) => descriptor,
-            // Let `open` report the malformed / v1 descriptor itself.
-            Err(_) => return,
-        };
-        if config.is_none()
-            && descriptor
-                .as_ref()
-                .is_some_and(|file| file.engine_id.is_some())
-        {
-            return;
-        }
-        let Some(detected) = super::autobind::detect_pytest_roots(project_root) else {
-            return;
-        };
-        let Some(engine_root) = super::appdata::builtin_engine_root(builtin_candidates) else {
-            return;
-        };
-        let Ok(manifest) = super::manifest::load_manifest(&engine_root) else {
-            return;
-        };
-        if manifest.id != BUILTIN_ENGINE_ID {
-            return;
-        }
-        // The user's configured roots win; only a project with no roots yet
-        // gets the roots derived from the pytest scan.
-        let roots = config
-            .as_ref()
-            .map(|config| config.roots.clone())
-            .or_else(|| descriptor.map(|file| file.roots))
-            .unwrap_or_default();
-        let roots = if roots.is_empty() { detected } else { roots };
-        let mut store = super::project_config::ProjectConfigStore::new(app_data);
-        store.set(
-            project_root,
-            Some(manifest.id.clone()),
-            roots.clone(),
-            super::project_config::PythonChoice(None),
-            None,
-        );
-        if super::project::write_project_file(project_root, &roots, Some(&manifest.id)).is_err() {
-            // Read-only project directory: restore the previous configuration
-            // so the saved state and the descriptor do not drift apart.
-            match config {
-                Some(previous) => {
-                    store.set(
-                        project_root,
-                        previous.engine_id,
-                        previous.roots,
-                        super::project_config::PythonChoice(None),
-                        None,
-                    );
-                }
-                None => {
-                    store.remove(project_root);
-                }
-            }
-        }
-    }
-
-    /// Open a directory without a descriptor, without writing anything.
-    ///
-    /// This is the read-only fallback for unwritable directories (or when the
-    /// bundled engine cannot be resolved): no engine, no roots, untrusted.
+    /// This is the read-only fallback for a directory that has neither pytest
+    /// evidence nor a saved configuration: no engine and no roots.
     pub fn open_read_only(project_root: &Path, app_data: &Path) -> Result<Self, HostError> {
         let root = project_root.canonicalize().map_err(|error| {
             HostError::new(
@@ -207,7 +118,6 @@ impl HostProject {
         }
         let file = ProjectFileV2 {
             path: super::project::project_file_path(&root),
-            engine_id: None,
             roots: Vec::new(),
         };
         let policy =
@@ -217,7 +127,6 @@ impl HostProject {
             file,
             engine: None,
             policy,
-            trust: TrustState::untrusted(TrustScope::Installed),
             app_data: app_data.to_path_buf(),
             backups: EditBackups::new(&root),
         })
@@ -230,41 +139,47 @@ impl HostProject {
         app_data: &Path,
         builtin_candidates: &[PathBuf],
     ) -> Result<Self, HostError> {
-        let root = project_root.canonicalize().map_err(|error| {
-            HostError::new(
-                "E_PROJECT_NOT_FOUND",
-                format!(
-                    "项目路径不存在或不可访问：{}（{error}）",
-                    project_root.display()
-                ),
-            )
-        })?;
-        let root = super::paths::simplify_path(root);
-        if !root.is_dir() {
+        let root = canonical_project_root(project_root)?;
+        let config = super::project_config::ProjectConfigStore::new(app_data).get(&root);
+        let descriptor =
+            super::project::load_project_file(&root).map_err(|error| error.to_host_error())?;
+        if config.is_none() && descriptor.is_none() {
             return Err(HostError::new(
                 "E_PROJECT_INVALID",
-                format!("项目路径不是目录：{}", root.display()),
+                format!(
+                    "项目没有保存根配置：{}（请先在应用中打开或配置该项目）",
+                    root.display()
+                ),
             ));
         }
 
-        let file = load_project_file(&root)
-            .map_err(|error| error.to_host_error())?
-            .ok_or_else(|| {
-                HostError::new(
-                    "E_PROJECT_INVALID",
-                    format!(
-                        "项目文件不存在：{}（请先在应用中打开该项目）",
-                        super::project::project_file_path(&root).display()
-                    ),
-                )
-            })?;
-
-        let engine = resolve_engine(file.engine_id.as_deref(), app_data, builtin_candidates)?;
+        // The saved configuration is authoritative; the descriptor is only a
+        // fallback for projects without app-data state (another machine/tool).
+        let roots = config
+            .as_ref()
+            .filter(|config| !config.roots.is_empty())
+            .map(|config| config.roots.clone())
+            .or_else(|| descriptor.as_ref().map(|file| file.roots.clone()))
+            .unwrap_or_default();
+        // The bundled engine is app code: attach it whenever the project has
+        // configured roots (or pytest evidence that was derived into roots).
+        // Project-level engine ids (old descriptors / configs) are ignored:
+        // the application ships exactly one engine and projects do not bind it.
+        let engine = if roots.is_empty() {
+            None
+        } else {
+            bundled_engine(builtin_candidates)
+        };
         let kinds: Vec<String> = engine
             .as_ref()
             .map(EngineManifest::authoring_kinds)
             .unwrap_or_default();
         let kind_refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
+
+        let file = ProjectFileV2 {
+            path: super::project::project_file_path(&root),
+            roots,
+        };
         let policy = PathPolicy::build(
             &root,
             engine.as_ref().map(EngineManifest::root),
@@ -273,18 +188,12 @@ impl HostProject {
         )
         .map_err(|error| error.to_host_error())?;
 
-        let trust = match &engine {
-            Some(manifest) => EngineTrust::new(app_data).check(manifest, TrustScope::Installed),
-            None => TrustState::untrusted(TrustScope::Installed),
-        };
-
         let backups = EditBackups::new(&root);
         Ok(Self {
             root,
             file,
             engine,
             policy,
-            trust,
             app_data: app_data.to_path_buf(),
             backups,
         })
@@ -305,7 +214,6 @@ impl HostProject {
         json!({
             "project": {
                 "root": self.root.to_string_lossy(),
-                "engineId": self.file.engine_id,
                 "roots": self.file.roots.iter().map(|root| json!({
                     "id": root.id,
                     "kind": root.kind,
@@ -320,12 +228,10 @@ impl HostProject {
                 "kind": manifest.kind,
                 "protocol": format!("{}.{}", manifest.protocol.0, manifest.protocol.1),
                 "root": manifest.root().to_string_lossy(),
-                "trusted": self.trust.ok,
-                "profile": manifest.profile(self.trust.ok),
+                "profile": manifest.profile(),
                 "capabilities": manifest.capabilities(),
                 "available": available,
             })),
-            "trust": self.trust.as_value(),
             "policy": self.policy.describe(),
         })
     }
@@ -359,9 +265,7 @@ impl HostProject {
         expected_version: Option<&str>,
         clear_read_only: bool,
     ) -> Result<Value, HostError> {
-        if !self.trust.ok {
-            return Err(untrusted_error(&self.trust));
-        }
+        self.require_engine_for_write()?;
         // Snapshot before writing so `edit.undo` can restore the previous
         // content; a failed snapshot must never fail the write itself.
         if let Ok(resolved) = self.policy.resolve_write(root_id, path) {
@@ -382,9 +286,7 @@ impl HostProject {
 
     /// `edit.undo`: restore the newest snapshot of one file.
     pub fn undo(&self, root_id: Option<&str>, path: &str) -> Result<Value, HostError> {
-        if !self.trust.ok {
-            return Err(untrusted_error(&self.trust));
-        }
+        self.require_engine_for_write()?;
         let resolved = self
             .policy
             .resolve_write(root_id, path)
@@ -395,6 +297,16 @@ impl HostProject {
         self.backups
             .undo(&relative)
             .ok_or_else(|| no_snapshot(&relative))
+    }
+
+    fn require_engine_for_write(&self) -> Result<(), HostError> {
+        if self.engine.is_some() {
+            return Ok(());
+        }
+        Err(HostError::new(
+            "E_ENGINE_NOT_FOUND",
+            "当前项目没有可用的 pytest 引擎，只能只读查看",
+        ))
     }
 
     // -- git ---------------------------------------------------------------
@@ -433,53 +345,37 @@ impl HostProject {
     }
 }
 
-/// Resolve the engine bound in the project descriptor.
-fn resolve_engine(
-    engine_id: Option<&str>,
-    app_data: &Path,
-    builtin_candidates: &[PathBuf],
-) -> Result<Option<EngineManifest>, HostError> {
-    let Some(engine_id) = engine_id else {
-        return Ok(None);
-    };
-    if engine_id == BUILTIN_ENGINE_ID {
-        let Some(root) = appdata::builtin_engine_root(builtin_candidates) else {
-            return Err(HostError::new(
-                "E_ENGINE_NOT_FOUND",
-                "找不到随包内置引擎（engine/autotest.engine.yaml）",
-            ));
-        };
-        let manifest = load_manifest(&root).map_err(|error| error.to_host_error())?;
-        if manifest.id != engine_id {
-            return Err(HostError::new(
-                "E_ENGINE_NOT_FOUND",
-                format!(
-                    "内置引擎清单 id（{}）与项目绑定 id（{engine_id}）不一致",
-                    manifest.id
-                ),
-            ));
-        }
-        return Ok(Some(manifest));
+fn canonical_project_root(project_root: &Path) -> Result<PathBuf, HostError> {
+    let root = project_root.canonicalize().map_err(|error| {
+        HostError::new(
+            "E_PROJECT_NOT_FOUND",
+            format!(
+                "项目路径不存在或不可访问：{}（{error}）",
+                project_root.display()
+            ),
+        )
+    })?;
+    let root = super::paths::simplify_path(root);
+    if !root.is_dir() {
+        return Err(HostError::new(
+            "E_PROJECT_INVALID",
+            format!("项目路径不是目录：{}", root.display()),
+        ));
     }
-    Registry::new(app_data).load_engine(engine_id).map(Some)
+    Ok(root)
 }
 
-fn untrusted_error(trust: &TrustState) -> HostError {
-    let mut data = serde_json::Map::new();
-    data.insert("code".into(), json!("E_UNTRUSTED"));
-    data.insert("stage".into(), json!("trust"));
-    data.insert("message".into(), json!("引擎未受信任，不能写入"));
-    data.insert("reasons".into(), json!(trust.reasons));
-    let mut error = HostError::new("E_UNTRUSTED", "引擎未受信任，不能写入");
-    error.data = Some(Value::Object(data));
-    error
+/// The bundled pytest engine, or `None` when the app resource is unavailable.
+fn bundled_engine(builtin_candidates: &[PathBuf]) -> Option<EngineManifest> {
+    let root = appdata::builtin_engine_root(builtin_candidates)?;
+    let manifest = load_manifest(&root).ok()?;
+    (manifest.id == BUILTIN_ENGINE_ID).then_some(manifest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::{write_project_file, ProjectRoot as Root};
-    use crate::trust::EngineTrust;
 
     fn temp_dir(label: &str) -> PathBuf {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -511,7 +407,7 @@ mod tests {
         }
     }
 
-    fn fixture(label: &str, engine_id: Option<&str>) -> Fixture {
+    fn fixture(label: &str) -> Fixture {
         let base = temp_dir(label);
         let root = base.join("project");
         let app_data = base.join("appdata");
@@ -531,14 +427,14 @@ mod tests {
                     path: "test_data".into(),
                 },
             ],
-            engine_id,
+            None,
         )
         .expect("write project file");
         Fixture { root, app_data }
     }
 
     #[test]
-    fn materializes_a_missing_descriptor_from_project_config() {
+    fn opens_from_project_config_without_generating_a_descriptor() {
         let base = temp_dir("materialize");
         let root = base.join("project");
         let app_data = base.join("appdata");
@@ -558,7 +454,6 @@ mod tests {
         ];
         crate::project_config::ProjectConfigStore::new(&app_data).set(
             &root,
-            Some("builtin-pytest".into()),
             roots,
             crate::project_config::PythonChoice(None),
             None,
@@ -566,7 +461,10 @@ mod tests {
         assert!(!crate::project::project_file_path(&root).is_file());
         let host = HostProject::open_or_materialize(&root, &app_data, &[builtin_engine()])
             .expect("materialize");
-        assert!(crate::project::project_file_path(&root).is_file());
+        assert!(
+            !crate::project::project_file_path(&root).is_file(),
+            "bundled-engine projects use app-data config only"
+        );
         assert_eq!(
             host.engine.as_ref().map(|manifest| manifest.id.as_str()),
             Some("builtin-pytest")
@@ -584,7 +482,10 @@ mod tests {
                 .expect("read-only open");
         assert!(host.engine.is_none());
         assert!(host.file.roots.is_empty());
-        assert!(crate::project::project_file_path(&root).is_file());
+        assert!(
+            !crate::project::project_file_path(&root).is_file(),
+            "a directory without pytest evidence opens without writing a descriptor"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -601,7 +502,54 @@ mod tests {
     }
 
     #[test]
-    fn auto_binds_a_pytest_project_without_descriptor() {
+    fn without_an_engine_reads_work_but_writes_report_no_engine() {
+        let base = temp_dir("no-engine-write");
+        let root = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(root.join("tests")).expect("tests");
+        std::fs::write(
+            root.join("tests").join("test_a.py"),
+            "def test_a():\n    pass\n",
+        )
+        .expect("case");
+        let root = root.canonicalize().expect("canonical project");
+        let roots = vec![Root {
+            id: "cases".into(),
+            kind: "testCase".into(),
+            path: "tests".into(),
+        }];
+        let file = ProjectFileV2 {
+            path: crate::project::project_file_path(&root),
+            roots: roots.clone(),
+        };
+        let policy = PathPolicy::build(&root, None, &roots, &[]).expect("read-only policy");
+        let host = HostProject {
+            root: root.clone(),
+            file,
+            engine: None,
+            policy,
+            app_data,
+            backups: EditBackups::new(&root),
+        };
+
+        let read = host
+            .fs_read_text(Some("cases"), "test_a.py")
+            .expect("read works without an engine");
+        assert_eq!(read["text"], "def test_a():\n    pass\n");
+
+        let write = host
+            .fs_write_text(Some("cases"), "test_a.py", "x = 1\n", None, false)
+            .expect_err("write needs an engine");
+        assert_eq!(write.code, "E_ENGINE_NOT_FOUND");
+        let undo = host
+            .undo(Some("cases"), "test_a.py")
+            .expect_err("undo needs an engine");
+        assert_eq!(undo.code, "E_ENGINE_NOT_FOUND");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_pytest_roots_without_writing_a_descriptor() {
         let base = temp_dir("autobind");
         let root = base.join("project");
         let app_data = base.join("appdata");
@@ -613,7 +561,7 @@ mod tests {
         .expect("test file");
         let host = HostProject::open_or_materialize(&root, &app_data, &[builtin_engine()])
             .expect("auto bind");
-        assert!(crate::project::project_file_path(&root).is_file());
+        assert!(!crate::project::project_file_path(&root).is_file());
         assert_eq!(
             host.engine.as_ref().map(|manifest| manifest.id.as_str()),
             Some("builtin-pytest")
@@ -627,11 +575,10 @@ mod tests {
     }
 
     #[test]
-    fn auto_binds_a_pytest_project_after_roots_were_saved_without_an_engine() {
-        // The「添加项目」form saves roots without an engine id (the product has
-        // no engine picker), so saving the configuration writes a descriptor
-        // with no engine. Reopening must bind the bundled engine instead of
-        // leaving the project read-only.
+    fn a_saved_pytest_project_uses_the_implicit_bundled_engine() {
+        // The「添加项目」form saves roots only; the engine is not part of the
+        // project. Reopening must use the bundled engine and keep the
+        // descriptor free of an engine binding.
         let base = temp_dir("autobind-saved");
         let root = base.join("project");
         let app_data = base.join("appdata");
@@ -648,7 +595,6 @@ mod tests {
         }];
         crate::project_config::ProjectConfigStore::new(&app_data).set(
             &root,
-            None,
             roots.clone(),
             crate::project_config::PythonChoice(None),
             None,
@@ -661,7 +607,6 @@ mod tests {
             host.engine.as_ref().map(|manifest| manifest.id.as_str()),
             Some(BUILTIN_ENGINE_ID)
         );
-        assert_eq!(host.file.engine_id.as_deref(), Some(BUILTIN_ENGINE_ID));
         assert_eq!(
             host.file
                 .roots
@@ -673,19 +618,47 @@ mod tests {
         let config = crate::project_config::ProjectConfigStore::new(&app_data)
             .get(&root)
             .expect("saved configuration");
-        assert_eq!(config.engine_id.as_deref(), Some(BUILTIN_ENGINE_ID));
         assert_eq!(config.roots.len(), 1);
         let text = std::fs::read_to_string(crate::project::project_file_path(&root))
             .expect("descriptor text");
-        assert!(
-            text.contains(r#"engine: { id: "builtin-pytest" }"#),
-            "{text}"
-        );
+        assert!(!text.contains("builtin-pytest"), "{text}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn saved_roots_do_not_bind_a_directory_without_pytest_evidence() {
+    fn opens_from_saved_config_without_a_descriptor_or_engine_field() {
+        let base = temp_dir("config-only");
+        let root = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(root.join("tests")).expect("tests");
+        let roots = vec![Root {
+            id: "tests".into(),
+            kind: "testCase".into(),
+            path: "tests".into(),
+        }];
+        crate::project_config::ProjectConfigStore::new(&app_data).set(
+            &root,
+            roots,
+            crate::project_config::PythonChoice(None),
+            None,
+        );
+        assert!(!crate::project::project_file_path(&root).is_file());
+
+        // A read-only checkout may have no descriptor at all: app-data config
+        // is enough to open with the implicit bundled engine.
+        let host = HostProject::open(&root, &app_data, &[builtin_engine()])
+            .expect("open from config only");
+        assert_eq!(
+            host.engine.as_ref().map(|manifest| manifest.id.as_str()),
+            Some(BUILTIN_ENGINE_ID)
+        );
+        assert_eq!(host.file.roots.len(), 1);
+        assert!(!crate::project::project_file_path(&root).is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn saved_roots_attach_the_implicit_engine_without_an_engine_field() {
         let base = temp_dir("no-autobind");
         let root = base.join("project");
         let app_data = base.join("appdata");
@@ -698,7 +671,6 @@ mod tests {
         }];
         crate::project_config::ProjectConfigStore::new(&app_data).set(
             &root,
-            None,
             roots.clone(),
             crate::project_config::PythonChoice(None),
             None,
@@ -707,27 +679,20 @@ mod tests {
 
         let host =
             HostProject::open_or_materialize(&root, &app_data, &[builtin_engine()]).expect("open");
-        assert!(host.engine.is_none());
-        assert_eq!(host.file.engine_id, None);
+        assert_eq!(
+            host.engine.as_ref().map(|manifest| manifest.id.as_str()),
+            Some(BUILTIN_ENGINE_ID),
+            "configured roots are enough to use the bundled engine"
+        );
         let config = crate::project_config::ProjectConfigStore::new(&app_data)
             .get(&root)
             .expect("saved configuration");
-        assert_eq!(config.engine_id, None);
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    fn repo_engine_manifest() -> EngineManifest {
-        let root = crate::paths::simplify_path(
-            builtin_engine()
-                .canonicalize()
-                .unwrap_or_else(|_| builtin_engine()),
-        );
-        load_manifest(&root).expect("builtin manifest")
     }
 
     #[test]
     fn opens_a_project_with_the_bundled_engine() {
-        let fixture = fixture("open", Some(BUILTIN_ENGINE_ID));
+        let fixture = fixture("open");
         let project = HostProject::open(&fixture.root, &fixture.app_data, &[builtin_engine()])
             .expect("open project");
         assert_eq!(project.file.roots.len(), 2);
@@ -735,14 +700,14 @@ mod tests {
             project.engine.as_ref().map(|engine| engine.id.as_str()),
             Some(BUILTIN_ENGINE_ID)
         );
-        // No trust record yet.
-        assert!(!project.trust.ok);
         assert!(project.policy.writable("tests"));
 
         let description = project.describe();
-        assert_eq!(description["project"]["engineId"], BUILTIN_ENGINE_ID);
-        assert_eq!(description["engine"]["profile"], "readonly");
-        assert_eq!(description["trust"]["state"], "untrusted");
+        assert!(description["project"].get("engineId").is_none());
+        assert_eq!(description["engine"]["id"], BUILTIN_ENGINE_ID);
+        assert_eq!(description["engine"]["profile"], "full");
+        assert!(description.get("trust").is_none());
+        assert!(description["engine"].get("trusted").is_none());
         assert_eq!(
             description["policy"]["roots"].as_array().map(Vec::len),
             Some(3) // two project roots + engine
@@ -750,8 +715,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_work_but_writes_wait_for_trust() {
-        let fixture = fixture("trust", Some(BUILTIN_ENGINE_ID));
+    fn the_bundled_engine_allows_authoring_writes() {
+        let fixture = fixture("trust");
         std::fs::write(
             fixture.root.join("tests").join("a.py"),
             "def test_a():\n    pass\n",
@@ -762,33 +727,20 @@ mod tests {
             .expect("open project");
         let read = project
             .fs_read_text(Some("tests"), "a.py")
-            .expect("read works while untrusted");
+            .expect("read works");
         assert_eq!(read["text"], "def test_a():\n    pass\n");
         assert_eq!(read["rootId"], "tests");
 
-        let error = project
+        let written = project
             .fs_write_text(Some("tests"), "a.py", "x = 1\n", None, false)
-            .expect_err("untrusted writes are blocked");
-        assert_eq!(error.code, "E_UNTRUSTED");
-
-        // Trust the engine, then reopen: the same write now succeeds.
-        let manifest = repo_engine_manifest();
-        EngineTrust::new(&fixture.app_data)
-            .trust(&manifest, TrustScope::Installed, "test")
-            .expect("trust");
-        let trusted = HostProject::open(&fixture.root, &fixture.app_data, &[builtin_engine()])
-            .expect("reopen");
-        assert!(trusted.trust.ok);
-        let written = trusted
-            .fs_write_text(Some("tests"), "a.py", "x = 1\n", None, false)
-            .expect("trusted write");
+            .expect("bundled engine write");
         assert_eq!(written["version"], crate::textio::text_version("x = 1\n"));
     }
 
     #[test]
     fn stat_list_and_git_use_the_policy_and_root() {
         crate::isolate_git_discovery();
-        let fixture = fixture("fs", Some(BUILTIN_ENGINE_ID));
+        let fixture = fixture("fs");
         std::fs::write(fixture.root.join("tests").join("a.py"), "a\n").expect("file");
         let project =
             HostProject::open(&fixture.root, &fixture.app_data, &[builtin_engine()]).expect("open");
@@ -816,16 +768,33 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_engine_is_not_found() {
-        let fixture = fixture("ghost", Some("ghost-engine"));
-        let error =
-            HostProject::open(&fixture.root, &fixture.app_data, &[]).expect_err("unknown engine");
-        assert_eq!(error.code, "E_ENGINE_NOT_FOUND");
+    fn a_legacy_descriptor_engine_id_does_not_choose_the_engine() {
+        let base = temp_dir("ghost");
+        let root = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(root.join("tests")).expect("tests");
+        write_project_file(
+            &root,
+            &[Root {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            Some("ghost-engine"),
+        )
+        .expect("legacy descriptor");
+        let host = HostProject::open(&root, &app_data, &[builtin_engine()]).expect("open");
+        assert_eq!(
+            host.engine.as_ref().map(|manifest| manifest.id.as_str()),
+            Some(BUILTIN_ENGINE_ID),
+            "the legacy engine field is metadata, not a binding"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn is_open_for_compares_canonical_roots() {
-        let fixture = fixture("same", Some(BUILTIN_ENGINE_ID));
+        let fixture = fixture("same");
         let project =
             HostProject::open(&fixture.root, &fixture.app_data, &[builtin_engine()]).expect("open");
         assert!(project.is_open_for(&fixture.root));

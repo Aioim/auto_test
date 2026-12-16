@@ -1,12 +1,12 @@
 /**
  * 项目配置页的纯展示逻辑。
  *
- * 这一页要回答四个问题：我在哪个项目、它绑了哪个引擎、它能读写哪些目录、
- * 哪里出了问题。答案分别来自 `project.info`（绑定事实）与 `project.validate`
+ * 这一页要回答四个问题：我在哪个项目、它用什么运行环境、它能读写哪些目录、
+ * 哪里出了问题。答案分别来自 `project.info`（运行时事实）与 `project.validate`
  * （逐项检查）。这里只负责把载荷整理成可以直接渲染的形状，不碰 React、不发
  * IPC，因此可以用一个 node 测试覆盖。
  *
- * 检查项的 `name` 是 sidecar 的稳定契约（`root` / `projectFile` / `engine` /
+ * 检查项的 `name` 是宿主的稳定契约（`root` / `projectFile` / `engine` /
  * `tool:<名>` / `root:<id>` / `roots` / `git`），分组只看名字前缀，不解析
  * message 文案——文案改了不该影响页面结构。
  */
@@ -104,7 +104,7 @@ export function summarizeChecks(checks: readonly ProjectCheck[]): CheckSummary {
   }
 }
 
-/** 按分组切分（保持 sidecar 给出的顺序），空分组不出现。 */
+/** 按分组切分（保持宿主给出的顺序），空分组不出现。 */
 export function groupChecks(
   checks: readonly ProjectCheck[]
 ): { kind: CheckKind; checks: ProjectCheck[] }[] {
@@ -148,7 +148,7 @@ export interface RootGroup<T> {
 
 /**
  * 按用途分组，顺序固定为 代码 → 用例 → 数据（README 与设计文档的统一顺序），
- * 未知 kind 排在最后，保证页面顺序不随项目文件里的书写顺序抖动。
+ * 未知 kind 排在最后，保证页面顺序不随配置里的书写顺序抖动。
  */
 const KNOWN_ROOT_KINDS: ReadonlySet<string> = new Set(KIND_ORDER)
 
@@ -175,40 +175,41 @@ export function rootRelativeLabel(relative: string | null | undefined): string {
   return text === "" ? "." : text
 }
 
-// ---------------------------------------------------------------- 引擎绑定
+// ---------------------------------------------------------------- 运行状态
 
-export type EngineBindingState =
-  /** 项目文件里的引擎已解析、清单已加载。 */
-  | "bound"
-  /** 项目文件声明了引擎，但本地解析不到（未注册 / 已停用 / 清单损坏）。 */
-  | "unresolved"
-  /** 项目文件没有声明引擎（L0/L1 只读打开）。 */
-  | "unbound"
-  /** 项目目录里根本没有 autotest.project.yaml。 */
-  | "no-file"
+/**
+ * 项目是否能用内置 pytest 引擎运行。
+ *
+ * 引擎是应用级能力，不再是项目配置的一部分：项目只要配置了根（或目录里
+ * 有 pytest 证据），打开就自动使用随包引擎，无需绑定、注册或确认信任。
+ */
+export type RuntimeState =
+  /** 项目有可用引擎，可以分析、运行与编辑。 */
+  | "ready"
+  /** 已配置根，但应用随包引擎不可用：只读。 */
+  | "no-engine"
+  /** 没有配置根，也没有 pytest 证据：只读。 */
+  | "readonly"
   /** 没有打开任何项目。 */
   | "no-project"
 
-export interface EngineBindingInput {
+export interface RuntimeInput {
   engine: { id: string } | null
-  projectFileV2: { engine: { id: string } | null } | null
+  roots?: readonly unknown[]
 }
 
-export function engineBindingState(
-  project: EngineBindingInput | null
-): EngineBindingState {
+export function runtimeState(project: RuntimeInput | null): RuntimeState {
   if (!project) return "no-project"
-  if (project.engine) return "bound"
-  if (!project.projectFileV2) return "no-file"
-  return project.projectFileV2.engine ? "unresolved" : "unbound"
+  if (project.engine) return "ready"
+  return project.roots && project.roots.length > 0 ? "no-engine" : "readonly"
 }
 
-export const BINDING_HINT: Record<EngineBindingState, string> = {
-  bound: "",
-  unresolved:
-    "项目声明的引擎在本地解析不到：pytest 项目重新打开会自动绑定内置引擎；仍失败时检查 .autotest/autotest.project.yaml。",
-  unbound: "项目没有绑定引擎：当前只读打开。pytest 项目重新打开会自动绑定内置引擎。",
-  "no-file": "项目还没有生成 .autotest/autotest.project.yaml：保存根后自动生成；pytest 项目打开时也会自动生成。",
+export const RUNTIME_HINT: Record<RuntimeState, string> = {
+  ready: "",
+  "no-engine":
+    "项目已配置根，但应用内置的 pytest 引擎不可用：当前以只读方式打开，请检查应用安装或重新打开项目。",
+  readonly:
+    "当前目录没有可识别的 pytest 用例，也没有配置根：以只读方式打开。在「项目配置」里添加根后即可使用内置引擎。",
   "no-project": "还没有打开项目。",
 }
 
@@ -317,10 +318,40 @@ export function normalizeDraftPath(value: string): string {
 }
 
 /**
+ * 原生目录选择器在 Windows 上返回 `\\?\E:\...`（长路径前缀）或
+ * `\\?\UNC\server\share`；显示和比较前统一还原成常规路径。
+ */
+export function normalizeNativePath(value: string): string {
+  if (value.startsWith("\\\\?\\UNC\\")) return `\\\\${value.slice(8)}`
+  if (value.startsWith("\\\\?\\")) return value.slice(4)
+  return value
+}
+
+/**
+ * 两个项目根是否指向同一目录：忽略 Windows verbatim 前缀、斜杠方向、
+ * 末尾斜杠和盘符/UNC 大小写，避免宿主返回的 `E:\...` 与状态里的
+ * `\\?\E:\...` 被当成两个项目。
+ */
+export function sameProjectRoot(
+  left: string | null | undefined,
+  right: string | null | undefined
+): boolean {
+  if (!left || !right) return false
+  const normalize = (value: string) =>
+    normalizeNativePath(value.trim()).replace(/\\/g, "/").replace(/\/+$/, "")
+  const a = normalize(left)
+  const b = normalize(right)
+  if (!a || !b) return false
+  if (a === b) return true
+  const windows = /^[a-zA-Z]:\//.test(a) || a.startsWith("//")
+  return windows && a.toLowerCase() === b.toLowerCase()
+}
+
+/**
  * 编辑行的字段校验。
  *
- * 规则与 sidecar 的 `normalize_roots` 一一对应（id 正则、kind 枚举、项目相对
- * POSIX 路径、无 ..），所以在页面里能过的配置一定能生成出可读的项目文件。
+ * 规则与宿主的 `normalize_roots` 一一对应（id 正则、kind 枚举、项目相对
+ * POSIX 路径、无 ..），所以在页面里能过的配置一定能被重新打开解析。
  */
 export function validateRootDrafts(drafts: readonly ConfigRootDraft[]): DraftError[] {
   const errors: DraftError[] = []

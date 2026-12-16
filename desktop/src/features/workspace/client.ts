@@ -1,13 +1,13 @@
 /**
  * 运行时数据访问层的唯一 IPC 出口。
  *
- * 全部方法都走 autotest-core 的 `rpc` 命令；纯浏览器预览没有 sidecar，这里
+ * 全部方法都走宿主的类型化命令（`host_*`）；纯浏览器预览没有宿主通道，这里
  * 抛 `E_NO_PROVIDER`，由 store 展示「不可用」，不伪造数据。
  */
 
 import { invoke, isTauri } from "@tauri-apps/api/core"
 
-import { HostError, type HostFailure } from "@/lib/rpc"
+import { HostError, type HostFailure } from "@/lib/host"
 import type {
   CasesProjection,
   DataPayload,
@@ -29,11 +29,6 @@ import {
   type V2Projection,
 } from "./v2"
 
-export const SCAN_TIMEOUT_MS = 120_000
-export const READ_TIMEOUT_MS = 30_000
-//: A refresh may wait for several domains server-side (~90s budget).
-export const REFRESH_TIMEOUT_MS = 120_000
-
 export type SemanticKind = ProjectionKind
 
 /**
@@ -51,11 +46,6 @@ export function workspaceProjectRoot(): string | null {
 
 export function workspacePython(): string | null {
   return openManifest?.python ?? null
-}
-
-export function workspaceTrusted(): boolean {
-  const trust = openManifest?.trust as { ok?: unknown } | null | undefined
-  return Boolean(trust?.ok)
 }
 
 export class WorkspaceError extends Error {
@@ -149,67 +139,64 @@ function failureOf(raw: unknown): WorkspaceFailure {
   }
 }
 
+/** 调用宿主的类型化命令；浏览器预览没有宿主通道。 */
+async function hostInvoke<T>(
+  command: string,
+  args: Record<string, unknown>
+): Promise<T> {
+  if (!isTauri()) {
+    throw new WorkspaceError({
+      code: "E_NO_PROVIDER",
+      stage: "ipc",
+      message: "当前为浏览器预览，没有宿主通道",
+    })
+  }
+  try {
+    return await invoke<T>(command, args)
+  } catch (raw) {
+    throw new WorkspaceError(failureOf(raw))
+  }
+}
+
 /**
- * 优先走宿主的类型化命令；宿主没打开项目/没实现该方法时回落到 legacy `rpc`。
+ * 调用允许以 `null` 表示「没有这条记录」的命令。
  *
- * 真正的业务错误（`E_ENGINE_*`、`E_CONFLICT` 等）不会被吞掉：只有「宿主没有这条
- * 通道」类错误才回落，否则两个实现的行为差异会被掩盖。
+ * 与 `hostInvoke` 分开：`null` 是宿主返回的业务结果，不能和「没有宿主通道」
+ * 混为一谈，由调用方转成明确的业务错误。
  */
-async function hostOrRpc<T>(
+async function hostInvokeMaybe<T>(
   command: string,
-  args: Record<string, unknown>,
-  _method: string,
-  _params: Record<string, unknown>,
-  _timeoutMs: number
-): Promise<T> {
-  if (isTauri()) {
-    try {
-      return await invoke<T>(command, args)
-    } catch (raw) {
-      throw new WorkspaceError(failureOf(raw))
-    }
+  args: Record<string, unknown>
+): Promise<T | null> {
+  if (!isTauri()) {
+    throw new WorkspaceError({
+      code: "E_NO_PROVIDER",
+      stage: "ipc",
+      message: "当前为浏览器预览，没有宿主通道",
+    })
   }
-  throw new WorkspaceError({
-    code: "E_NO_PROVIDER",
-    stage: "ipc",
-    message: "当前为浏览器预览，没有宿主通道",
-  })
+  try {
+    return (await invoke<T | null>(command, args)) ?? null
+  } catch (raw) {
+    throw new WorkspaceError(failureOf(raw))
+  }
 }
 
-/** Like `hostOrRpc`, but `null` from the host also falls back to legacy `rpc`. */
-async function hostOrRpcMaybe<T>(
-  command: string,
-  args: Record<string, unknown>,
-  _method: string,
-  _params: Record<string, unknown>,
-  _timeoutMs: number
-): Promise<T> {
-  if (isTauri()) {
-    try {
-      const result = await invoke<T | null>(command, args)
-      if (result !== null && result !== undefined) {
-        return result
-      }
-    } catch (raw) {
-      throw new WorkspaceError(failureOf(raw))
-    }
-  }
-  throw new WorkspaceError({
-    code: "E_NO_PROVIDER",
-    stage: "ipc",
-    message: "当前为浏览器预览，没有宿主通道",
-  })
+function runMissing(message: string): WorkspaceError {
+  return new WorkspaceError({ code: "E_RUN_NOT_FOUND", stage: "ipc", message })
 }
 
-/** 项目绑定的引擎事实：`project.open` 里 `project.engine` 的形状。 */
+/** 项目运行使用的完整引擎事实：`project.open` / `project.info` 的 `project.engine`。 */
 export interface ProjectEngineSummary {
   id: string
   name: string
   version: string
   kind: string
   root: string
-  trusted: boolean
   profile: "readonly" | "runner" | "authoring" | "full"
+  runnable: boolean
+  editable: boolean
+  capabilities: string[]
 }
 
 export interface ProjectRootSummary {
@@ -223,27 +210,18 @@ export interface ProjectRootSummary {
   writable: boolean
 }
 
-/** `.autotest/autotest.project.yaml` 里的一条根（生成物里的原始声明，未解析成绝对路径）。 */
+/** 旧 `.autotest/autotest.project.yaml`（仅兼容读取）里的一条根。 */
 export interface ProjectFileRoot {
   id: string
   kind: string
   path: string
 }
 
-/** 磁盘上由项目配置生成的 v2 项目文件；未生成时为 `null`。 */
+/** 磁盘上的旧版 v2 项目文件（仅兼容读取）；不存在时为 `null`。 */
 export interface ProjectFileV2Summary {
   schemaVersion: number
   path: string
-  engine: { id: string } | null
   roots: ProjectFileRoot[]
-}
-
-/** 注册表里的一条引擎（`project.info.registry.engines`）。 */
-export interface RegistryEngineEntry {
-  id: string
-  root: string
-  enabled: boolean
-  registeredAt: string
 }
 
 export interface ProjectSummary {
@@ -251,28 +229,18 @@ export interface ProjectSummary {
   name: string
   root: string
   engine: ProjectEngineSummary | null
-  engineRoot: string | null
   /** `{python}` 解析到的解释器（项目配置优先，否则自动选择）。 */
   python?: string | null
   roots: ProjectRootSummary[]
-  writableRoots: string[]
-  healthy: boolean
-  warnings: string[]
   projectFileV2: ProjectFileV2Summary | null
   /** 打开时刻（ISO 8601），页面用来显示「什么时候读的这份配置」。 */
   openedAt?: string
 }
 
-export async function openProject(
-  root: string,
-  engineId?: string | null
-): Promise<ProjectSummary> {
-  const result = await hostOrRpc<{ schemaVersion: number; project: ProjectSummary }>(
+export async function openProject(root: string): Promise<ProjectSummary> {
+  const result = await hostInvoke<{ schemaVersion: number; project: ProjectSummary }>(
     "host_project_open",
-    { path: root, engineId: engineId ?? null },
-    "project.open",
-    { path: root, save: true, engineId: engineId ?? null },
-    SCAN_TIMEOUT_MS
+    { path: root }
   )
   return result.project
 }
@@ -280,32 +248,16 @@ export async function openProject(
 export interface ProjectInfo {
   schemaVersion: number
   project: ProjectSummary | null
-  /** 项目配置（引擎 + 根）；没有打开项目时为 null。 */
+  /** 项目配置（根 + 解释器）；没有打开项目时为 null。 */
   config: ProjectConfig | null
-  engine: ProjectEngineInfo | null
-  registry: { path: string; engines: RegistryEngineEntry[]; warning?: string }
   state: Record<string, unknown>
 }
 
 /**
- * `project.info.engine`：当前绑定引擎的完整事实。
- *
- * 比 `ProjectSummary.engine` 多出 `source` / `runnable` / `editable` /
- * `capabilities`：页面用它说明「这个引擎能做什么」，不需要再拉一次 `engine.list`。
+ * 运行环境卡使用的引擎类型；与 `ProjectSummary.engine` 是同一份事实。
+ * 页面直接用 `project.engine`，不再同时读取 `project.info.engine`。
  */
-export interface ProjectEngineInfo {
-  id: string
-  name: string
-  version: string
-  kind: string
-  source: string
-  root: string
-  trusted: boolean
-  profile: "readonly" | "runner" | "authoring" | "full"
-  runnable: boolean
-  editable: boolean
-  capabilities: string[]
-}
+export type ProjectEngineInfo = ProjectEngineSummary
 
 export type ProjectCheckStatus = "ok" | "warn" | "error"
 
@@ -326,44 +278,33 @@ export interface ProjectValidation {
   valid: boolean
   root: string
   schemaVersion: number
-  projectFile: ProjectFileV2Summary | null
-  engine: Record<string, unknown> | null
+  projectFileV2: ProjectFileV2Summary | null
+  python: string | null
   checks: ProjectValidationCheck[]
-  warnings: string[]
   git: Record<string, unknown> | null
 }
 
 /**
- * 体检：项目文件 / 引擎 / 工具链 / 每个根 / Git。
+ * 体检：引擎 / 解释器 / 工具链 / 每个根 / 旧项目文件（如有）/ Git。
  *
  * 会真实探测工具链（`python --version` 之类），所以只能由用户显式触发，
  * 不在打开页面时自动跑。`path` 省略时校验当前打开的项目。
  */
 export function validateProject(path?: string | null): Promise<ProjectValidation> {
-  return hostOrRpc<ProjectValidation>(
+  return hostInvoke<ProjectValidation>(
     "host_project_validate",
-    { path: path ?? null },
-    "project.validate",
-    { path: path ?? null },
-    SCAN_TIMEOUT_MS
+    { path: path ?? null }
   )
 }
 
-/** 当前项目的绑定事实（引擎、根、警告），「项目」页与只读降级用。 */
+/** 当前项目的完整事实（工作区、配置、引擎），「项目」页与只读降级用。 */
 export function getProjectInfo(): Promise<ProjectInfo> {
-  return hostOrRpc<ProjectInfo>(
-    "host_project_info",
-    {},
-    "project.info",
-    {},
-    READ_TIMEOUT_MS
-  )
+  return hostInvoke<ProjectInfo>("host_project_info", {})
 }
 
 export interface ProjectInitResult {
   schemaVersion: number
   path: string
-  engineId: string | null
   roots: ProjectRootSummary[]
 }
 
@@ -375,15 +316,14 @@ export interface ProjectConfigRoot {
 }
 
 /**
- * 项目配置：引擎 + 根。
+ * 项目配置：根 + 解释器。引擎是应用级能力，不作为项目配置保存。
  *
- * 这是「项目配置」页维护的唯一输入；项目里的
- * `.autotest/autotest.project.yaml` 由它生成（`file` 描述生成物的状态）。
+ * 这是「项目配置」页维护的唯一输入，保存在应用数据目录；`file` 仅描述旧
+ * 项目文件的兼容读取状态。
  */
 export interface ProjectConfig {
   root: string
   configured: boolean
-  engineId: string | null
   /** 已保存的解释器路径；null 表示自动选择。 */
   python: string | null
   roots: ProjectConfigRoot[]
@@ -399,7 +339,6 @@ export interface SaveProjectConfigResult {
   schemaVersion: number
   path: string
   relative: string
-  engineId: string | null
   python: string | null
   roots: ProjectConfigRoot[]
   updatedAt: string
@@ -407,7 +346,7 @@ export interface SaveProjectConfigResult {
 }
 
 /**
- * 保存项目配置并重新生成 `.autotest/autotest.project.yaml`。
+ * 保存项目配置并重新打开项目。
  *
  * 根由用户在前端维护，后端只做与解析器同一套规则的校验（不会按
  * `tests/`、`test_data/` 这类目录名去发现根——引擎的目录结构不代表项目的测试结构）。
@@ -415,31 +354,18 @@ export interface SaveProjectConfigResult {
  * `python` 省略表示保留已保存的解释器；传 `""`/`null` 表示恢复自动选择。
  */
 export function saveProjectConfig(options: {
-  /** 兼容旧调用；引擎选择已从产品界面移除，省略即不绑定。 */
-  engineId?: string | null
   roots: ProjectConfigRoot[]
   python?: string | null
   path?: string | null
 }): Promise<SaveProjectConfigResult> {
-  return hostOrRpc<SaveProjectConfigResult>(
+  return hostInvoke<SaveProjectConfigResult>(
     "host_project_config_set",
     {
-      engineId: options.engineId?.trim() ? options.engineId.trim() : null,
       roots: options.roots,
       pythonPresent: options.python !== undefined,
       python: options.python?.trim() || null,
       path: options.path ?? null,
-    },
-    "project.config.set",
-    {
-      engineId: options.engineId?.trim() ? options.engineId.trim() : null,
-      roots: options.roots,
-      path: options.path ?? null,
-      ...(options.python === undefined
-        ? {}
-        : { python: options.python?.trim() || null }),
-    },
-    SCAN_TIMEOUT_MS
+    }
   )
 }
 
@@ -466,12 +392,9 @@ export function detectProjectPythons(path?: string | null): Promise<{
   effective: string | null
   candidates: ProjectPythonCandidate[]
 }> {
-  return hostOrRpc(
+  return hostInvoke(
     "host_project_python_detect",
-    { path: path ?? null },
-    "project.python.detect",
-    { path: path ?? null },
-    SCAN_TIMEOUT_MS
+    { path: path ?? null }
   )
 }
 
@@ -480,7 +403,6 @@ export interface ToolchainRepair {
   schemaVersion: number
   ok: boolean
   root: string
-  engineId: string | null
   previousPython: string | null
   python: string | null
   changed: boolean
@@ -494,9 +416,6 @@ export interface ToolchainRepair {
   canInstall: boolean
 }
 
-//: `pip install` 走的是显式按钮；给它比普通探测更长的上限。
-export const REPAIR_TIMEOUT_MS = 240_000
-
 /**
  * 修复项目运行环境：挑一个能启动、且带 pytest 的解释器写回项目配置。
  *
@@ -507,12 +426,9 @@ export function repairProjectToolchain(
   install = false,
   path?: string | null
 ): Promise<ToolchainRepair> {
-  return hostOrRpc(
+  return hostInvoke(
     "host_project_python_repair",
-    { path: path ?? null, install },
-    "project.python.repair",
-    { path: path ?? null, install },
-    REPAIR_TIMEOUT_MS
+    { path: path ?? null, install }
   )
 }
 
@@ -522,13 +438,7 @@ export function getProjectRoots(): Promise<{
   projectRoot: string
   roots: ProjectRootSummary[]
 }> {
-  return hostOrRpc(
-    "host_project_roots",
-    {},
-    "project.roots",
-    {},
-    READ_TIMEOUT_MS
-  )
+  return hostInvoke("host_project_roots", {})
 }
 
 /** 一条目录建议：路径（项目相对）+ 数量 + 为什么推荐它。 */
@@ -538,30 +448,15 @@ export interface RootSuggestion {
   reason: string
 }
 
-/** 项目目录里发现的引擎包（扫描时识别，未注册也可以直接绑定）。 */
-export interface ProjectEngineRef {
-  /** 项目相对路径；"." 表示项目根本身就是引擎包。 */
-  path: string
-  id: string | null
-  name?: string | null
-  version?: string | null
-  kind?: string | null
-  /** 清单读不出来时为 null，并在 error 里说明。 */
-  error?: string | null
-  trusted?: boolean | null
-}
-
 /**
  * 扫描一个目录，给出用例 / 数据 / 代码根的建议（`project.scan`）。
  *
- * 只读、不写配置：建议来自目录里的真实文件（引擎的 testPatterns / 通用多语言
- * 模式），是否采用由用户在弹窗里决定。项目里自带的引擎目录不会被当成候选项，
- * 而是单独列在 `engines` 里，供弹窗作为可绑定引擎。
+ * 只读、不写配置：建议来自目录里的真实文件，是否采用由用户在弹窗里决定。
+ * 扫描不解析或绑定引擎包，也不返回引擎身份。
  */
 export interface ProjectScanResult {
   schemaVersion: number
   path: string
-  engineId: string | null
   scanned: number
   truncated: boolean
   suggestions: {
@@ -571,11 +466,9 @@ export interface ProjectScanResult {
     pages: RootSuggestion[]
     code: RootSuggestion[]
   }
-  /** 项目目录里发现的引擎包（含项目根自身）。 */
-  engines?: ProjectEngineRef[]
   /**
-   * 是否看起来是 pytest 项目。只支持 pytest，所以打开时据此自动绑定内置
-   * 引擎；这里是给弹窗解释用的证据，不参与运行时判断。
+   * 是否看起来是 pytest 项目。只支持 pytest，打开时据此自动使用内置引擎；
+   * 这里是给弹窗解释用的证据，不参与运行时判断。
    */
   pytest?: {
     detected: boolean
@@ -584,26 +477,14 @@ export interface ProjectScanResult {
     testFiles: number
     testDirs: string[]
   }
-  /** 引擎没解析到等非致命问题，给弹窗解释用。 */
-  warnings?: string[]
 }
 
 export function scanProject(options: {
   path: string
-  engineId?: string | null
 }): Promise<ProjectScanResult> {
-  return hostOrRpc<ProjectScanResult>(
+  return hostInvoke<ProjectScanResult>(
     "host_project_scan",
-    {
-      path: options.path,
-      engineId: options.engineId?.trim() ? options.engineId.trim() : null,
-    },
-    "project.scan",
-    {
-      path: options.path,
-      engineId: options.engineId?.trim() ? options.engineId.trim() : null,
-    },
-    SCAN_TIMEOUT_MS
+    { path: options.path }
   )
 }
 
@@ -624,23 +505,17 @@ export function checkProjectPaths(options: {
   root: string
   results: ProjectPathCheck[]
 }> {
-  return hostOrRpc(
+  return hostInvoke(
     "host_project_paths",
-    { path: options.path, paths: options.paths },
-    "project.paths",
-    { path: options.path, paths: options.paths },
-    READ_TIMEOUT_MS
+    { path: options.path, paths: options.paths }
   )
 }
 
 /** 打开当前项目的工作区：v2 清单（能力、根、引擎、各域版本）。 */
 export async function openWorkspace(): Promise<WorkspaceManifest> {
-  const manifest = await hostOrRpc<WorkspaceManifest>(
+  const manifest = await hostInvoke<WorkspaceManifest>(
     "host_workspace_open",
-    {},
-    "workspace.open",
-    {},
-    SCAN_TIMEOUT_MS
+    {}
   )
   openManifest = manifest
   return manifest
@@ -671,50 +546,35 @@ export function workspaceProjection(
   since?: string | null
 ): Promise<CasesProjection | DataPayload | GitProjection | RunsProjection> {
   if (kind === "cases") {
-    return hostOrRpc<V2Projection<V2CaseUnit>>(
+    return hostInvoke<V2Projection<V2CaseUnit>>(
       "host_workspace_get",
-      { kind, since: since ?? null },
-      "workspace.get",
-      { kind, since: since ?? null },
-      SCAN_TIMEOUT_MS
+      { kind, since: since ?? null }
     ).then(casesFromV2)
   }
   if (kind === "data") {
-    return hostOrRpc<V2Projection<V2DataUnit>>(
+    return hostInvoke<V2Projection<V2DataUnit>>(
       "host_workspace_get",
-      { kind, since: since ?? null },
-      "workspace.get",
-      { kind, since: since ?? null },
-      SCAN_TIMEOUT_MS
+      { kind, since: since ?? null }
     ).then(dataFromV2)
   }
   if (kind === "git") {
-    return hostOrRpc<V2GitStatus>(
+    return hostInvoke<V2GitStatus>(
       "host_workspace_git",
-      {},
-      "workspace.git",
-      {},
-      READ_TIMEOUT_MS
+      {}
     ).then((raw) => gitFromV2(raw, workspaceProjectRoot()))
   }
-  return hostOrRpc<RunsProjection>(
+  return hostInvoke<RunsProjection>(
     "host_workspace_runs",
-    { limit: 50, since: since ?? null },
-    "workspace.runs",
-    { since: since ?? null },
-    READ_TIMEOUT_MS
+    { limit: 50, since: since ?? null }
   )
 }
 
 export function workspaceDelta(
   since: Record<string, string | undefined>
 ): Promise<WorkspaceDelta> {
-  return hostOrRpc<WorkspaceDelta>(
+  return hostInvoke<WorkspaceDelta>(
     "host_workspace_delta",
-    { since },
-    "workspace.delta",
-    { since },
-    READ_TIMEOUT_MS
+    { since }
   )
 }
 
@@ -725,22 +585,16 @@ export interface GroupRowsPayload {
 
 /** Lazy parameter rows for the data page; the projection no longer ships them. */
 export function dataRows(ids: string[]): Promise<GroupRowsPayload> {
-  return hostOrRpc<GroupRowsPayload>(
+  return hostInvoke<GroupRowsPayload>(
     "host_workspace_data_rows",
-    { ids },
-    "workspace.data.rows",
-    { ids },
-    READ_TIMEOUT_MS
+    { ids }
   )
 }
 
 export function refreshWorkspace(kinds?: string[]): Promise<WorkspaceDelta> {
-  return hostOrRpc<WorkspaceDelta>(
+  return hostInvoke<WorkspaceDelta>(
     "host_workspace_refresh",
-    { kinds: kinds ?? null },
-    "workspace.refresh",
-    { kinds: kinds ?? null },
-    REFRESH_TIMEOUT_MS
+    { kinds: kinds ?? null }
   )
 }
 
@@ -751,12 +605,9 @@ export function refreshWorkspace(kinds?: string[]): Promise<WorkspaceDelta> {
  * 的 `locator.file` / `group.file` 都是项目相对路径，不需要前端知道根 id。
  */
 export function readText(path: string, rootId?: string | null): Promise<FileContent> {
-  return hostOrRpc<FileContent>(
+  return hostInvoke<FileContent>(
     "host_fs_read_text",
-    { rootId: rootId ?? null, path },
-    "fs.readText",
-    { rootId: rootId ?? null, path },
-    READ_TIMEOUT_MS
+    { rootId: rootId ?? null, path }
   )
 }
 
@@ -772,24 +623,24 @@ export interface WatchStatus {
 }
 
 export function watchStatus(): Promise<WatchStatus> {
-  return hostOrRpc<WatchStatus>(
+  return hostInvoke<WatchStatus>(
     "host_workspace_watch_status",
-    {},
-    "watch.status",
-    {},
-    READ_TIMEOUT_MS
+    {}
   )
 }
 
 /** 取消一次 v2 运行（command 走本地终止，adapter 转发给 Executor）。 */
-export function cancelRun(runId: string): Promise<{ runId: string; state: string }> {
-  return hostOrRpcMaybe<{ runId: string; state: string }>(
+export async function cancelRun(
+  runId: string
+): Promise<{ runId: string; state: string }> {
+  const result = await hostInvokeMaybe<{ runId: string; state: string }>(
     "host_run_cancel",
-    { runId },
-    "run.cancel",
-    { runId },
-    READ_TIMEOUT_MS
+    { runId }
   )
+  if (result === null) {
+    throw runMissing("该运行当前不在宿主中运行，无法取消")
+  }
+  return result
 }
 
 export interface StartedRun {
@@ -805,8 +656,6 @@ export interface RunStatusPayload {
   state: string
   status: string
   startedAt?: string
-  logTail?: string[]
-  logLines?: number
   counts?: Record<string, number>
   message?: string | null
 }
@@ -815,13 +664,13 @@ export interface RunStatusPayload {
  * 启动一次运行；立即返回 `runId`，进度靠 `run.status` 轮询。
  *
  * `targets` 是引擎目标（`CaseRow.runTarget`，缺省用用例 key）；`run.start`
- * 自带 `E_RUN_BUSY`（同一时刻只允许一个运行）与信任/工具链门禁。
+ * 自带 `E_RUN_BUSY`（同一时刻只允许一个运行）与工具链门禁。
  */
 export function startRun(
   targets: string[],
   options: { label?: string | null; timeoutSec?: number | null } = {}
 ): Promise<StartedRun> {
-  return hostOrRpc<StartedRun>(
+  return hostInvoke<StartedRun>(
     "host_run_start",
     {
       targets,
@@ -829,25 +678,20 @@ export function startRun(
       env: null,
       label: options.label ?? null,
       timeoutSec: options.timeoutSec ?? null,
-    },
-    "run.start",
-    {
-      targets,
-      label: options.label ?? null,
-      timeoutSec: options.timeoutSec ?? null,
-    },
-    READ_TIMEOUT_MS
+    }
   )
 }
 
-export function runStatus(runId: string): Promise<RunStatusPayload> {
-  return hostOrRpcMaybe<RunStatusPayload>(
+/** 常规状态轮询：宿主默认不读日志，也不下发 `logTail` / `logLines`。 */
+export async function runStatus(runId: string): Promise<RunStatusPayload> {
+  const status = await hostInvokeMaybe<RunStatusPayload>(
     "host_run_status",
-    { runId },
-    "run.status",
-    { runId },
-    READ_TIMEOUT_MS
+    { runId }
   )
+  if (status === null) {
+    throw runMissing("找不到该运行：它可能已结束或已从账本移除")
+  }
+  return status
 }
 
 export interface RunLogPayload {
@@ -855,18 +699,18 @@ export interface RunLogPayload {
   text: string
   path?: string | null
   lines?: number
-  chars?: number
 }
 
 /** 读取一次运行的持久化日志（账本 artifacts/run.log）。 */
-export function runLog(runId: string): Promise<RunLogPayload> {
-  return hostOrRpcMaybe<RunLogPayload>(
+export async function runLog(runId: string): Promise<RunLogPayload> {
+  const payload = await hostInvokeMaybe<RunLogPayload>(
     "host_run_log",
-    { runId },
-    "run.log",
-    { runId },
-    READ_TIMEOUT_MS
+    { runId }
   )
+  if (payload === null) {
+    throw runMissing("找不到该运行的日志")
+  }
+  return payload
 }
 
 export interface AttachmentData {
@@ -874,14 +718,11 @@ export interface AttachmentData {
   base64: string
 }
 
-/** v2 运行附件：账本 artifacts 内的文件（`reference` 模式由 sidecar 内部回落）。 */
+/** v2 运行附件：账本 artifacts 内的文件，`reference` 模式读取账本记录的目录。 */
 export function runAttachment(runId: string, path: string): Promise<AttachmentData> {
-  return hostOrRpc<AttachmentData>(
+  return hostInvoke<AttachmentData>(
     "host_run_attachment",
-    { runId, path },
-    "run.attachment",
-    { runId, path },
-    READ_TIMEOUT_MS
+    { runId, path }
   )
 }
 
@@ -896,18 +737,12 @@ export interface RecentProject {
   openedAt: string
 }
 
-/** 最近打开的项目（sidecar 状态文件，不依赖 localStorage）。 */
+/** 最近打开的项目（宿主会话状态文件，不依赖 localStorage）。 */
 export function recentProjects(): Promise<{
   recent: RecentProject[]
   current: string | null
 }> {
-  return hostOrRpc(
-    "host_project_recent",
-    {},
-    "project.recent",
-    {},
-    READ_TIMEOUT_MS
-  )
+  return hostInvoke("host_project_recent", {})
 }
 export interface ImportedRun {
   id: string
@@ -925,11 +760,8 @@ export function importRun(
   format?: "junit" | null,
   label?: string | null
 ): Promise<ImportedRun> {
-  return hostOrRpc<ImportedRun>(
+  return hostInvoke<ImportedRun>(
     "host_run_import",
-    { dir, format: format ?? null, label: label ?? null },
-    "run.import",
-    { dir, format: format ?? null, label: label ?? null },
-    SCAN_TIMEOUT_MS
+    { dir, format: format ?? null, label: label ?? null }
   )
 }

@@ -58,7 +58,7 @@ export function initialWorkspaceState(): WorkspaceState {
  *
  * 同一个根、工作区已就绪时不必重复打开（「最近项目」刷新会反复触发它）。
  * 但「重新打开同一个项目」必须例外（`force`）：保存项目配置或用「打开项目」
- * 重开之后，sidecar 里已经是按新配置建的工作区，前端若继续用旧投影，就会停在
+ * 重开之后，宿主里已经是按新配置建的工作区，前端若继续用旧投影，就会停在
  * 旧的空列表上——看起来像“配置了却加载不出来”。
  */
 export function shouldBootstrapWorkspace(input: {
@@ -85,7 +85,7 @@ export function failureState(
 /**
  * Shell phase for a failure.
  *
- * `E_NO_PROVIDER` means there is no channel at all (browser preview, sidecar
+ * `E_NO_PROVIDER` means there is no channel at all (browser preview, host
  * down); `E_PROJECT_NOT_FOUND` means the channel answered but nothing is open.
  * Those two used to collapse into one "数据通道不可用" page, which sent users
  * looking for a channel problem when they only had to open a project.
@@ -207,7 +207,7 @@ export function reduceBootstrap(
 /**
  * Merge a data projection that arrived after the bootstrap (reload / push).
  *
- * The sidecar always ships a complete projection, so this replaces the domain
+ * The host always ships a complete projection, so this replaces the domain
  * as a whole; only the objects of unchanged files are reused so the data page
  * keeps its selection, filters and scroll position.
  */

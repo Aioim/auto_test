@@ -550,10 +550,7 @@ impl EngineManifest {
     }
 
     /// The UI's editing gate: `readonly` / `runner` / `authoring` / `full`.
-    pub fn profile(&self, trusted: bool) -> &'static str {
-        if !trusted {
-            return "readonly";
-        }
+    pub fn profile(&self) -> &'static str {
         let available = self.available();
         let enabled = |name: &str| {
             available
@@ -599,7 +596,7 @@ impl EngineManifest {
         Some(launch)
     }
 
-    /// Best-effort analyzer entry file, for trust hashing.
+    /// Best-effort analyzer entry file, used to key the analysis cache.
     pub fn adapter_entry_path(&self) -> Option<PathBuf> {
         let analysis = self.analysis.as_ref()?;
         let adapter = analysis.adapter.as_ref()?;
@@ -648,54 +645,6 @@ impl EngineManifest {
     pub fn adapter_entry_hash(&self) -> Option<String> {
         let entry = self.adapter_entry_path()?;
         let bytes = std::fs::read(entry).ok()?;
-        Some(hex(Sha256::digest(bytes).as_slice()))
-    }
-
-    /// Aggregate hash of the files listed in `integrity.files`.
-    ///
-    /// `None` means "not declared or unreadable"; callers that require an
-    /// integrity file treat unreadable as a mismatch. The Python sidecar
-    /// truncates this digest to 16 hex chars, so the host does too — the stored
-    /// trust record must remain comparable across the two implementations.
-    pub fn integrity_hash(&self) -> Option<String> {
-        let files = self.integrity_files.as_ref()?;
-        let sums = self.root().join(files);
-        let text = std::fs::read_to_string(&sums).ok()?;
-        let mut digest = Sha256::new();
-        let mut entries = 0u64;
-        let mut missing = 0u64;
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let Some((expected, rest)) = line.split_once(char::is_whitespace) else {
-                continue;
-            };
-            let relative = rest.trim().trim_start_matches('*').trim();
-            if relative.is_empty() {
-                continue;
-            }
-            entries += 1;
-            let actual = match std::fs::read(self.root().join(relative)) {
-                Ok(bytes) => hex(Sha256::digest(bytes).as_slice()),
-                Err(_) => {
-                    missing += 1;
-                    "missing".to_string()
-                }
-            };
-            digest.update(format!(
-                "{}  {relative}  {actual}\n",
-                expected.to_lowercase()
-            ));
-        }
-        digest.update(format!("entries={entries} missing={missing}"));
-        Some(hex(digest.finalize().as_slice())[..16].to_string())
-    }
-
-    /// SHA-256 of the manifest file itself (full hex).
-    pub fn manifest_hash(&self) -> Option<String> {
-        let bytes = std::fs::read(&self.path).ok()?;
         Some(hex(Sha256::digest(bytes).as_slice()))
     }
 
@@ -1593,9 +1542,7 @@ mod tests {
         assert!(manifest.has("cases"));
         assert!(manifest.has("data"));
         assert!(manifest.has("create"));
-        assert_eq!(manifest.profile(true), "full");
-        assert_eq!(manifest.profile(false), "readonly");
-        assert!(manifest.manifest_hash().is_some());
+        assert_eq!(manifest.profile(), "full");
         assert!(manifest.adapter_entry_path().is_some());
         assert!(manifest.adapter_entry_hash().is_some());
 
@@ -1691,7 +1638,7 @@ mod tests {
         assert_eq!(manifest.version, "0.0.0");
         assert!(!manifest.has("run"));
         assert!(!manifest.has("edit"));
-        assert_eq!(manifest.profile(true), "readonly");
+        assert_eq!(manifest.profile(), "readonly");
         assert!(manifest.adapter_launch("python").is_none());
     }
 
@@ -1704,7 +1651,7 @@ mod tests {
         assert_eq!(manifest.authoring_kinds(), vec!["testCase"]);
         assert_eq!(manifest.authoring.validate_level, "syntax");
         assert!(manifest.has("edit"));
-        assert_eq!(manifest.profile(true), "authoring");
+        assert_eq!(manifest.profile(), "authoring");
     }
 
     #[test]

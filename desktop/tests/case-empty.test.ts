@@ -2,7 +2,7 @@
  * 用例页空态的文案与出口。
  *
  * 重点不是逐字对比中文，而是：不同原因必须给出不同的出口，且不能把
- * 「没绑引擎」误报成「引擎不提供用例」。
+ * 「没有可用引擎」误报成「引擎不提供用例」。
  *
  * 运行：`npm run test:catalog`。
  */
@@ -14,18 +14,7 @@ import {
   caseGateNotice,
   caseListEmpty,
   describeCaseRoots,
-  engineManifestPath,
 } from "../src/features/cases/lib/case-empty.ts"
-
-test("engineManifestPath joins the engine root the way the UI shows it", () => {
-  assert.equal(
-    engineManifestPath("E:\\Code\\auto_test\\engine\\"),
-    "E:/Code/auto_test/engine/autotest.engine.yaml"
-  )
-  assert.equal(engineManifestPath("/opt/acme-engine"), "/opt/acme-engine/autotest.engine.yaml")
-  assert.equal(engineManifestPath(""), null)
-  assert.equal(engineManifestPath(null), null)
-})
 
 test("no-engine points at project configuration instead of blaming case analysis", () => {
   const notice = caseGateNotice({ mode: "no-engine" })
@@ -43,7 +32,6 @@ test("no-cases explains the interpreter/roots check, not a manifest edit", () =>
   const notice = caseGateNotice({
     mode: "no-cases",
     engineId: "acme",
-    engineRoot: "/opt/acme-engine",
   })
 
   assert.match(notice.body, /pytest/)
@@ -54,13 +42,7 @@ test("no-cases explains the interpreter/roots check, not a manifest edit", () =>
   )
 })
 
-test("no-cases omits the path when the engine root is unknown", () => {
-  const notice = caseGateNotice({ mode: "no-cases", engineId: "acme" })
-
-  assert.equal(notice.path, undefined)
-})
-
-test("failed keeps the sidecar message and offers a retry only", () => {
+test("failed keeps the host message and offers a retry only", () => {
   const notice = caseGateNotice({ mode: "failed", errorMessage: "分析进程超时" })
 
   assert.equal(notice.body, "分析进程超时")
@@ -71,16 +53,6 @@ test("failed keeps the sidecar message and offers a retry only", () => {
 
   const fallback = caseGateNotice({ mode: "failed" })
   assert.match(fallback.body, /重新收集/)
-})
-
-test("untrusted is its own reason with a retry exit", () => {
-  const notice = caseGateNotice({ mode: "untrusted" })
-
-  assert.match(notice.title, /信任/)
-  assert.deepEqual(
-    notice.actions.map((action) => action.kind),
-    ["retry"]
-  )
 })
 
 test("pending explains that data is already usable", () => {

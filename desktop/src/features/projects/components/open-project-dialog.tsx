@@ -4,16 +4,14 @@
  * 先给出**测试路径**（也就是项目根）与**代码路径**，再在测试路径下查找
  * `tests` / `page` / `test_data` 一类的目录并填进表单。真实项目的目录名
  * 可能不同，所以查找结果仍可手工增删；引擎不是用户输入：pytest 项目由
- * `project.open` 自动绑定内置引擎，非 pytest 目录按只读打开。
+ * `project.open` 自动使用内置引擎；没有根或 pytest 证据的目录按只读打开。
  *
- * 四件辅助（都由用户触发或可撤销，不会静默写进配置）：
+ * 三件辅助（都由用户触发或可撤销，不会静默写进配置）：
  * 1. 「浏览…」走原生目录选择器（只有 Tauri 窗口里有，浏览器预览自动隐藏）；
  * 2. 选中/输入测试路径后扫描目录，给出带证据的建议（`project.scan`）。
  *    未被用户改过的字段会按扫描结果自动更新：测试用例、Page、测试数据、
  *    代码路径各取第一条，底部明确提示「已预填，请核对」；
  * 3. 每条路径都用 `project.paths` 当场检查是否存在，写错立刻变红；
- * 4. 项目里自带的引擎包（目录里有 `autotest.engine.yaml`）不作用例/数据候选。
- *
  * 弹窗只负责输入与校验；保存配置与打开项目由 App 统一执行。
  */
 
@@ -525,7 +523,7 @@ export function OpenProjectDialog({
           <DialogTitle>添加项目</DialogTitle>
           <DialogDescription>
             先配置测试路径（项目根）和代码路径；会在测试路径下查找测试用例、Page
-            与测试数据目录。保存后生成 .autotest/autotest.project.yaml（生成物，勿手改）。
+            与测试数据目录。保存后根配置写入应用数据目录，不写入项目目录。
           </DialogDescription>
         </DialogHeader>
 
@@ -659,8 +657,8 @@ export function OpenProjectDialog({
           {pathBlocks.length === 0 ? (
             <p className="m-0 text-[10.5px] leading-relaxed text-muted-foreground/70">
               {configured
-                ? `${roots.length} 条根 · pytest（内置） · 保存后生成 .autotest/autotest.project.yaml`
-                : "没填根：直接打开目录；pytest 项目会自动绑定内置引擎并生成配置，其他目录按只读打开。"}
+                ? `${roots.length} 条根 · pytest（内置） · 保存到应用数据目录`
+                : "没填根：直接打开目录；pytest 项目会自动使用内置引擎并保存根配置，其他目录按只读打开。"}
             </p>
           ) : null}
         </div>
@@ -733,11 +731,6 @@ function ScanStatus(props: {
     scan.suggestions.testData.length +
     (scan.suggestions.pages?.length ?? 0) +
     scan.suggestions.code.length
-  const engines = scan.engines ?? []
-  const rootEngine = engines.find((item) => item.path === ".")
-  const nestedEngines = engines
-    .filter((item) => item.path !== ".")
-    .map((item) => `${item.path}（${item.name || item.id || "清单不可读"}）`)
   return (
     <p className="m-0 mt-0.5 flex flex-wrap items-center gap-1 text-[10.5px] text-muted-foreground/70">
       <InfoIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -752,11 +745,6 @@ function ScanStatus(props: {
       {prefilled > 0
         ? ` · 已按目录结构预填 ${prefilled} 条，请核对`
         : ""}
-      {rootEngine ? ` · 项目根是引擎包（${rootEngine.id || "清单不可读"}）` : ""}
-      {nestedEngines.length > 0
-        ? ` · 项目内的引擎目录不作用例/数据候选：${nestedEngines.join("、")}`
-        : ""}
-      {scan.warnings && scan.warnings.length > 0 ? ` · ${scan.warnings[0]}` : ""}
     </p>
   )
 }

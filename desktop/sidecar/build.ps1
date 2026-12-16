@@ -1,10 +1,13 @@
 <#
 .SYNOPSIS
-  Build the autotest-core sidecar and place it where Tauri expects it.
+  Build the Python reference sidecar for parity/dev use.
 
 .DESCRIPTION
   Produces a single-file PyInstaller executable named
   autotest-core-<host-target-triple>[.exe] under desktop/src-tauri/binaries/.
+
+  The desktop app does not bundle or launch this sidecar; the Rust host is the
+  production runtime. Treat this output as a reference artifact only.
 
   The sidecar itself is stdlib-only; --paths ../../engine/src is kept so a
   future method that imports the engine package still works after packaging.
@@ -51,7 +54,7 @@ if ($LASTEXITCODE -ne 0) {
 
 $Rustc = Get-Command rustc -ErrorAction SilentlyContinue
 if (-not $Rustc) {
-    throw "rustc not found; Tauri externalBin needs a target triple"
+    throw "rustc not found; the reference binary name needs a target triple"
 }
 $TripleLine = (& rustc -vV | Select-String -Pattern '^host:\s*(.+)$')
 if (-not $TripleLine) {
@@ -97,4 +100,4 @@ $Target = Join-Path $OutDir ("{0}-{1}{2}" -f $Name, $Triple, $Suffix)
 Copy-Item -Force $Built $Target
 Write-Host ""
 Write-Host "sidecar -> $Target"
-Write-Host "Next: add `"binaries/$Name`" to bundle.externalBin in tauri.conf.json."
+Write-Host "Reference only: the desktop app does not bundle or launch a Python sidecar."

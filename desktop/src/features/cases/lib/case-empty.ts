@@ -2,9 +2,7 @@
  * 用例页空态的文案与出口。
  *
  * 这一页的「空」有好几种原因，处理方式完全不同：
- * - 没有可用引擎：什么都没法分析，要去配置里绑引擎；
- * - 引擎清单不声明 `analysis.provides: cases`：这不是数据问题，是引擎能力问题，
- *   要么换引擎，要么改引擎包（应用不写引擎包）；
+ * - 没有可用的随包 pytest 引擎：配置根或打开一个 pytest 项目后自动可用；
  * - 引擎提供了 cases，但项目没声明用例根、或根里没有用例文件：去补根 / 新建。
  *
  * 以前最后两种都落到「当前引擎不提供用例」，用户照着一句「预期行为」就走进死胡同。
@@ -15,7 +13,6 @@
 export type CaseGateMode =
   | "pending"
   | "failed"
-  | "untrusted"
   | "no-engine"
   | "no-cases"
 
@@ -30,8 +27,6 @@ export interface CaseGateAction {
 export interface CaseGateNotice {
   title: string
   body: string
-  /** 需要等宽展示的定位信息（引擎清单路径）。 */
-  path?: string
   /** 第二段：下一步怎么做。 */
   note?: string
   actions: CaseGateAction[]
@@ -40,19 +35,11 @@ export interface CaseGateNotice {
 export interface CaseGateInput {
   mode: CaseGateMode
   engineId?: string | null
-  engineRoot?: string | null
   /** `workspace.get(cases)` 的失败原因；只有 failed 用。 */
   errorMessage?: string | null
 }
 
 const PROJECTS: CaseGateAction = { kind: "projects", label: "去项目配置" }
-
-/** 引擎包里的清单路径（POSIX 展示，不查磁盘）。 */
-export function engineManifestPath(engineRoot?: string | null): string | null {
-  const root = (engineRoot ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "")
-  if (!root) return null
-  return `${root}/autotest.engine.yaml`
-}
 
 export function caseGateNotice(input: CaseGateInput): CaseGateNotice {
   switch (input.mode) {
@@ -71,18 +58,11 @@ export function caseGateNotice(input: CaseGateInput): CaseGateNotice {
         note: "若反复失败，检查「项目配置」里的用例根与 Python 解释器。",
         actions: [{ kind: "retry", label: "重试收集" }],
       }
-    case "untrusted":
-      return {
-        title: "内置引擎未受信任",
-        body: "内置引擎由应用随包信任；当前状态异常，不会启动分析，所以这里没有用例索引。",
-        note: "重启应用（或重新打开项目）后重试；恢复信任前项目保持只读。",
-        actions: [{ kind: "retry", label: "重新打开" }],
-      }
     case "no-engine":
       return {
-        title: "这个项目还没有运行引擎",
+        title: "当前项目没有可用的 pytest 引擎",
         body:
-          "只支持 pytest：打开一个 pytest 项目会自动绑定内置引擎；非 pytest 目录按只读打开。",
+          "应用内置 pytest 引擎随包提供：项目配置了根或包含 pytest 用例时会自动可用；没有配置的目录按只读打开。",
         note:
           "确认目录里有 pytest 用例（pytest.ini / conftest.py / test_*.py），" +
           "再到「项目配置」核对用例根与解释器。",

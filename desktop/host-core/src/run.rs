@@ -11,8 +11,8 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -49,6 +49,10 @@ use run_results::aggregate_cases;
 pub use run_results::import_results;
 pub(crate) use run_results::{join_results, parse_junit, results_counts};
 
+#[path = "process_job.rs"]
+mod process_job;
+use process_job::{ProcessHandle, ProcessJob};
+
 #[derive(Clone)]
 enum JobState {
     Running,
@@ -61,10 +65,101 @@ struct Job {
     started_at: String,
     label: String,
     pid: u32,
-    cancel: Arc<AtomicBool>,
+    wake: Arc<Wake>,
     lines: Arc<Mutex<std::collections::VecDeque<String>>>,
     line_count: Arc<AtomicUsize>,
     state: Mutex<JobState>,
+}
+
+/// Event-style notification for a run worker.
+///
+/// Both workers used to sleep for 20 ms and poll a cancel flag / finish flag.
+/// `Wake` lets the adapter notification thread and the command waiter thread
+/// wake the worker immediately; the only remaining timeout is the actual run
+/// deadline.
+#[derive(Default)]
+struct WakeState {
+    revision: u64,
+    cancelled: bool,
+    finished: bool,
+}
+
+struct Wake {
+    state: Mutex<WakeState>,
+    ready: Condvar,
+}
+
+impl Wake {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(WakeState::default()),
+            ready: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WakeState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn revision(&self) -> u64 {
+        self.lock().revision
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.lock().cancelled
+    }
+
+    fn is_finished(&self) -> bool {
+        self.lock().finished
+    }
+
+    fn cancel(&self) {
+        let mut state = self.lock();
+        if !state.cancelled {
+            state.cancelled = true;
+            state.revision = state.revision.wrapping_add(1);
+            self.ready.notify_all();
+        }
+    }
+
+    fn finish(&self) {
+        let mut state = self.lock();
+        if !state.finished {
+            state.finished = true;
+            state.revision = state.revision.wrapping_add(1);
+            self.ready.notify_all();
+        }
+    }
+
+    /// Wait until finished, cancelled, or an explicit timeout. A wake that
+    /// races with the check before this call changes `revision` under the same
+    /// lock, so it cannot be lost.
+    fn wait_change(&self, seen: u64, deadline: Option<Instant>) -> u64 {
+        let mut state = self.lock();
+        loop {
+            if state.finished || state.revision != seen {
+                return state.revision;
+            }
+            let Some(deadline) = deadline else {
+                state = self
+                    .ready
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            };
+            let now = Instant::now();
+            if now >= deadline {
+                return state.revision;
+            }
+            let (next, _) = self
+                .ready
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+        }
+    }
 }
 
 type EventSink = Option<Arc<dyn Fn(&str, Value) + Send + Sync>>;
@@ -220,8 +315,8 @@ impl RunService {
         let mut child = command
             .spawn()
             .map_err(|error| run_error("E_TOOLCHAIN", format!("无法启动命令：{error}")))?;
+        let process_job = ProcessJob::attach(&child);
         let pid = child.id();
-        let cancel = Arc::new(AtomicBool::new(false));
         let lines = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let line_count = Arc::new(AtomicUsize::new(0));
         let job = Arc::new(Job {
@@ -229,13 +324,13 @@ impl RunService {
             started_at: started_at.clone(),
             label: label.clone(),
             pid,
-            cancel: cancel.clone(),
+            wake: Wake::new(),
             lines: lines.clone(),
             line_count: line_count.clone(),
             state: Mutex::new(JobState::Running),
         });
         if let Err(error) = self.install_job(&job) {
-            kill_tree(pid);
+            terminate_process(&mut child, pid, process_job.as_ref());
             return Err(error);
         }
 
@@ -254,7 +349,7 @@ impl RunService {
             results_dir: results_for_record,
             env: env_label.map(str::to_string),
         };
-        std::thread::spawn(move || inner.run(child, stdout, stderr, timeout_sec));
+        std::thread::spawn(move || inner.run(child, stdout, stderr, timeout_sec, process_job));
 
         Ok(json!({
             "runId": job.run_id,
@@ -312,7 +407,7 @@ impl RunService {
             .clone();
         let Some(job) = active.filter(|job| job.run_id == run_id) else {
             return self
-                .status(run_id)
+                .status(run_id, false)
                 .or_else(|_| Err(run_error("E_RUN_NOT_FOUND", "运行不存在")));
         };
         let running = matches!(
@@ -323,12 +418,12 @@ impl RunService {
             JobState::Running
         );
         if !running {
-            return self.status(run_id);
+            return self.status(run_id, false);
         }
-        job.cancel.store(true, Ordering::SeqCst);
-        if job.pid != 0 {
-            kill_tree(job.pid);
-        }
+        job.wake.cancel();
+        // The worker owns process termination. Waking its condvar lets it stop
+        // the child immediately, while cancel itself returns without waiting
+        // for an external `taskkill`/`kill` process.
         Ok(json!({ "runId": run_id, "state": "canceling", "status": "running" }))
     }
 
@@ -354,7 +449,7 @@ impl RunService {
             started_at: started_at.clone(),
             label: label.clone(),
             pid: 0,
-            cancel: Arc::new(AtomicBool::new(false)),
+            wake: Wake::new(),
             lines: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             line_count: Arc::new(AtomicUsize::new(0)),
             state: Mutex::new(JobState::Running),
@@ -385,7 +480,13 @@ impl RunService {
         }))
     }
 
-    pub fn status(&self, run_id: &str) -> Result<Value, HostError> {
+    /// Status of a live run or a finished ledger record.
+    ///
+    /// `include_tail` is off for normal polling: status readers only need the
+    /// state/counts, while log diagnostics are fetched explicitly through
+    /// `run.log` or `includeTail: true`. Skipping the tail also skips reading
+    /// `run.log` for a finished run.
+    pub fn status(&self, run_id: &str, include_tail: bool) -> Result<Value, HostError> {
         let active = self
             .active
             .lock()
@@ -397,33 +498,32 @@ impl RunService {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
-            let tail = tail_of(&job.lines, 80);
-            let lines = job.line_count.load(Ordering::SeqCst);
-            return Ok(match state {
+            let mut payload = match state {
                 JobState::Running => json!({
                     "runId": run_id,
                     "state": "running",
                     "status": "running",
                     "startedAt": job.started_at,
-                    "logTail": tail,
-                    "logLines": lines,
                 }),
-                JobState::Finished(record) => {
-                    let mut record = record;
-                    record["logTail"] = Value::Array(tail);
-                    record
-                }
+                JobState::Finished(record) => record,
                 JobState::Failed(message) => json!({
                     "runId": run_id,
                     "state": "failed",
                     "status": "failed",
                     "startedAt": job.started_at,
                     "message": message,
-                    "logTail": tail,
                 }),
-            });
+            };
+            if include_tail {
+                let tail = tail_of(&job.lines, 80);
+                payload["logTail"] = Value::Array(tail);
+                if payload.get("state").and_then(Value::as_str) == Some("running") {
+                    payload["logLines"] = json!(job.line_count.load(Ordering::SeqCst));
+                }
+            }
+            return Ok(payload);
         }
-        run_status(&self.app_data, &self.manifest.id, run_id)
+        run_status(&self.app_data, &self.manifest.id, run_id, include_tail)
             .ok_or_else(|| run_error("E_RUN_NOT_FOUND", "运行不存在"))
     }
 
@@ -440,7 +540,6 @@ impl RunService {
                     "text": text,
                     "path": Value::Null,
                     "lines": job.line_count.load(Ordering::SeqCst),
-                    "chars": text.chars().count(),
                 })
             })
             .unwrap_or_else(|| {
@@ -449,7 +548,6 @@ impl RunService {
                     "text": "",
                     "path": Value::Null,
                     "lines": 0,
-                    "chars": 0,
                 }))
             })
     }
@@ -517,9 +615,9 @@ impl AdapterWorker {
             }
         };
 
-        let finished = Arc::new(Mutex::new(false));
         let outcome = Arc::new(Mutex::new(None::<Value>));
-        let sink_finished = finished.clone();
+        let wake = self.job.wake.clone();
+        let sink_wake = wake.clone();
         let sink_outcome = outcome.clone();
         let lines = self.job.lines.clone();
         let counter = self.job.line_count.clone();
@@ -548,9 +646,7 @@ impl AdapterWorker {
                 *sink_outcome
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(params.clone());
-                *sink_finished
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+                sink_wake.finish();
             }
             _ => {}
         })));
@@ -570,21 +666,19 @@ impl AdapterWorker {
 
         let deadline = Instant::now() + Duration::from_secs(self.timeout_sec + 30);
         let mut cancel_sent = false;
+        let mut seen = wake.revision();
         loop {
-            let done = *finished
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if done {
+            if wake.is_finished() {
                 break;
             }
-            if self.job.cancel.load(Ordering::SeqCst) && !cancel_sent {
+            if wake.is_cancelled() && !cancel_sent {
                 cancel_sent = true;
                 let _ = client.call("run.cancel", json!({ "runId": self.run_id }));
             }
             if Instant::now() >= deadline {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            seen = wake.wait_change(seen, Some(deadline));
         }
         client.set_notification_sink(None);
 
@@ -778,6 +872,7 @@ impl Worker {
         stdout: Option<std::process::ChildStdout>,
         stderr: Option<std::process::ChildStderr>,
         timeout_sec: u64,
+        mut process_job: Option<ProcessJob>,
     ) {
         let readers = read_lines(stdout, self.job.lines.clone(), self.job.line_count.clone())
             .into_iter()
@@ -788,27 +883,61 @@ impl Worker {
             ))
             .collect::<Vec<_>>();
 
+        // `Child::wait` blocks and needs ownership. The worker keeps a second
+        // way to terminate the process and waits on `Wake`; the waiter only
+        // reports the exit, so there is no 20 ms `try_wait` loop anymore.
+        let process_handle = ProcessHandle::from_child(&child);
+        let exit = Arc::new(Mutex::new(
+            None::<std::io::Result<std::process::ExitStatus>>,
+        ));
+        let waiter_exit = exit.clone();
+        let waiter_wake = self.job.wake.clone();
+        let waiter = std::thread::spawn(move || {
+            let status = child.wait();
+            *waiter_exit
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(status);
+            waiter_wake.finish();
+        });
+
         let started = Instant::now();
-        let deadline = Duration::from_secs(timeout_sec);
+        let deadline = started + Duration::from_secs(timeout_sec);
+        let wake = self.job.wake.clone();
+        let mut seen = wake.revision();
         let mut canceled = false;
         let mut timed_out = false;
-        let exit_code = loop {
-            if self.job.cancel.load(Ordering::SeqCst) {
+        loop {
+            if !canceled && wake.is_cancelled() {
                 canceled = true;
-                kill_tree(self.job.pid);
+                terminate_detached(self.job.pid, process_job.as_ref(), process_handle.as_ref());
             }
-            match child.try_wait() {
-                Ok(Some(status)) => break status.code(),
-                Ok(None) => {}
-                Err(_) => break None,
+            if wake.is_finished() {
+                break;
             }
-            if !canceled && started.elapsed() >= deadline {
+            if !canceled && !timed_out && Instant::now() >= deadline {
                 timed_out = true;
-                kill_tree(self.job.pid);
+                terminate_detached(self.job.pid, process_job.as_ref(), process_handle.as_ref());
             }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let _ = child.wait();
+            let wait_deadline = if canceled || timed_out {
+                None
+            } else {
+                Some(deadline)
+            };
+            seen = wake.wait_change(seen, wait_deadline);
+        }
+        let _ = waiter.join();
+        let exit_code = exit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .and_then(|status| status.ok())
+            .and_then(|status| status.code());
+        // A descendant that inherited stdout/stderr would otherwise keep the
+        // readers blocked forever after the direct child exited. The job owns
+        // the whole tree, so closing/terminating it cleans up those leftovers.
+        if let Some(process_job) = process_job.take() {
+            process_job.terminate();
+        }
         for reader in readers {
             let _ = reader.join();
         }
@@ -1018,6 +1147,48 @@ pub(crate) fn kill_tree(pid: u32) {
             .stderr(Stdio::null())
             .status();
     }
+}
+
+/// Terminate the direct child through its owned handle first, then try to take
+/// its descendants down with the platform tree-killer.
+///
+/// `taskkill` can be unavailable (restricted Windows sandboxes, stripped
+/// images). The handle in `Child` still carries PROCESS_TERMINATE, so using it
+/// keeps cancel/timeout reliable even when the external helper cannot run.
+fn terminate_child(child: &mut std::process::Child, pid: u32) {
+    let _ = child.kill();
+    if pid != 0 {
+        kill_tree(pid);
+    }
+}
+
+/// Terminate a child whose `Child` handle was moved to the exit waiter.
+fn terminate_detached(
+    pid: u32,
+    process_job: Option<&ProcessJob>,
+    process_handle: Option<&ProcessHandle>,
+) {
+    if process_job.map(ProcessJob::terminate).unwrap_or(false) {
+        return;
+    }
+    if process_handle
+        .map(ProcessHandle::terminate)
+        .unwrap_or(false)
+    {
+        return;
+    }
+    if pid != 0 {
+        kill_tree(pid);
+    }
+}
+
+/// Terminate the whole run through its Job Object when Windows gave us one;
+/// otherwise use the direct child handle and the platform tree-killer.
+fn terminate_process(child: &mut std::process::Child, pid: u32, process_job: Option<&ProcessJob>) {
+    if process_job.map(ProcessJob::terminate).unwrap_or(false) {
+        return;
+    }
+    terminate_child(child, pid);
 }
 
 #[cfg(test)]

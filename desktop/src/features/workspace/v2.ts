@@ -1,12 +1,14 @@
 /**
  * 后端 v2 载荷 → 页面形状的展示映射。
  *
- * `workspace.get` 返回瘦投影：case 不带 resultKeys/runTarget，data 不带 rows。
+ * `workspace.get` 返回瘦投影：case 不带 resultKeys/runTarget；data 不带 rows、
+ * 写侧元数据（id/source）和默认值。data 的字段/绑定同样省略空值和默认值，
+ * 完整对象仍可通过 `workspace.unit` 读取。
  * 文件级去重后还有两条约定：完整 key = `unit.keyPrefix + case.key`；`title` 缺省
  * 表示与 key 末段同名。这里按同样规则还原，页面因此看不到 dedupe 的存在。
  *
  * `workspace.git` 返回宿主 `git status` 的原始事实（porcelain=v2 的 index/worktree
- * 两列），生命周期标签在这里推导 —— sidecar 不再产出 UI 结构。
+ * 两列），生命周期标签在这里推导 —— 宿主不再产出 UI 结构。
  */
 
 import type { CaseRow } from "../cases/types"
@@ -62,15 +64,22 @@ export interface V2Binding {
 }
 
 export interface V2Group {
-  id: string
+  /** 完整 unit 有；瘦投影不下发（页面只按 name 展示/检索）。 */
+  id?: string
   name: string
+  /** 完整 unit 有；瘦投影不下发，文件的展示路径由 unit.uri + dataRoot 得到。 */
   source?: { uri?: string; format?: string }
+  /** type 仅在非 `string` 时出现；secret 仅在为 true 时出现。 */
   columns?: { name?: string; type?: string; secret?: boolean }[]
+  /** 缺省为 0。 */
   rowCount?: number
+  /** 缺省为空；目前只提供环境标签（`env`）。 */
   labels?: Record<string, string>
+  /** 缺省为没有校验结果。 */
   issues?: { code?: string; level?: string; message?: string }[]
   /** 展示用描述与形态；引擎可选提供。 */
   desc?: string
+  /** 缺省为 `mapping`；只有 `list` 等非默认形态才下发。 */
   form?: string
   /** `yaml_data` 引用；引擎不提供时整个字段缺失。 */
   bindings?: V2Binding[]
@@ -85,7 +94,6 @@ export interface V2DataUnit {
 export interface V2Projection<T> {
   version: string
   available: boolean
-  trusted?: boolean
   unchanged?: boolean
   /** 数据根（项目相对）；仅 `workspace.get("data")` 携带。 */
   dataRoot?: string

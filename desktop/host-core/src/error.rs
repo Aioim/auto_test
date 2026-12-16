@@ -1,7 +1,7 @@
 //! Host-side error type.
 //!
 //! The WebView already speaks one failure vocabulary: `{code, message, data}`
-//! with a stable `E_*` token (see `desktop/src/lib/rpc.ts`). The Rust host keeps
+//! with a stable `E_*` token (see `desktop/src/lib/host.ts`). The Rust host keeps
 //! that shape so a migrated command fails exactly like the method it replaces.
 //! Nothing here is adapter-specific; `AdapterError` converts into this type.
 

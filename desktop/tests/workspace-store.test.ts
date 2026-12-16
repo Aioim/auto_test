@@ -288,7 +288,7 @@ test("a reload at the same version reuses the previous slices", () => {
     }),
   })
   const next = withData(state, dataPayload("data-v1", {}))
-  // Same version means the sidecar had nothing new to say: the page keeps its
+  // Same version means the host had nothing new to say: the page keeps its
   // group objects (selection, filters and scroll position survive).
   assert.equal(next.data?.files, state.data?.files)
   assert.equal(next.data?.groups, state.data?.groups)
@@ -555,7 +555,7 @@ test("shouldBootstrapWorkspace keeps a ready workspace on the same root", () => 
 })
 
 test("shouldBootstrapWorkspace reopens the same project when forced", () => {
-  // 保存配置 / 手动重开同一个项目：根没变，但 sidecar 已是新工作区。
+  // 保存配置 / 手动重开同一个项目：根没变，但宿主已是新工作区。
   assert.equal(
     shouldBootstrapWorkspace({
       root: "E:/p",

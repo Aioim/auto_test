@@ -7,6 +7,10 @@
 > 现行架构见 `docs/host-architecture-v3.md`。本协议仅用于 `desktop/host-core` 的
 > parity 测试参照实现（`python -m autotest_core`），以及 conformance 契约测试。
 >
+> **本协议仍描述参照实现的旧语义**：项目级引擎绑定、引擎注册表、信任记录、descriptor
+> 自动生成与扫描引擎包发现。生产宿主已把 pytest 引擎当成应用级能力，项目只保存根与
+> 解释器；这些 `engine.*`、信任门控或项目级 `engineId` 不再属于现行桌面端契约。
+>
 > **协议从 1 重新开始编号**（见 `docs/engine-plugin-solution.md` §3）：没有旧版本
 > 兼容层，旧客户端、旧清单、旧项目配置一律拒绝。当前版本已落地「引擎包 + 注册表 +
 > 项目文件 + 路径策略 + 信任 + 前置体检」；`semantic.*` 已改名为 `workspace.*`（投影方法）。
@@ -376,10 +380,11 @@ pytest, engines, warnings?}`，每条建议是 `{path, files, reason}`（`path` 
 
 #### `project.info` / `project.validate` / `project.close` / `project.recent`
 
-`project.info` 返回 `{schemaVersion, project, config, engine, registry, state}`；`project` 载荷与
+`project.info` 返回 `{schemaVersion, project, config, state}`；`project` 载荷与
 `project.open` 相同，`config` 是「项目配置」页的编辑载荷（形状见 §4.2，没有打开项目时为
-`null`），顶层的 `engine` 是 `{id, name, version, kind, source, root, trusted,
-profile, runnable, editable, capabilities[]}`（未绑定为 `null`）。
+`null`）。引擎事实只在 `project.engine` 一处下发：
+`{id, name, version, kind, root, profile, runnable, editable, capabilities[]}`（无引擎为 `null`），
+不再重复顶层 `engine`，也不带注册表、信任或项目绑定字段。
 `project.validate` 的 checks 名称：`root`、`projectFile`、`engine`、`python`、`tool:<工具名>`、
 `root:<id>`、`roots`、`pytestConfig`、`legacyProjectFile`、`git`。每项 `status` ∈
 `ok / warn / error`，`valid` 只把 `error` 视为失败：不是 Git 仓库、没有绑定引擎、项目还没有
@@ -456,14 +461,28 @@ v2 瘦投影：`{kind, version, available, trusted, unchanged, units}`，两个�
 - 引擎不提供该域（或没绑定引擎）：`available:false`、`units:[]`；
 - `since` 命中：`unchanged:true` + 空 `units`。
 
-cases 的 unit 做过文件级去重（`keyPrefix`，重复的 `title`/`tags`/`locator.uri` 省略），
-data 的 unit 不携带 rows。case 在完整 key 之外还带 `runTarget`（仅当它不等于完整 key 时
-下发；缺省即用 key 本身作为 `run.start` 的目标）。
+cases 的 unit 做过文件级去重（`keyPrefix`，重复的 `title`/`tags`/`locator.uri` 省略）。
+case 在完整 key 之外还带 `runTarget`（仅当它不等于完整 key 时下发；缺省即用 key 本身作为
+`run.start` 的目标）。
+
+data 的 unit 不携带 rows；`units[].payload.groups[]` 只保留页面读取的字段：
+
+- `name`、`rowCount`、`labels`、`issues`、`desc`、`form`、`columns`、`bindings`。
+  默认值省略：`rowCount:0`、`labels:{}`、`issues:[]`、`desc:""`、`form:"mapping"`、
+  空 `columns` 不出现；`labels` 目前只有环境标签 `env`，**不是** v1 的逐行标签。
+- `columns` 压缩为 `{name}`；`type` 仅在非 `string` 时出现，`secret` 仅在 `true` 时出现。
+- `id` 与 `source` 是写侧元数据，页面不消费，瘦投影不再下发；`workspace.unit` 仍返回完整
+  group。`bindings` 始终存在（空数组表示“已知没有引用”），其中空的可选字段
+  （`className`、`markerLine:0`、`params:[]`、`fixtures:[]`）省略。
+- 宿主按 kind 的 revision 缓存完整投影；`workspace.get` 的返回值是共享的不可变载荷，
+  Tauri 直接按引用序列化，同一 revision 的重复读不再深拷贝全部 group/case。revision
+  一旦变化就重建缓存。
 
 `kind = "data"` 的载荷还带 `dataRoot`（项目相对的 testData 根，例如 `test_data/test_cases`）：
 unit uri 是项目相对路径，前端用 `dataRoot` 换算出页面按「相对数据根」展示/查找的
-`file`。data group 的 `bindings`（可选）列出引用该 group 的测试函数；字段缺失表示
-引擎不提供引用关系，空数组才表示确实没有引用。
+`file`。规范化后的 data group 始终带 `bindings`：它列出引用该 group 的测试函数；
+空数组表示确实没有引用（页面适配器仍兼容缺省：字段缺失时 `bindingsKnown` 为 `false`，
+不会把未知误显示成孤儿）。
 
 #### `workspace.git`
 
@@ -625,14 +644,16 @@ UTF-8、去 BOM、`errors="replace"`；**`text` 恒为 LF**（CRLF / 孤立 CR �
 `execution.filters` 声明（未声明的名字会让该次运行失败，失败信息写明不支持的过滤器）。命令
 快照来自清单生成的 argv（`execution.mode=adapter` 时是适配器回报的真实 argv）；结果目录是
 `<project>/<results.dir>`（运行结束由宿主解析，附件按需读取）。
-`run.log` 只留在宿主内存（`run.status.logTail`），不再逐行转发为事件；需要持久化日志时调
-`run.log`（读账本 `artifacts/run.log`）。
+运行日志不再逐行转发为事件。需要日志时调 `run.log`：活动运行返回宿主内存尾，结束后读账本
+`artifacts/run.log`，响应为 `{runId, text, path, lines}`（不再带无人消费的 `chars`）。
 
-- `run.status`（`runId`）返回运行状态与 `logTail`（最近 80 行）；
+- `run.status`（`runId`, `includeTail?`）默认只返回运行状态；**不读取日志文件**，也不带
+  `logTail` / `logLines`。显式 `includeTail:true` 时才附带最近 80 行 `logTail`（运行中与
+  账本记录还带 `logLines`）；
 - `run.list`（`limit` 1..200，默认 20）返回 `{runs, activeRunId}`；
 - `run.history`（`limit` 1..200，默认 50）与 `workspace.runs` 返回**同一份**账本索引文档；
 - `run.latest` 返回 `{run}`（当前引擎最近一次运行，可能为 `null`）；
-- `run.log`（`runId`）读取账本里持久化的日志：`{runId, text, path, lines, chars}`。
+- `run.log`（`runId`）读取日志正文：`{runId, text, path, lines}`。
 
 #### `run.attachment`（params: `runId`, `path`；没有 positional）
 
@@ -739,9 +760,9 @@ Windows 的 `os.replace` 对「目标只读」「目录建不了临时文件」�
 > `workspace.build` 的 `state:"error"` 会被前端消费：页面显示错误横幅（`error` 里带
 > `code/stage/message`）。
 >
-> `run.log` 由宿主收集到内存（`run.status.logTail`），不再逐行下发为事件：
-> 前端没有消费方，逐行事件只会放大 IPC。`fs.changed`、`run.started`、`workspace.closed`
-> 从不发送，客户端不应监听。
+> 运行日志由宿主收集到内存，不再逐行下发为事件：前端没有消费方，逐行事件只会放大 IPC。
+> 常规 `run.status` 轮询不带日志；需要诊断时用 `run.log` 或 `run.status(includeTail:true)`。
+> `fs.changed`、`run.started`、`workspace.closed` 从不发送，客户端不应监听。
 
 `workspace.changed` 与 `workspace.delta` 完全同形（`reason: "watch"`）：`versions` 是各域
 当前版本，`changed` 只含本次重建过的域（值恒为 `true`）。前端按 `changed` 重取

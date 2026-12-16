@@ -38,7 +38,7 @@ export interface RawBinding {
   fixtures: string[]
 }
 
-/** 一个 YAML group 的原始事实；`issues` 由 sidecar 按行计算，rows 不再随投影下发。 */
+/** 一个 YAML group 的原始事实；`issues` 由宿主按行计算，rows 不再随投影下发。 */
 export interface RawDataGroup {
   file: string
   group: string

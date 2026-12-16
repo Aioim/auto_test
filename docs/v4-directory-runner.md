@@ -55,7 +55,7 @@ python <state>/plugins/autotest_runner/launcher.py [targets] [filters] [pytest a
 - 默认 `cwd` 是项目锚点；选中根目录时尊重 `testpaths`；选中子目录时显式传该目录。
 - 插件以事件流作为主结果；JUnit 只是可选导出。
 - launcher 按绝对路径加载插件，再恢复项目目录到 `sys.path`，项目同名模块不会遮蔽宿主插件。
-- 超时/取消同时调用直接子进程终止与进程树终止。
+- Windows 用 Job Object 绑定运行时进程树，超时/取消直接终止整个 job；创建或绑定失败时回退到复制的进程句柄 + `taskkill`，其他平台仍走直接子进程句柄/pid + 平台树终止。命令 worker 把 `Child` 交给退出等待线程，自己用 `Condvar` 等待退出/取消/超时（适配器运行由 `run.finished` 通知回调唤醒），不再每 20ms 轮询。
 - 宿主异常退出留下的 `running` 记录会在下一次查看历史时改为 `interrupted`。
 - 运行锁使用 OS 文件锁，宿主进程结束后自动释放；`run.owner` 只记录所属运行。
 

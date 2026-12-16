@@ -2,8 +2,8 @@
  * 项目配置页展示逻辑的单测。
  *
  * 覆盖几类容易出错、又不需要渲染就能验证的行为：`project.validate` 的检查项
- * 分组与结论、根按用途分组、引擎绑定状态判别、时间文案，以及项目配置编辑器的
- * 草稿校验 / 脏检查（规则与 sidecar 的 `normalize_roots` 一一对应）。
+ * 分组与结论、根按用途分组、运行状态判别、时间文案，以及项目配置编辑器的
+ * 草稿校验 / 脏检查（规则与宿主的根校验一一对应）。
  */
 
 import assert from "node:assert/strict"
@@ -15,7 +15,6 @@ import {
   draftErrorsByKey,
   draftRoots,
   draftsDirty,
-  engineBindingState,
   formatOpenedAt,
   groupChecks,
   groupRoots,
@@ -24,6 +23,7 @@ import {
   normalizeDraftPath,
   rootRelativeLabel,
   rootTone,
+  runtimeState,
   summarizeChecks,
   validateRootDrafts,
   type ConfigRootDraft,
@@ -155,30 +155,20 @@ test("rootRelativeLabel 把项目根写成 .", () => {
   assert.equal(rootRelativeLabel("tests/unit"), "tests/unit")
 })
 
-// ---------------------------------------------------------------- 引擎绑定
+// ---------------------------------------------------------------- 运行状态
 
-test("engineBindingState 区分五种绑定状态", () => {
-  assert.equal(engineBindingState(null), "no-project")
+test("runtimeState 只看是否有引擎与配置根，不要求项目绑定引擎", () => {
+  assert.equal(runtimeState(null), "no-project")
   assert.equal(
-    engineBindingState({ engine: null, projectFileV2: null }),
-    "no-file"
+    runtimeState({ engine: { id: "builtin-pytest" }, roots: [] }),
+    "ready"
   )
   assert.equal(
-    engineBindingState({ engine: null, projectFileV2: { engine: null } }),
-    "unbound"
+    runtimeState({ engine: null, roots: [{ id: "tests" }] }),
+    "no-engine"
   )
-  // 项目文件写了引擎，但本地解析不到：这是配置错误，不是「没绑定」。
-  assert.equal(
-    engineBindingState({ engine: null, projectFileV2: { engine: { id: "gone" } } }),
-    "unresolved"
-  )
-  assert.equal(
-    engineBindingState({
-      engine: { id: "builtin-pytest" },
-      projectFileV2: { engine: null },
-    }),
-    "bound"
-  )
+  assert.equal(runtimeState({ engine: null, roots: [] }), "readonly")
+  assert.equal(runtimeState({ engine: null }), "readonly")
 })
 
 // ---------------------------------------------------------------- 时间
@@ -238,7 +228,7 @@ test("normalizeDraftPath 只修正常见的粘贴形式", () => {
   assert.equal(normalizeDraftPath("  qa\\tests  "), "qa/tests")
   assert.equal(normalizeDraftPath("./qa//tests/"), "qa/tests")
   assert.equal(normalizeDraftPath(""), "")
-  // 写成 . 或 ./ 表示项目根，与 sidecar 的规范化结果一致。
+  // 写成 . 或 ./ 表示项目根，与宿主的规范化结果一致。
   assert.equal(normalizeDraftPath("."), ".")
   assert.equal(normalizeDraftPath("./"), ".")
   // `..` 不折叠：越界要明确报错，而不是变成“看着在项目内”的路径。
@@ -268,7 +258,7 @@ test("validateRootDrafts 逐字段报错", () => {
   assert.match(byKey.k5?.path ?? "", /不要用/)
 })
 
-test("validateRootDrafts 的 id 规则与 sidecar 一致", () => {
+test("validateRootDrafts 的 id 规则与宿主一致", () => {
   const ok = ["cases", "a", "q1", "engine.src", "x_y-z", "a".repeat(32)]
   for (const id of ok) {
     assert.deepEqual(

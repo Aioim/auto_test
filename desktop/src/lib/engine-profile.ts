@@ -6,7 +6,7 @@
  * 编辑三个页面共用一套判断，避免只读项目在某一页仍然可写。
  *
  * 只支持 pytest：引擎是应用内置的，用户不需要注册或选择引擎，因此这里的
- * 文案只解释「项目是否已绑定运行引擎 / 是否只读」，不再引导去「引擎」页。
+ * 文案只解释「项目是否可用运行引擎 / 是否只读」，不再引导去「引擎」页。
  */
 
 export type EngineProfile = "readonly" | "runner" | "authoring" | "full"
@@ -35,7 +35,7 @@ export function readonlyReason(
   profile: EngineProfile | null | undefined
 ): string | null {
   if (!profile) {
-    return "项目还没有绑定运行引擎：打开一个 pytest 项目会自动使用内置引擎；非 pytest 目录按只读打开。"
+    return "当前项目没有可用的运行引擎：配置用例根或打开一个 pytest 项目后会自动使用内置引擎；其余目录按只读打开。"
   }
   if (profile === "readonly") return PROFILE_HINT.readonly
   if (profile === "runner") return "引擎未声明编辑能力：保存与新建已禁用。"

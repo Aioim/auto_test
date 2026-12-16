@@ -64,6 +64,8 @@ pre-commit run --all-files
 ## 4. CI 与产物
 
 - `.github/workflows/ci.yml` 的 `run` 步骤使用 `working-directory: engine`。
+- `desktop` 与 `rust` job 覆盖为 `working-directory: desktop`；`rust` job 运行两 crate 的
+  `cargo fmt --check`、host-core 测试与 src-tauri `cargo check`（Linux 上安装 Tauri 系统依赖）。
 - `actions/upload-artifact` 的 `path` 仍相对仓库根，因此必须写 `engine/...`：
   - `engine/coverage.xml`
   - `engine/output/allure-results`
@@ -72,19 +74,22 @@ pre-commit run --all-files
   - `engine/output/traces`
 - `AUTOTEST_ALLURE__RESULTS_DIR` 等配置值保持 `output/...` 的相对形式，由 `PROJECT_ROOT=engine/` 解析。
 
-## 5. Sidecar
+## 5. Python sidecar（仅 parity 测试参照）
 
-- `desktop/sidecar` 不复制 Python 引擎；只依赖标准库，通过 stdio 子进程调用引擎包里的
-  适配器（内置引擎是 `engine/scripts/adapter_v2.py`）。
-- 开发时 `cd desktop/sidecar` 后 `python -m autotest_core`。引擎不再靠路径推断：清单在
-  `engine/autotest.engine.yaml`，项目配置（引擎 + 根）在 `<appData>/projects.json`，项目里的
-  `.autotest/autotest.project.yaml` 由配置生成（项目根下的同名文件是旧位置，不再读取），
-  注册表在 `<appData>/engines-v2.json`（`appData` 默认 `%APPDATA%\autotest-core`）；
+- `desktop/sidecar` 仅用于 `desktop/host-core` 的 parity 对照，生产运行时不启动、不打包；
+  它不复制 Python 引擎，只依赖标准库，通过 stdio 子进程调用引擎包里的适配器
+  （内置引擎是 `engine/scripts/adapter_v2.py`）。
+- 参照实现开发时 `cd desktop/sidecar` 后 `python -m autotest_core`。引擎不再靠路径推断：清单在
+  `engine/autotest.engine.yaml`，项目配置（根 + 解释器）在 `<appData>/projects.json`，项目里的
+  `.autotest/autotest.project.yaml` 仅兼容读取（内置引擎项目不再生成；项目根下的同名文件是旧位置，不再读取），
+  Python 参照实现仍保留注册表 `<appData>/engines-v2.json`；生产宿主已不读写引擎注册表、
+  信任记录或项目级引擎绑定，`appData` 默认 `%APPDATA%\autotest-core`；
   `AUTOTEST_BUILTIN_ENGINE` / `AUTOTEST_APP_DATA` 可覆盖内置引擎目录与应用数据目录。
-  `AUTOTEST_PYTHON` 既是启动 sidecar 的解释器，也是引擎 `{python}` 解析的第一优先
+  `AUTOTEST_PYTHON` 既是启动参照 sidecar 的解释器，也是引擎 `{python}` 解析的第一优先
   （其后依次是项目 `.venv`、引擎 `.venv`、当前解释器、PATH）。
 - PyInstaller 打包时把 `../../engine/src` 加入 `--paths`（当前 sidecar 不 import engine，保留给后续方法）。
-- 协议、方法表与错误码见 `docs/sidecar-protocol.md`；Tauri 侧 manager 在 `desktop/src-tauri/src/sidecar.rs`。
+- 协议、方法表与错误码见 `docs/sidecar-protocol.md`（历史/测试契约）；生产宿主命令层在
+  `desktop/src-tauri/src/host/mod.rs`，Tauri 不再启动 sidecar。
 
 ## 6. 历史文档
 

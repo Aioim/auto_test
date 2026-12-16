@@ -116,6 +116,75 @@ test("dataFromV2 flattens groups and labels", () => {
   assert.equal(group.issues[0].code, "E_X")
 })
 
+test("dataFromV2 reads compact groups whose defaults and UI-unused fields are omitted", () => {
+  const projection = dataFromV2({
+    version: "v2",
+    available: true,
+    dataRoot: "test_data/test_cases",
+    units: [
+      {
+        uri: "file:test_data/test_cases/users.yaml",
+        version: "v1",
+        payload: {
+          groups: [
+            {
+              name: "empty",
+              columns: [{ name: "role" }],
+              bindings: [],
+            },
+            {
+              name: "rich",
+              columns: [{ name: "count", type: "integer" }, { name: "token", secret: true }],
+              rowCount: 2,
+              labels: { env: "beta" },
+              issues: [{ code: "plaintext-secret", level: "warn", message: "明文凭据" }],
+              desc: "创建用户",
+              form: "list",
+              bindings: [
+                { testFile: "tests/test_user.py", testName: "test_create" },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  })
+
+  const [empty, rich] = projection.groups
+  assert.deepEqual(empty, {
+    file: "users.yaml",
+    group: "empty",
+    position: 1,
+    form: "mapping",
+    desc: "",
+    rowCount: 0,
+    labels: [],
+    secretPaths: [],
+    issues: [],
+    fields: ["role"],
+    bindings: [],
+    bindingsKnown: true,
+    sources: [],
+  })
+  assert.equal(rich.form, "list")
+  assert.equal(rich.rowCount, 2)
+  assert.deepEqual(rich.fields, ["count", "token"])
+  assert.deepEqual(rich.secretPaths, ["token"])
+  assert.deepEqual(rich.sources, ["beta"])
+  assert.equal(rich.issues[0].code, "plaintext-secret")
+  assert.deepEqual(rich.bindings, [
+    {
+      testFile: "tests/test_user.py",
+      className: "",
+      testName: "test_create",
+      markerLine: 0,
+      params: [],
+      fixtures: [],
+    },
+  ])
+  assert.equal(rich.bindingsKnown, true)
+})
+
 test("casesFromV2 splits pytest class segments and parameter ids", () => {
   const projection = casesFromV2({
     version: "v1",

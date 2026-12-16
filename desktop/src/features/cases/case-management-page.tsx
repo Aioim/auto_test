@@ -169,15 +169,11 @@ export default function CaseManagementPage({
   const casesReady = Boolean(workspaceState.cases)
   // 引擎能力由 workspace.open 声明；不提供 cases 时「0 条」不是空数据，是预期。
   const casesUnavailable = workspaceState.available?.cases === false
-  // 没绑定引擎时能力全是 false，但不能说成“引擎不提供用例”：先分辨是哪一种空。
+  // 没有可用引擎时能力全是 false，但不能说成“引擎不提供用例”：先分辨是哪一种空。
   const engineMissing =
     workspaceState.available !== null && workspaceState.engine === null
-  // 未受信任时不会启动分析，cases 永远不会到；不能一直转“正在收集”。
-  const untrusted = workspaceState.error?.code === "E_UNTRUSTED"
-  const casesPending =
-    !untrusted && !casesUnavailable && !casesReady && !workspaceState.casesError
-  const casesFailed =
-    !untrusted && !casesUnavailable && !casesReady && Boolean(workspaceState.casesError)
+  const casesPending = !casesUnavailable && !casesReady && !workspaceState.casesError
+  const casesFailed = !casesUnavailable && !casesReady && Boolean(workspaceState.casesError)
   const caseRoots = React.useMemo(
     () =>
       workspaceState.roots
@@ -187,9 +183,6 @@ export default function CaseManagementPage({
   )
   // 整页门：还没到「看列表」这一步。文案在 lib/case-empty.ts，这里只挑模式。
   const gate = React.useMemo(() => {
-    if (untrusted) {
-      return { mode: "untrusted" as const, notice: caseGateNotice({ mode: "untrusted" }) }
-    }
     if (casesFailed) {
       return {
         mode: "failed" as const,
@@ -211,7 +204,6 @@ export default function CaseManagementPage({
         notice: caseGateNotice({
           mode: "no-cases",
           engineId: workspaceState.engine?.id,
-          engineRoot: workspaceState.engine?.root,
         }),
       }
     }
@@ -224,7 +216,6 @@ export default function CaseManagementPage({
     casesPending,
     casesUnavailable,
     engineMissing,
-    untrusted,
     workspaceState.casesError,
     workspaceState.engine,
   ])
@@ -315,7 +306,7 @@ export default function CaseManagementPage({
     []
   )
 
-  // 工具链/信任失败不是「重试一下就好」：把可操作的解释器路径与「去项目配置」
+  // 工具链失败不是「重试一下就好」：把可操作的解释器路径与「去项目配置」
   // 一起给出，避免用户只看到一句 ModuleNotFoundError。
   const notifyRunFailure = React.useCallback(
     (failure: RunFailure) => {
@@ -329,10 +320,7 @@ export default function CaseManagementPage({
       ]
         .filter(Boolean)
         .join(" · ")
-      if (
-        (failure.code === "E_TOOLCHAIN" || failure.code === "E_UNTRUSTED") &&
-        onOpenProjects
-      ) {
+      if (failure.code === "E_TOOLCHAIN" && onOpenProjects) {
         sonnerToast.warning(`运行失败：${failure.message}`, {
           description: detail || undefined,
           action: { label: "去项目配置", onClick: () => onOpenProjects() },

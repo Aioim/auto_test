@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the autotest-core sidecar and place it where Tauri expects it.
+# Build the Python reference sidecar for parity/dev use.
+# The desktop app runs the Rust host and does not bundle or launch this sidecar.
 set -euo pipefail
 
 SIDECAR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,7 +27,7 @@ if ! "$PYTHON" -c "import PyInstaller" >/dev/null 2>&1; then
 fi
 
 if ! command -v rustc >/dev/null 2>&1; then
-  echo "找不到 rustc；Tauri externalBin 需要 target triple" >&2
+  echo "找不到 rustc；参照二进制命名需要 target triple" >&2
   exit 1
 fi
 TRIPLE="$(rustc -vV | awk '/^host:/ {print $2}')"
@@ -62,4 +63,4 @@ cp -f "$BUILT" "$TARGET"
 
 echo ""
 echo "sidecar -> $TARGET"
-echo "下一步：在 tauri.conf.json 的 bundle.externalBin 加 \"binaries/$NAME\"。"
+echo "仅作参照：桌面端不打包、也不启动 Python sidecar。"

@@ -355,7 +355,7 @@ cd engine
 .venv\Scripts\python scripts\export_run_index.py --json-out ../.tmp/runs.json
 ```
 
-- worker **不写** `desktop/src/**`；桌面端直接消费 sidecar 的投影。
+- worker **不写** `desktop/src/**`；桌面端直接消费宿主的投影。
 - 单元结构：`{kind, uri, version, inputs, payload, warnings}`；`version` 是内容哈希（排除时间戳）。
 - 失败时同一文件写 `{error: {code, stage, message, detail}}` 并以非 0 退出。
 - 源的单一实现：用例/数据/Git/运行聚合都在 `scripts/semantic` 与 `export_run_index.py`，sidecar 只做缓存与增量。

@@ -29,7 +29,7 @@ import { Callout } from "./callout"
 import { SectionCard } from "./section-card"
 
 const GROUP_LABEL: Record<CheckKind, string> = {
-  project: "项目文件",
+  project: "项目",
   engine: "引擎",
   tool: "工具链",
   root: "根目录",
@@ -78,7 +78,7 @@ export function ValidationCard({
   return (
     <SectionCard
       title="体检"
-      description="逐项检查项目文件、引擎、工具链、根目录与 Git；只读检查，不改动任何文件。"
+      description="逐项检查引擎、解释器、工具链、根目录、旧项目文件与 Git；只读检查，不改动任何文件。"
       actions={
         <Button
           type="button"

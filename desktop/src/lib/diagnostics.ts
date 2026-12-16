@@ -8,7 +8,7 @@
 
 import { toast } from "sonner"
 
-import { exportDiagnostics } from "@/lib/rpc"
+import { exportDiagnostics } from "@/lib/host"
 
 export async function copyDiagnosticsBundle(): Promise<void> {
   try {

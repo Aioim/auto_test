@@ -1,7 +1,7 @@
 /**
  * Git 只读快照的类型。
  *
- * 数据由 sidecar 的 `workspace.git`（宿主 `git status` 事实）读取，页面只消费，
+ * 数据由宿主的 `workspace.git`（`git status` 事实）读取，页面只消费，
  * 不写回。粒度是
  * **文件**：同一文件里的多条
  * 用例、多个 YAML group 共享同一状态。

@@ -2,8 +2,8 @@
 
 > **历史文档（v1，已废弃）**：v1 的 Allure 结果目录聚合、`semantic/runs.py` 包装与
 > `run-index` 生成脚本都已删除。现行运行中心读宿主运行账本：
-> `workspace.runs` / `run.history`（生产者 `desktop/sidecar/autotest_core/results/index.py`），
-> 结果来自引擎的 junit 解析 + join，契约见 `docs/sidecar-protocol.md` §4.6。
+> `workspace.runs` / `run.history`（宿主 `desktop/host-core` 的账本读取；Python 参照实现
+> 保留同名逻辑），结果来自引擎的 junit 解析 + join，现行契约见 `docs/host-architecture-v3.md`。
 > 本文仅保留当时的聚合口径与 UI 决策作为背景，不要再按它实现。
 
 > 目标：把 `engine/output/allure-results` 里真实存在的结果聚合成「一次运行」，
@@ -29,7 +29,7 @@ cd engine
 
 数据来源：
 
-- 运行时由 sidecar 的 `semantic.runs` 提供；首次进入运行中心时懒构建，之后随
+- 运行时由宿主的 `workspace.runs` 提供；首次进入运行中心时按需读取账本，之后随
   `output/allure-results` 变化或 `run.finished` 推送更新；
 - **不再**生成 `desktop/src/features/runs/data/run-index.ts` 编译期快照，也没有整包
   重建命令；文件监听 + `run.finished` 会自动更新。

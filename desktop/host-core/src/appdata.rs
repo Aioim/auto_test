@@ -1,19 +1,19 @@
 //! Application-data directory and bundled-engine lookup.
 //!
-//! The registry, trust records and ledgers live in one user directory; the Rust
-//! host must resolve **the same** directory as the Python sidecar, otherwise a
-//! trust record written by one host would be invisible to the other. The rules
-//! mirror `sidecar/autotest_core/state.py` and `context.py`:
+//! Project configuration, drafts and ledgers live in one user directory; the
+//! Rust host must resolve **the same** directory as the Python reference
+//! implementation, otherwise a config written by one host would be invisible to
+//! the other. The rules mirror `sidecar/autotest_core/state.py` and `context.py`:
 //!
 //! 1. `AUTOTEST_APP_DATA` (explicit override);
 //! 2. `AUTOTEST_STATE_DIR` (the state-file directory);
 //! 3. Windows `%APPDATA%/autotest-core`, macOS `~/Library/Application Support/...`,
 //!    Linux `$XDG_CONFIG_HOME/autotest-core`.
 //!
-//! The bundled engine follows `engines/registry.py`: the environment variable the
-//! Tauri host sets, an app-provided resource path, then the development checkout
-//! (never the current working directory — a project-supplied `engine/` must not
-//! be mistaken for the bundled one).
+//! The bundled engine is resolved from the environment variable the Tauri host
+//! sets, an app-provided resource path, then the development checkout (never the
+//! current working directory — a project-supplied `engine/` must not be mistaken
+//! for the bundled one).
 
 use std::path::{Path, PathBuf};
 
@@ -47,7 +47,7 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Resolve the application-data directory (registry / trust / drafts / ledger).
+/// Resolve the application-data directory (project config / drafts / ledger).
 pub fn default_app_data() -> PathBuf {
     if let Ok(raw) = std::env::var("AUTOTEST_APP_DATA") {
         if !raw.trim().is_empty() {

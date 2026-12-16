@@ -17,7 +17,7 @@ auto_test/
 ├── desktop/            # 本目录：Tauri 客户端
 │   ├── src/            # React UI
 │   ├── src-tauri/      # Tauri/Rust 壳
-│   ├── sidecar/        # Python JSON-RPC 入口（薄层）
+│   ├── sidecar/        # parity 测试参照实现（生产不启动）
 │   └── public/
 └── docs/
 ```
@@ -25,8 +25,8 @@ auto_test/
 原则：
 
 - **不要把 desktop 嵌进 `engine/`**；
-- **不要把 Python 引擎复制到 `desktop/sidecar`**；sidecar 只放 IPC/进程封装，引擎代码通过
-  项目文件 + 注册表解析到的引擎包运行；
+- **不要把 Python 引擎复制到 `desktop/sidecar`**；生产运行时由宿主从内置资源解析引擎并直接拉起适配器，
+  项目不再保存引擎绑定；`sidecar` 仅保留为 host-core 的 parity 测试参照；
 - Python 命令在 `engine/` 下执行，Node/Tauri 命令在 `desktop/` 下执行。
 
 ## 开发
@@ -74,13 +74,13 @@ Vite 8 只绑第一个地址，于是只监听 `[::1]`，而 WebView2 走 IPv4 �
 
 发布包是 `windows_subsystem = "windows"`，**没有控制台**：`eprintln!` 只在开发态可见。
 因此 Tauri 宿主把诊断信息写进 `<appLogDir>/desktop.log`（Windows 上是
-`%LOCALAPPDATA%\<identifier>\logs\desktop.log`），sidecar 的 JSON stderr 行、RPC 失败、
-sidecar 启动失败、窗口装饰激活失败都在里面。按 2MB 滚动，保留 3 份；写入前把
+`%LOCALAPPDATA%\<identifier>\logs\desktop.log`），适配器的 stderr 行、类型化命令失败、
+适配器启动失败、窗口装饰激活失败都在里面。按 2MB 滚动，保留 3 份；写入前把
 `USERPROFILE` / `APPDATA` / `LOCALAPPDATA` / `TEMP` 换成 `<home>` / `<appdata>` /
 `<localappdata>` / `<temp>`，`C:\Users\<name>` 里的用户名换成 `<user>`。
 
 编辑器报错行右侧的「复制诊断包」调用 `export_diagnostics`：把应用版本、平台、日志路径、
-sidecar 状态与启动命令、最近 200 行日志（含其中 ERROR/WARN 行）压成一份 JSON，
+适配器状态与启动命令、最近 200 行日志（含其中 ERROR/WARN 行）压成一份 JSON，
 落到 `<appLogDir>/diagnostics-<时间>.json` 并复制到剪贴板。它不联网、不调模型，
 用户可以直接把文本发给支持人员。
 
@@ -106,7 +106,7 @@ npm run tauri:build    # 安装包
   当前 group 高亮、停顿后自动保存、冲突三选、定位），没有额外的「编辑」开关；编辑器只读写磁盘
   原文，文档归编辑器所有——保存回执与 workspace 推送都不会重写内容，光标、选区、滚动位置不跳；
   只读 profile 下编辑器只读、改用「外部打开」；
-  `fs.readText` 统一返回 LF 文本，保存时由 sidecar 按原文件恢复逐行换行与 UTF-8 BOM（混用
+  `fs.readText` 统一返回 LF 文本，保存时由宿主按原文件恢复逐行换行与 UTF-8 BOM（混用
   CRLF/LF 的文件不会因为改一个字被整体归一），关窗时先写回防抖窗口里最后几次按键；
   「当前组」是只读片段，凭据默认遮罩（可显式显示原文），支持换行、定位与复制；
 - 列表只保留数据组 / 参数条数 / 校验 / 绑定 / 凭据 / Git 状态点，行内动作是复制 YAML；
@@ -152,49 +152,51 @@ src/features/catalog/
 
 ## 项目页面
 
-`src/features/projects/` 只做「当前绑定 + 项目配置」：
+`src/features/projects/` 只做「当前运行环境 + 项目配置」：
 
 - **项目配置**（根 + 本机 Python 解释器）是事实来源，存在应用数据目录
-  （`<appData>/projects.json`）；解释器只存在本机，不写进项目文件；
-- 项目里的 `.autotest/autotest.project.yaml` 是配置**生成的产物**，页面不手写、也不把它
-  当输入；旧的项目根位置 `autotest.project.yaml` 已不再读取，只提示可以删除；
+  （`<appData>/projects.json`）；解释器只存在本机，不写进项目目录；
+- 内置引擎项目不再生成 `.autotest/autotest.project.yaml`；旧版本留下的文件仅兼容读取
+  （应用数据还没有根时用来补根），页面不手写、也不把它当事实来源；
+  旧的项目根位置 `autotest.project.yaml` 已不再读取，只提示可以删除；
 - 根由用户在页面里增删（类型 / id / 路径），不按 `tests/`、`test_data/`、`src/` 这类
   引擎约定目录发现——引擎的目录结构不代表项目的测试用例 / 测试数据结构；
-- 顶部展示当前项目根、内置引擎（名称 / 版本 / profile / 解释器）与告警；
+- 顶部展示当前项目根、内置引擎（名称 / 版本 / profile / 解释器）；
 - 「根（读写边界）」列出 `project.roots` 的 id / 类型 / 相对路径 / 绝对路径 / 可写；
 - 「项目配置」卡的 **Python 解释器** 字段留空表示自动（`AUTOTEST_PYTHON` → 项目
   `.venv/venv/env` → 引擎 `.venv` → 当前解释器 → `PATH`），也可以点「探测」逐项查看候选的
   版本与 pytest（显式动作，打开项目时不会自动跑）；探测还会发现 poetry / conda / pyenv 的
   **项目外环境**（只在这时跑 `poetry env info -p` / `pyenv which python`，每个最多 2.5s），
   选中后保存为本机选择；运行、用例分析与体检共用这个解释器，它只存在 `projects.json`，
-  不写进项目文件。`poetry --version` 本身不可用时（例如残留启动器指向已删除的包），
+  不写进项目目录。`poetry --version` 本身不可用时（例如残留启动器指向已删除的包），
   探测会安静跳过 poetry、不影响其他候选，修好 CLI 后重新探测即可；
-- 「项目配置」卡保存时调用 `project.config.set` 并即时重新生成项目文件，随后**自动重新打开
-  项目**并按新根重读用例/数据（不要求用户再手动重开；重开失败时保留“重新打开后生效”的提示）；
-- 「体检」调用 `project.validate`，逐项展示项目文件 / 引擎 / 解释器 / 工具链 / 根 / pytest
+- 「项目配置」卡保存时调用 `project.config.set`，随后**自动重新打开项目**并按新根重读
+  用例/数据（不要求用户再手动重开；重开失败时保留“重新打开后生效”的提示）；
+  配置只写应用数据目录，项目目录不可写也能保存；
+- 「体检」调用 `project.validate`，逐项展示引擎 / 解释器 / 工具链 / 根 / pytest
   配置 / Git 检查结果；`pytest.ini`（或 `[tool.pytest]`）的 `addopts` 已声明 `--junitxml` 时
   给 `warn` 并说明「应用运行时会用自己的结果路径，终端直接运行不受影响」；
 - 工作区加载遇到 `E_TOOLCHAIN` 时，错误卡不再只说「数据加载失败」：它展示失败工具、实际
   解释器与 `hint`，并提供「修复运行环境」（`project.python.repair`：重新探测并写回可用解释器，
   不会自动联网）、只差 pytest 时的「安装 pytest」（显式 `pip install`）与「去项目配置」；
-- 最近项目来自 sidecar 状态（`project.recent`），可直接切换；
+- 最近项目来自宿主会话状态（`project.recent`），可直接切换；
 - 「添加项目」对话框先收测试路径（项目根目录，原生「浏览…」选择）和**多条**代码路径；
   随后在测试路径下扫描并预填测试用例、Page、测试数据目录（均支持多值，可继续增删）。
   Page Object 目录（`page` / `pages`）保存为 `code` 根。引擎不可选。填了根就先
-  `project.config.set` 生成项目文件再打开，什么都不填则直接打开（已有配置的项目仍按已保存
+  `project.config.set` 保存配置再打开，什么都不填则直接打开（已有配置的项目仍按已保存
   配置走）。**只支持
   pytest**：目录里没有 `autotest.engine.yaml` 也能用，`project.open` 会按 `pytest.ini` /
-  `conftest.py` / `[tool.pytest]` / pytest 用例文件识别项目，自动绑定内置 `builtin-pytest`
-  引擎、把扫描里互不重叠的前 3 个用例候选（`tests/` 与 `qa/` 两套套件都会保留，父目录覆盖的
-  叶子会折叠）以及一个独立的 `testData` 目录写成根并生成项目文件；非 pytest 目录仍按只读
-  （L0）打开。根 id 由路径末级自动生成，页面里仍可改；
-- 弹窗里选中/输入测试路径后会调 `project.scan` 扫描目录（深度 ≤ 3、跳过依赖与缓存），按引擎的
-  `testPatterns` / `dataPatterns` 给出**带证据**的候选（如「3 个用例文件（test_login.py）」「git
-  仓库」），并显示 pytest 识别证据；项目里自带的引擎包（目录里有 `autotest.engine.yaml`）
-  不会被当成用例/数据候选。测试 / Page / 数据 / 代码四组各取第一条自动预填并提示「已按目录
+  `conftest.py` / `[tool.pytest]` / pytest 用例文件识别项目，自动使用内置 `builtin-pytest`
+  引擎（不再把引擎 id 写进项目配置）、把扫描里互不重叠的前 3 个用例候选
+  （`tests/` 与 `qa/` 两套套件都会保留，父目录覆盖的叶子会折叠）以及一个独立的 `testData`
+  目录写成根；没有根也没有 pytest 证据的目录仍按只读（L0）打开。
+  根 id 由路径末级自动生成，页面里仍可改；
+- 弹窗里选中/输入测试路径后会调 `project.scan` 扫描目录（深度 ≤ 3、跳过依赖与缓存），按内置
+  pytest 引擎的 `testPatterns` / `dataPatterns` 给出**带证据**的候选（如「3 个用例文件（test_login.py）」「git
+  仓库」），并显示 pytest 识别证据。扫描不解析、不绑定、不报告引擎包，清单文件只按元数据忽略。
+  测试 / Page / 数据 / 代码四组各取第一条自动预填并提示「已按目录
   结构预填，请核对」；预填按字段处理，手工改过的那一组不再被覆盖（先配置代码路径、再选测试
-  路径也能正常填充其余三组）。每条路径还会用 `project.paths` 当场检查是否存在，写错或指进
-  项目内的引擎目录立刻变红并挡住提交；
+路径也能正常填充其余三组）。每条路径还会用 `project.paths` 当场检查是否存在，写错立刻变红并挡住提交；
 - Tauri 端通过 `tauri-plugin-dialog` 提供原生目录选择器，浏览器预览里 `pickDirectory` 直接
   返回 `null`（不会给一个点了没反应的按钮）。
 
@@ -206,11 +208,11 @@ src/features/projects/
 │   ├── add-project-form.ts        # 添加项目表单：多值路径 → 根、自动 id、校验、选择器折回
 │   └── pick-directory.ts          # 原生目录选择器（Tauri dialog；浏览器返回 null）
 └── components/
-    ├── project-identity-card.tsx  # 项目名 / 根路径 / 项目文件状态 / 打开时提示
-    ├── engine-binding-card.tsx    # 运行引擎（只读：版本 / profile / 解释器）
+    ├── project-identity-card.tsx  # 项目名 / 根路径 / 运行状态
+    ├── runtime-card.tsx           # 运行环境（只读：版本 / profile / 解释器）
     ├── root-list-card.tsx         # 根（读写边界）
     ├── validation-card.tsx        # 体检结果
-    ├── project-config-card.tsx    # 项目配置编辑器（根 + 解释器 → 生成项目文件）
+    ├── project-config-card.tsx    # 项目配置编辑器（根 + 解释器 → 写应用数据配置）
     ├── recent-projects-card.tsx   # 最近项目（可切换）
     ├── open-project-dialog.tsx    # 添加项目：根 + 多值用例/数据/代码仓库
     └── project-switcher.tsx       # 侧栏顶部项目切换：切换 / 添加
@@ -220,14 +222,17 @@ src/features/projects/
 自动扫描」Rust 命令（`inspect_project_path` / `discover_project_paths`）也已删除。
 
 设计与迁移背景见 [`../docs/project-path-config-design.md`](../docs/project-path-config-design.md)
-（历史文档，已被当前「项目文件 + 注册表」模型取代）。
+（历史文档，已被当前「应用数据配置 + 内置引擎」模型取代）。
 
 ## 引擎（内置，无管理页）
 
-只支持 pytest：`builtin-pytest` 随包发布，`project.open` 识别到 pytest 项目时自动绑定并
-自动信任（sidecar 的 `engines/builtin.py`）。侧栏没有「引擎」页，也没有注册 / 信任 / 停用
-入口；项目页的「运行引擎」卡只读展示引擎版本、profile 与解释器。用户侧与引擎相关的操作只剩
-「项目配置」里的 Python 解释器（探测 / 填写），以及运行或体检失败时的「去项目配置」提示。
+只支持 pytest：`builtin-pytest` 随包发布，是应用级能力；`project.open` 在项目配置了根或
+有 pytest 证据时自动使用它。宿主不再保留引擎注册表、信任记录、项目级引擎绑定或绑定相关
+载荷字段（项目级 `engineId` / `trust` / `engine.trusted` / `source` / `registry` / 扫描的 `engines`；
+运行账本与适配器状态里的引擎 id 仍保留）；
+侧栏没有「引擎」页，也没有注册 / 绑定 / 信任 / 停用入口；项目页的「运行环境」卡只读展示
+引擎版本、profile 与解释器。用户侧与引擎相关的操作只剩「项目配置」里的 Python 解释器
+（探测 / 填写），以及运行或体检失败时的「去项目配置」提示。
 
 ## 用例管理页面
 
@@ -241,11 +246,11 @@ src/features/projects/
 - 详情页签：数据 / 执行 / Git；源码常驻左侧并在选中时按需读取，Git 概览与历史来自 `features/git`；
 - 「新建」按内置引擎的 `authoring.create` 模板渲染表单：`cases.templates` 取模板与 label/help，
   `cases.create` 渲染、校验并写文件；成功后重算 cases 并把范围切到新文件；
-- 空态按原因分支，不写文件：没有运行引擎 → 「去项目配置」（pytest 项目重新打开会自动绑定）；
-  内置引擎没返回用例 → 提示核对解释器与用例根；索引 0 条 → 分清「没声明用例根」和
+- 空态按原因分支，不写文件：没有运行引擎 → 「去项目配置」（配置根或打开 pytest 项目后
+  自动使用内置引擎）；内置引擎没返回用例 → 提示核对解释器与用例根；索引 0 条 → 分清「没声明用例根」和
   「根里没有用例文件」，前者去项目配置，后者给「新建用例」（文件误删时从 Git 恢复）；
 - 运行：勾选后走宿主 `run.start`（结果写入账本，运行中心随事件刷新；单次最多 100 条）；启动失败时
-  `E_TOOLCHAIN`/`E_UNTRUSTED` 的提示会带解释器路径与「去项目配置」入口，其他失败按普通告警提示。
+  `E_TOOLCHAIN` 的提示会带解释器路径与「去项目配置」入口，其他失败按普通告警提示。
 
 ```text
 src/features/cases/
@@ -268,10 +273,10 @@ src/features/cases/
 ## 运行中心页面
 
 `App.tsx` 通过侧栏在测试数据、项目、用例管理与运行中心之间切换。运行中心为
-`src/features/runs/run-center-page.tsx`，数据来自 sidecar 的**运行账本**：
+`src/features/runs/run-center-page.tsx`，数据来自宿主的**运行账本**：
 
 - 来源：`workspace.runs` 返回的账本文档（`<appData>/runs/<engineId>/<runId>.json`）；
-  命令运行由 sidecar 执行后写入，CI 结果用「导入」写入；
+  命令运行由宿主执行后写入，CI 结果用「导入」写入；
 - 结果解析：当前只支持 JUnit（清单 `execution.results.format`）；解析后按 `resultKeys`
   与用例清单关联，未匹配的条目进 `unmatched`；
 - 导入：运行中心「导入结果」只提供「按引擎清单 / JUnit」两个选项，走 `run.import`；
@@ -285,6 +290,8 @@ src/features/cases/
   artifacts（`reference` 模式按账本记录的结果目录回落），>16 MB 拒绝；
 - 不猜：账本没记录的命令 / 环境 / Git 不伪造；命令来自清单生成的 argv（适配器模式为
   适配器回报值）；
+- 轮询瘦身：`run.status` 默认只返回状态/计数，不读也不带日志尾；诊断需要时显式
+  `includeTail:true`。完整日志走 `run.log`，响应只带 `runId/text/path/lines`（无 `chars`）；
 - 页面不执行用例、不写产物；`run.finished` 到达后自动重取账本。
 
 ```text
@@ -310,7 +317,7 @@ Allure 聚合时期，**数据来源已改为账本/JUnit**，Allure 聚合规�
 
 ## 实时数据层（文件服务 + 文件监听 + v2 工作区）
 
-桌面端不再有编译期数据快照，也不再有整包 `reload_snapshot`。数据由 autotest-core sidecar 提供：
+桌面端不再有编译期数据快照，也不再有整包 `reload_snapshot`。数据由宿主（Rust）通过类型化命令提供：
 
 ```text
 src/features/workspace/
@@ -321,7 +328,7 @@ src/features/workspace/
 ├── store.ts                    # useSyncExternalStore + 事件桥 + 项目生命周期
 ├── file-source.ts              # 按需文件缓存（LRU）
 ├── use-file-source.ts          # React hook
-├── use-recent-projects.ts      # 最近项目（sidecar 状态）
+├── use-recent-projects.ts      # 最近项目（宿主状态）
 └── components/
     ├── workspace-controls.tsx  # 失败提示条 + 运行中心「重新扫描」按钮
     └── workspace-status.tsx    # 加载骨架 / 不可用 / 失败重试
@@ -337,10 +344,13 @@ src/features/workspace/
 - **增量**：watcher 只监听项目声明的根与清单 `analysis.globalInputs`；`workspace.changed` 只报
   变化的域（`changed:{kind:true}`），前端按域重取 `workspace.get`，git/runs 由前端自行重取。
   同版本复用旧切片，筛选、选中、分栏不丢。
-- **投影瘦身**：data 投影不携带参数行，带 `columns / rowCount / labels / issues / desc / form`；
-  cases 投影按文件去重（`keyPrefix`、省略重复 title/tags）。复制 YAML 等需要参数值时按 group
-  调 `workspace.data.rows`。数据表、数据文件树与用例模块树都虚拟滚动：只渲染视口内的行，
-  键盘按行号移动后滚动再聚焦。
+- **投影瘦身**：data 投影不携带参数行，也不带 UI 不消费的 `id/source` 和默认值；字段压缩为
+  `columns: [{name, type?, secret?}]`（只有非默认 `type`/`secret:true` 才出现），`bindings`
+  省略空的可选字段。前端 `v2.ts` 同时兼容旧完整形状。cases 投影按文件去重（`keyPrefix`、省略
+  重复 title/tags）。复制 YAML 等需要参数值时按 group 调 `workspace.data.rows`。数据表、文件树
+  与用例模块树都虚拟滚动：只渲染视口内的行，键盘按行号移动后滚动再聚焦。
+- **投影缓存**：宿主按 kind 的 revision 缓存完整 `workspace.get` 结果并返回共享 `Arc`；同版本
+  重复打开/切页不再重新构造并深拷贝全部 group/case，revision 变化才重建。
 - **分析缓存**：引擎适配器把 cases/data 缓存写在项目内 `.autotest/cache`（不写引擎包，也不在
   appData）；v1 的 `semantic-cache/` 与 `support-manifest.json` 已不存在。
 - **按需源码**：cases 投影只有行与行号范围；代码面板/YAML 面板打开时用 `fs.readText` 取全文，
@@ -348,16 +358,16 @@ src/features/workspace/
 - **手动刷新**：`Ctrl+Shift+R` = `workspace.refresh`（清空并重建指定分析域，
   没有 `force` 参数）；用例页 / 测试数据页头不再放「重新扫描」按钮，运行中心仍保留该按钮；
   git/runs 由前端在刷新时另行重读；失败保留旧数据并显示错误条。
-- **浏览器预览**：没有 sidecar 时明确显示「数据通道不可用」，不再内置演示数据。
+- **浏览器预览**：没有宿主通道时明确显示「数据通道不可用」，不再内置演示数据。
 - **项目切换**：当前项目根变化时重新 bootstrap（`project.open` 会停旧 watcher、关旧适配器）；
   旧 workspaceId 的事件被丢弃；已经启动的 command 运行不会被切换取消。
 - **为什么解析在引擎**：pytest 收集、`skipif`/`parametrize` 实例、`yaml_data` 绑定与定义行号
   只有 pytest 能拿到；数据页优先用 PyYAML，项目环境只有 pytest 时退回引擎内置的 stdlib
   YAML 子集解析器（不支持块标量 / 锚点，遇到时报该文件的警告而不是让分析器崩溃）；
-  sidecar 只做文件服务、监听、账本、结果解析与协议。
+  宿主只做文件服务、监听、账本、结果解析与协议；分析与运行由引擎适配器负责。
 
 v1 数据层的完整设计（含性能基线）见 [`docs/workspace-data-layer.md`](../docs/workspace-data-layer.md)
-——该文是**历史文档**，现行契约见 [`docs/sidecar-protocol.md`](../docs/sidecar-protocol.md) §4.3。
+——该文是**历史文档**，现行契约见 [`docs/host-architecture-v3.md`](../docs/host-architecture-v3.md)。
 
 ## Git 状态（用例页 / 数据页共用）
 
@@ -388,10 +398,11 @@ src/features/git/
 cd desktop
 npm run check          # typecheck + oxlint + projects/runs/workspace 单测 + vite build
 npm run dev            # http://localhost:1420
+cargo test --manifest-path host-core/Cargo.toml   # 宿主测试，含与 Python 参照实现的逐字段对拍
 
 cd desktop\sidecar
-..\..\.venv\Scripts\python -m pytest tests -q
-# 真实进程冒烟：无清单的 pytest 项目 → 打开/收集/整包跑/按用例跑/体检/解释器探测
+..\..\.venv\Scripts\python -m pytest tests -q   # 仅参照实现自身
+# 参照实现冒烟（不是生产路径）：无清单的 pytest 项目 → 打开/收集/整包跑/按用例跑/体检/解释器探测
 ..\..\.venv\Scripts\python ..\scripts\smoke_pytest.py
 ```
 
@@ -419,7 +430,9 @@ npx shadcn@latest add dashboard-01 -y -o
 
 保留的部分：`window-title-bar.tsx`、`use-mobile.ts`、`sidebar` / `sheet` / `dialog` / `dropdown-menu` / `popover` / `tooltip` / `skeleton` / `button` / `badge` / `input` / `separator` / `toggle` / `toggle-group` / `sonner`。
 
-当前 `App.tsx` 四页常驻挂载（测试数据 / 项目 / 用例 / 运行中心）、用 `hidden` 切换（卸载会丢草稿、筛选和详情状态），用例页与数据页通过 `active` 门控各自全局快捷键。`App.tsx` 是唯一外壳入口，负责调度四页、侧栏计数、设置、AI 面板与跨页定位。
+当前 `App.tsx` 通过 `React.lazy` 把四页拆成独立 chunk（测试数据 / 项目 / 用例 / 运行中心），入口 HTML 只预载外壳与 vendor；当前页在 `App` 挂载时即开始取包，与工作区打开重叠，加载完成后四页仍同时常驻挂载、用 `hidden` 切换（卸载会丢草稿、筛选和详情状态）。用例页与数据页通过 `active` 门控各自全局快捷键。`App.tsx` 是唯一外壳入口，负责调度四页、侧栏计数、设置、AI 面板与跨页定位。
+
+拆包后本机 `npm run build` 产物：入口 JS `405.11 kB → 120.16 kB`（gzip `115.52 → 37.96 kB`），初始 CSS `139.44 kB → 102.52 kB`（gzip `23.09 → 17.00 kB`）；页面 chunk 为 project `30.31 kB`、run `49.67 kB`、catalog `81.13 kB`、cases `89.95 kB`，另有按需加载的共享页内 chunk。此处只比较构建体积，未做桌面进程端到端冷启动计时。
 
 > CLI 在 Vite 项目里会跳过 `registry:page` 类型的页面文件，所以原 `src/app/dashboard/page.tsx` 是手工补的；其余文件由 shadcn 生成。需要模板时可按上面的命令重新生成。
 
@@ -478,7 +491,7 @@ const actions: TitleBarAction[] = [
 - `tauri.conf.json`：`decorations: true`（插件激活后才移除原生边框），CSP 放行 `tauri-plugin-decoration:` 的样式源
 - `build.rs`：`tauri_build::AppManifest` 声明全部应用内命令，Tauri ACL 因此对应用命令生效
 - `capabilities/default.json`：`core:default`、`decoration:*`、拖动/最大化，以及自动生成的
-  `allow-activate-window-chrome` / `allow-open-path` / `allow-rpc` / `allow-sidecar-status` / `allow-sidecar-restart`
+  `allow-activate-window-chrome` / `allow-open-path` / `allow-export-diagnostics` / 全部 `allow-host-*`
 - `tauri.macos.conf.json`：`titleBarStyle: Overlay` + `hiddenTitle: true`
 - Tauri 锁在 `2.12.5` / `tauri-build 2.7.4`：插件 3.0.5 在 Linux 固定 gtk 0.18，而 Tauri 2.13 需要 gtk 0.19
 
@@ -488,7 +501,7 @@ const actions: TitleBarAction[] = [
 - `src/components/settings-sheet.tsx`：右侧 Sheet，含外观、引擎状态、快捷键、关于；侧栏「设置」与 `Ctrl+,` 打开同一个面板。
 - 快捷键：`Ctrl+B` 侧边栏（shadcn 内置）、`Ctrl+J` AI 面板、`Ctrl+,` 设置、`Ctrl/Cmd+K` 或 `/` 聚焦用例搜索。用例页与数据页常驻，快捷键只由可见页响应；项目页 / 运行中心没有 AI 面板与全局快捷键（标题栏 AI 入口仍显示，置灰不可用）。
 - 主题：`src/components/theme-provider.tsx`（light / dark / system，存 `localStorage`）。没有用 `next-themes`：它会在客户端渲染 `<script>`，React 19 会报 "script tag while rendering"，且该脚本在纯 SPA 里不会执行。
-- 用例页 AI 回复目前是本地预置文案，接入 sidecar 后替换 `CaseAiPanel` 的 `send()` 即可；两个 AI 输入框都判断 `isComposing`，中文输入法回车选词不会误发送。
+- 用例页 AI 回复目前是本地预置文案，接入真实 AI 服务后替换 `CaseAiPanel` 的 `send()` 即可；两个 AI 输入框都判断 `isComposing`，中文输入法回车选词不会误发送。
 
 ## Tooltip
 
@@ -508,29 +521,23 @@ const actions: TitleBarAction[] = [
   权限文件就只是装饰
 - `src-tauri/capabilities/default.json`：`core:default` + 窗口装饰/拖动 + 每条命令的
   `allow-*`（由 `build.rs` 生成到 `permissions/autogenerated/`，已 gitignore）
-- `src-tauri/src/lib.rs`：注册 `tauri-plugin-decoration`、`activate_window_chrome`、`open_path`、`rpc`、
-  `sidecar_status` 与 `sidecar_restart`；`open_path` 走 `ShellExecuteW`（不经 `cmd /C start`），并拒绝
+- `src-tauri/src/lib.rs`：注册 `tauri-plugin-decoration`、`activate_window_chrome`、`open_path`、诊断命令与全部 `host_*` 命令；`open_path` 走 `ShellExecuteW`（不经 `cmd /C start`），并拒绝
   命令元字符、控制字符与 UNC 路径
-- `src-tauri/src/sidecar.rs`：autotest-core 进程管理：懒启动、stdin/stdout、按 id 匹配、超时、`rpc:event` / `sidecar:status` 透传
-- `src/lib/rpc.ts`：前端唯一 sidecar 出口：`rpc()` / `sidecarCaller()` / `sidecarStatus()` / `restartSidecar()` / `onSidecarEvent()` / `onSidecarStatus()`
+- `src-tauri/src/host/mod.rs`：宿主状态、项目/文件/Git/工作区/运行命令；事件经 `host:event` 转发到 WebView
+- `src/lib/host.ts`：前端宿主错误类型与事件桥：`HostError` / `HostEvent` / `onHostEvent()` / `exportDiagnostics()`
 - `src-tauri/icons/*`：由 `app-icon.png` 生成
 
-## Sidecar（autotest-core · JSON-RPC 2.0）
+## Python sidecar（仅 parity 测试参照）
 
-Python sidecar 已实现，协议与方法表见
-[`sidecar/README.md`](sidecar/README.md) 和 [`../docs/sidecar-protocol.md`](../docs/sidecar-protocol.md)。
+生产运行时不会启动 sidecar，也没有 `rpc` 命令；WebView 只调用 `host_*` 类型化命令。
+`desktop/sidecar` 仅用于 `desktop/host-core` 的 parity 对照与 conformance 契约测试，不参与打包。
 
-- **传输**：NDJSON + JSON-RPC 2.0 over stdio；`protocolVersion` 是 `1`（适配器握手协议是
-  `2.1`，两者不同）；stdout 只跑协议，stderr 是 JSON 日志；
-- **能力**：`ping` / `doctor` / `diagnose` / `project.*` / `engine.*` / `workspace.*` / `fs.*` /
-  `watch.*` / `cases.*` / `draft.*` / `edit.undo` / `git.status|diff` /
-  `run.start|status|cancel|list|history|latest|log|import|attachment`；
-- **懒启动**：第一次 `rpc` 调用才 spawn Python；找不到解释器或 sidecar 时返回 `E_NO_PROVIDER`，不阻塞应用启动；
-- **开发态**：Rust 默认在 `desktop/sidecar` 下执行 `python -m autotest_core`，优先用 `engine/.venv`；
-- **打包态**：先 `cd sidecar && .\build.ps1`，产物 `autotest-core-<target-triple>[.exe]` 放到 `src-tauri/binaries/`，再在 `tauri.conf.json` 加 `bundle.externalBin`；
-- **前端**：`rpc("ping")` 即可；事件走 `onSidecarEvent()`；浏览器预览没有通道，`rpc` 明确报 `E_NO_PROVIDER`；
-- **权限**：只放行 `rpc` / `sidecar_status` / `sidecar_restart`；sidecar 不开放任意 shell，`run.start` 的 target 限定在项目根内。
-- **设置页**：`src/components/settings-sheet.tsx` 打开时探测 sidecar，显示未启动 / 已就绪（pid、protocol、版本）/ 连接失败；按钮首次启动、再次重启，事件走 `sidecar:status`。
+- **传输**：NDJSON + JSON-RPC 2.0 over stdio；协议版本是 `1`，与适配器握手协议 `2.1` 不同；
+- **与生产宿主的差异**：参照实现仍保留项目级引擎绑定、注册表、信任记录、descriptor 自动生成与扫描引擎包发现；
+  生产宿主把 pytest 引擎当成应用级能力，项目只保存根与解释器，没有注册、信任或项目级绑定；
+- **协议文档**：[`sidecar/README.md`](sidecar/README.md) 与 [`../docs/sidecar-protocol.md`](../docs/sidecar-protocol.md)（均标注历史/测试用途）；
+- **测试**：`cd sidecar && ..\..\.venv\Scripts\python -m pytest tests -q`；宿主侧对拍见
+  [`docs/host-architecture-v3.md`](../docs/host-architecture-v3.md)。
 
 ## 注意
 

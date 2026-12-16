@@ -8,10 +8,10 @@ import time
 from pathlib import Path
 
 import pytest
+
 from autotest_core.errors import RpcError
 from autotest_core.methods import build_registry
 from autotest_core.services.project import open_project
-
 from tests.helpers import make_context, new_temp_dir, write_project_file
 
 FAKE_ADAPTER = Path(__file__).resolve().parents[1] / "conformance" / "fake_adapter.py"
@@ -104,6 +104,8 @@ def test_run_start_persists_ledger_entry() -> None:
     status = wait_for(registry, context, started["runId"], {"passed", "failed"})
     assert status["status"] == "passed"
     assert status["state"] == "succeeded"
+    assert "logTail" not in status
+    assert "logLines" not in status
     assert status["counts"]["total"] == 1
     assert status["counts"]["passed"] == 1
     assert status["cases"][0]["key"] == "tests/user.TestA"
@@ -162,8 +164,16 @@ def test_run_start_persists_ledger_entry() -> None:
     assert "run output" in log["text"]
     assert log["path"].endswith("/run.log")
     assert log["lines"] >= 1
+    assert "chars" not in log
     persisted = registry.invoke("run.status", context, {"runId": started["runId"]})
-    assert "run output" in "\n".join(persisted["logTail"])
+    assert "logTail" not in persisted
+    assert "logLines" not in persisted
+    with_tail = registry.invoke(
+        "run.status",
+        context,
+        {"runId": started["runId"], "includeTail": True},
+    )
+    assert "run output" in "\n".join(with_tail["logTail"])
 
     context.runs_v2.ledger.write_artifact(
         "run-engine", started["runId"], "note.txt", b"hello artifact"

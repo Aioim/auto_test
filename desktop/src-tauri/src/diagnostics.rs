@@ -141,7 +141,8 @@ mod tests {
             host: json!({ "status": "ready", "pid": 42 }),
             log_tail: vec![
                 "2026-12-13T00:00:00.000Z INFO  sidecar {\"level\":\"INFO\"}".into(),
-                "2026-12-13T00:00:01.000Z ERROR sidecar {\"level\": \"ERROR\", \"msg\": \"boom\"}".into(),
+                "2026-12-13T00:00:01.000Z ERROR sidecar {\"level\": \"ERROR\", \"msg\": \"boom\"}"
+                    .into(),
             ],
         }
     }
@@ -189,8 +190,15 @@ mod tests {
 
         let (file, text) = write_bundle(&directory, &snap).expect("write bundle");
         assert!(file.exists(), "诊断包必须落盘");
-        assert!(file.file_name().unwrap().to_string_lossy().starts_with("diagnostics-"));
-        assert!(serde_json::from_str::<Value>(&text).is_ok(), "诊断包必须是 JSON");
+        assert!(file
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("diagnostics-"));
+        assert!(
+            serde_json::from_str::<Value>(&text).is_ok(),
+            "诊断包必须是 JSON"
+        );
         if !profile.is_empty() {
             assert!(!text.contains(&profile), "用户主目录必须脱敏");
         }

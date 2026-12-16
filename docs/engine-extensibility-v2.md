@@ -822,7 +822,7 @@ desktop/sidecar/autotest_core/
 | `tags` | 来自 `traits.tags`，为空时省略；其余 traits 走 `workspace.unit` |
 
 - case 投影不带 `resultKeys` / 完整 `traits` / `decorators` / `signature` / `defLine` 等源码细字段；`runTarget` 仅在与 key 不同时下发。源码与其余详情走 `workspace.unit`。
-- data 投影只带 `id/name/source/columns/rowCount/labels/issues/desc/form/bindings`；行走 `workspace.data.rows`。
+- data 投影不带参数行（行走 `workspace.data.rows`），group 的瘦形状只带页面读取的 `name/columns/rowCount/labels/issues/desc/form/bindings`：`id/source` 与默认值省略，`columns` 只保留 `name` 及非默认 `type`/`secret:true`，绑定省略空的可选字段；完整 group 走 `workspace.unit`。`labels` 是 group 级标签（目前只使用 `labels.env` 做环境筛选），不是逐行标签。
 - `since` 命中返回 `unchanged: true`。
 - 体积：2 万条用例（400 文件 × 50 条，标题与 key 末段同名）加入定义范围后约 **1.03MB**，仍低于 1MiB 验收线；每条都带独立标题时更大，属标题本身的信息量，需要时按文件分片。
 - 事件：`workspace.changed {kind, uris}`、`workspace.build {domain,state}`、`run.log`、`run.finished`、`engine.status`。

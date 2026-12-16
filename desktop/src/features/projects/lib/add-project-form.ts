@@ -5,9 +5,9 @@
  * 分 `test_cases/` / `visual/`，代码可能由多个仓库组成。所以三类路径都是**多值**，
  * 一份表单能把一个工作区描述完。
  *
- * 根 id 不让人填：按路径末级自动生成（项目配置页仍可改），规则与 sidecar 的
- * `_ROOT_ID_RE` 一致，所以这里产出的配置一定能保存。路径校验复用
- * `validateRootDrafts`，保证弹窗、配置页、sidecar 只有一套规则。
+ * 根 id 不让人填：按路径末级自动生成（项目配置页仍可改），规则与宿主的
+ * `is_valid_root_id` 一致，所以这里产出的配置一定能保存。路径校验复用
+ * `validateRootDrafts`，保证弹窗、配置页、宿主只有一套规则。
  */
 
 // 显式写 `.ts`：这个模块要被 `node --experimental-strip-types` 直接跑测试，
@@ -70,7 +70,7 @@ const KIND_FALLBACK_ID: Record<string, string> = {
   testData: "data",
 }
 
-/** 与 sidecar `_ROOT_ID_RE` 的上限一致。 */
+/** 与宿主 `is_valid_root_id` 的上限一致。 */
 const ID_MAX = 32
 
 /** 盘符或根 `/` 开头；UNC 的 `\\server\share` 也认。 */
@@ -152,7 +152,7 @@ export function idFromPath(value: string): string | null {
 
 /**
  * 给一条根取 id：优先路径末级，其次 kind 的默认名；重复时追加 `-2`、`-3`。
- * 超过 32 位时先截断主干再加后缀，避免生成一个 sidecar 会拒绝的 id。
+ * 超过 32 位时先截断主干再加后缀，避免生成一个宿主会拒绝的 id。
  */
 export function rootIdFor(
   kind: string,
@@ -205,7 +205,7 @@ export function addFormRoots(
   return draftRoots(addFormDrafts(form))
 }
 
-/** 有根才算「配置过的项目」；只填目录表示直接打开（pytest 项目会自动绑定内置引擎）。 */
+/** 有根才算「配置过的项目」；只填目录表示直接打开（pytest 项目自动使用内置引擎）。 */
 export function addFormConfigured(form: AddProjectForm): boolean {
   return addFormRoots(form).length > 0
 }

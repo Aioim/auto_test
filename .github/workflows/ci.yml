@@ -60,6 +60,65 @@ jobs:
       - name: Check
         run: npm run check
 
+  rust:
+    name: Rust (fmt, tests & check)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # 两个 crate 各自维护 Cargo.lock / target，按仓库根相对路径缓存。
+          workspaces: |
+            desktop/host-core -> target
+            desktop/src-tauri -> target
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pytest for host-core tests
+        run: python -m pip install pytest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Build frontend for Tauri check
+        run: |
+          npm ci
+          npm run build
+
+      - name: Rust format check
+        run: |
+          cargo fmt --manifest-path host-core/Cargo.toml --check
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Host core tests
+        run: cargo test --manifest-path host-core/Cargo.toml
+
+      - name: Tauri check
+        run: cargo check --manifest-path src-tauri/Cargo.toml
+
   sidecar:
     name: Sidecar (JSON-RPC)
     runs-on: ubuntu-latest

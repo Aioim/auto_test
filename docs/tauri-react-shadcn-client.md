@@ -1,5 +1,9 @@
 # Tauri + React + shadcn 客户端方案
 
+> **历史设计稿（已不反映当前实现）**：生产客户端已由 Rust 宿主直接接管文件、项目配置、
+> 工作区投影与运行，Tauri 不再启动 Python sidecar，也没有 `rpc` 命令、`sidecar.rs`
+> 或 sidecar 状态流。现行架构见 [`docs/host-architecture-v3.md`](host-architecture-v3.md)。
+>
 > 目标：单用户、单机、无多租户的桌面客户端；其他团队安装即用。
 > 技术栈：**Tauri 2 + React 19 + TypeScript + Vite + Tailwind + shadcn/ui**；
 > 数据/DB/Git 能力复用现有 Python 核心，做成 **sidecar**。
@@ -188,7 +192,7 @@ desktop/
 │   │   ├── runs/
 │   │   └── settings/
 │   ├── lib/
-│   │   ├── rpc.ts
+│   │   ├── host.ts
 │   │   ├── query.ts
 │   │   ├── format.ts
 │   │   └── zod.ts
@@ -573,7 +577,7 @@ pnpm tauri add dialog opener store updater log single-instance notification
 ### 8.4 状态与数据
 
 ```ts
-// lib/rpc.ts
+// lib/host.ts
 export async function rpc<T>(method: string, params: unknown = {}): Promise<T> {
   return invoke<T>("rpc", { method, params });
 }

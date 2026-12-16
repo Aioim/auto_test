@@ -1,18 +1,22 @@
 /**
  * 运行控制：启动 → 轮询 → 结束。
  *
- * sidecar 的 `run.start` 立即返回，`run.status` 才有进度；这个 hook 负责
+ * 宿主的 `run.start` 立即返回，`run.status` 才有进度；这个 hook 负责
  * 轮询生命周期（卸载即停）、取消，以及结束后刷新运行账本。UI 只拿到
- * `running/canceling/logTail` 三件事，不直接碰定时器。
+ * `running/canceling` 等状态，不直接碰定时器。
  */
 
 import * as React from "react"
 
-import { HostError } from "@/lib/rpc"
+import { HostError } from "@/lib/host"
 import { cancelRun, runStatus, startRun } from "@/features/workspace/client"
 import { ensureRuns } from "@/features/workspace/store"
-
-const POLL_MS = 1200
+import {
+  POLL_FAILURE_LIMIT,
+  POLL_MS,
+  isTerminalPollFailure,
+  pollRetryDelay,
+} from "./run-poll"
 
 export interface RunFinished {
   runId: string
@@ -20,7 +24,7 @@ export interface RunFinished {
   counts?: Record<string, number>
 }
 
-/** A failed run action, with the sidecar error code kept for actionable UI. */
+/** A failed run action, with the host error code kept for actionable UI. */
 export interface RunFailure {
   code: string
   message: string
@@ -31,9 +35,6 @@ export interface RunController {
   running: boolean
   canceling: boolean
   runId: string | null
-  /** 运行日志尾部（最多 80 行，由 `run.status` 提供）。 */
-  logTail: string[]
-  error: string | null
   start: (targets: string[], label?: string) => Promise<void>
   cancel: () => Promise<void>
 }
@@ -52,17 +53,23 @@ export function useRunController(options: {
   onFinished?: (finished: RunFinished) => void
   onError?: (failure: RunFailure) => void
 } = {}): RunController {
+  const { onFinished, onError } = options
   const [running, setRunning] = React.useState(false)
   const [canceling, setCanceling] = React.useState(false)
   const [runId, setRunId] = React.useState<string | null>(null)
-  const [logTail, setLogTail] = React.useState<string[]>([])
-  const [error, setError] = React.useState<string | null>(null)
 
   const timer = React.useRef<number | null>(null)
   const alive = React.useRef(true)
   const active = React.useRef<string | null>(null)
-  const callbacks = React.useRef(options)
-  callbacks.current = options
+  const failures = React.useRef(0)
+  const inFlight = React.useRef(false)
+  const pollRef = React.useRef<(id: string) => Promise<void>>(async () => {})
+  const callbacks = React.useRef({ onFinished, onError })
+  // Commit-phase update: a timer from the previous render can fire at any
+  // point after paint, so the latest callbacks must already be visible.
+  React.useLayoutEffect(() => {
+    callbacks.current = { onFinished, onError }
+  }, [onFinished, onError])
 
   const stopTimer = React.useCallback(() => {
     if (timer.current !== null) {
@@ -81,30 +88,47 @@ export function useRunController(options: {
 
   const settle = React.useCallback((failure: RunFailure | null) => {
     stopTimer()
+    failures.current = 0
     active.current = null
     setRunning(false)
     setCanceling(false)
     if (failure) {
-      setError(failure.message)
       callbacks.current.onError?.(failure)
     }
   }, [stopTimer])
 
+  const schedulePoll = React.useCallback(
+    (id: string, delay: number) => {
+      stopTimer()
+      if (!alive.current) return
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return
+      }
+      timer.current = window.setTimeout(() => void pollRef.current(id), delay)
+    },
+    [stopTimer]
+  )
+
   const poll = React.useCallback(
     async (id: string) => {
+      if (inFlight.current) return
+      inFlight.current = true
+      stopTimer()
       try {
         const next = await runStatus(id)
         if (!alive.current || active.current !== id) return
-        setLogTail(next.logTail ?? [])
+        failures.current = 0
         if (next.state === "running" || next.state === "canceling") {
-          timer.current = window.setTimeout(() => void poll(id), POLL_MS)
+          schedulePoll(id, POLL_MS)
           return
         }
         stopTimer()
         active.current = null
         setRunning(false)
         setCanceling(false)
-        setLogTail([])
         // A finished run is now in the ledger; refetch the document.
         void ensureRuns(true)
         callbacks.current.onFinished?.({
@@ -113,34 +137,63 @@ export function useRunController(options: {
           counts: next.counts,
         })
       } catch (reason) {
-        if (!alive.current) return
-        settle(toFailure(reason, "读取运行状态失败"))
+        if (!alive.current || active.current !== id) return
+        const failure = toFailure(reason, "读取运行状态失败")
+        if (isTerminalPollFailure(failure.code)) {
+          settle(failure)
+          return
+        }
+        failures.current += 1
+        if (failures.current >= POLL_FAILURE_LIMIT) {
+          settle(failure)
+          return
+        }
+        schedulePoll(id, pollRetryDelay(failures.current))
+      } finally {
+        inFlight.current = false
       }
     },
-    [settle, stopTimer]
+    [schedulePoll, settle, stopTimer]
   )
+
+  React.useEffect(() => {
+    pollRef.current = poll
+  }, [poll])
+
+  React.useEffect(() => {
+    if (typeof document === "undefined") return
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stopTimer()
+        return
+      }
+      const id = active.current
+      if (!id || inFlight.current || timer.current !== null) return
+      // The hidden window skipped scheduling; catch up right away on return.
+      void pollRef.current(id)
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () =>
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+  }, [stopTimer])
 
   const start = React.useCallback(
     async (targets: string[], label?: string) => {
       if (active.current) return
-      setError(null)
-      setLogTail([])
+      failures.current = 0
       setRunning(true)
       try {
         const started = await startRun(targets, { label: label ?? null })
         if (!alive.current) return
         active.current = started.runId
         setRunId(started.runId)
-        timer.current = window.setTimeout(
-          () => void poll(started.runId),
-          POLL_MS
-        )
+        schedulePoll(started.runId, POLL_MS)
       } catch (reason) {
         if (!alive.current) return
         settle(toFailure(reason, "启动运行失败"))
       }
     },
-    [poll, settle]
+    [schedulePoll, settle]
   )
 
   const cancel = React.useCallback(async () => {
@@ -150,9 +203,13 @@ export function useRunController(options: {
     try {
       await cancelRun(id)
     } catch (reason) {
-      settle(toFailure(reason, "取消失败"))
+      if (!alive.current) return
+      // The run may still be alive on the host. Keep polling so the next
+      // status read settles the real outcome instead of hiding the task.
+      setCanceling(false)
+      callbacks.current.onError?.(toFailure(reason, "取消失败"))
     }
-  }, [settle])
+  }, [])
 
-  return { running, canceling, runId, logTail, error, start, cancel }
+  return { running, canceling, runId, start, cancel }
 }

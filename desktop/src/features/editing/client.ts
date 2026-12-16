@@ -1,14 +1,14 @@
 /**
  * 编辑子系统的 IPC 出口。
  *
- * 保存、校验、新建、撤销、草稿、差异各有一个方法，全部走 sidecar 的编辑
- * 契约（`docs/sidecar-protocol.md` §4.4/§4.7）。路径都是**项目相对路径**，
+ * 保存、校验、新建、撤销、草稿、差异各有一个方法，全部走宿主的编辑契约
+ * （与 sidecar 参照实现共用，见 `docs/sidecar-protocol.md` §4.4/§4.7）。路径都是**项目相对路径**，
  * 由宿主的 PathPolicy 解析到具体根；前端不知道根 id。
  */
 
 import { invoke, isTauri } from "@tauri-apps/api/core"
 
-import { HostError } from "@/lib/rpc"
+import { HostError } from "@/lib/host"
 import { workspaceProjectRoot } from "@/features/workspace/client"
 
 export interface EditDiagnostic {
@@ -33,7 +33,7 @@ export interface WriteResult {
 }
 
 /**
- * 写入被拒绝时 sidecar 给的结构化证据（`E_IO` 的 `data.evidence`）。
+ * 写入被拒绝时宿主给的结构化证据（`E_IO` 的 `data.evidence`）。
  *
  * Windows 的 ``os.replace`` 对只读文件、只读目录、被占用三种情况返回同一个
  * 错误码，文案是给用户看的，按钮要靠这份证据决定，不能去解析中文。
@@ -90,7 +90,6 @@ export interface CreateTemplate {
 
 export interface CreateTemplatesResult {
   create: boolean
-  engineId?: string
   templates: CreateTemplate[]
 }
 
@@ -158,14 +157,14 @@ async function hostOrCall<T>(
   })
 }
 
-/** 保存文本；`expectedVersion` 不一致时 sidecar 返回 `E_CONFLICT`。 */
+/** 保存文本；`expectedVersion` 不一致时宿主返回 `E_CONFLICT`。 */
 export function writeText(
   path: string,
   text: string,
   options: {
     expectedVersion?: string | null
     rootId?: string | null
-    /** 只在用户确认「去掉只读并重试」时为 true：sidecar 会清掉只读属性再写一次。 */
+    /** 只在用户确认「去掉只读并重试」时为 true：宿主会清掉只读属性再写一次。 */
     clearReadOnly?: boolean
   } = {}
 ): Promise<WriteResult> {

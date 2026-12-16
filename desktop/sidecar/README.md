@@ -3,6 +3,11 @@
 > **生产运行时不再启动本进程。** Rust 宿主已接管文件/路径/监听/Git/项目配置/工作区/
 > 运行账本/运行执行与全部前端命令；本包仅保留为 `desktop/host-core` parity 测试的
 > Python 参照实现（不打包、不作为 Tauri 命令通道）。引擎适配器由宿主直接拉起。
+>
+> **参照实现与生产宿主的已知差异**：本包仍保留项目级引擎绑定、引擎注册表、信任记录、
+> `descriptor` 自动生成与扫描引擎包发现；生产宿主把 pytest 引擎当成应用级能力，项目只
+> 保存根与解释器，没有注册、信任或项目级绑定。parity 测试会显式剥离这些差异字段，
+> 不要把本文后面的旧语义当作现行桌面端行为。
 
 桌面端的 Python sidecar 入口。它只做四件事：
 
@@ -146,12 +151,12 @@ pytest（不在打开项目时自动跑）。探测时还会找 poetry / conda /
 | `watch.start` / `watch.stop` / `watch.status` | 监听控制与诊断 |
 | `git.status` / `git.diff` | branch / HEAD / 工作区文件；单文件或整仓差分 |
 | `run.start` | 启动一次运行并立即返回 `runId`（进度走 `run.status`，结束发 `run.finished` 事件） |
-| `run.status` | 运行状态 + 日志尾部（`logTail`） |
+| `run.status` | 运行状态；`includeTail:true` 才附带日志尾（`logTail`），默认不读日志 |
 | `run.cancel` | 取消运行（Windows 用 `taskkill /T /F` 收整棵进程树） |
 | `run.list` | 最近运行列表（精简 `_ui` 形状） |
 | `run.history` | 运行账本索引（与 `workspace.runs` 同一份文档） |
 | `run.latest` | 当前引擎最近一次运行 |
-| `run.log` | 读取一次运行的持久化日志（账本 `artifacts/run.log`） |
+| `run.log` | 读取日志正文（`{runId,text,path,lines}`，无 `chars`） |
 | `run.import` | 只读导入结果目录（当前仅 JUnit），只写账本 |
 | `run.attachment` | 按需读取运行附件（账本 artifacts，reference 模式按记录目录回落，≤16MB） |
 | `cases.templates` / `cases.create` / `cases.validate` | 引擎模板、新建用例文件、校验（`syntax` 不执行代码） |
@@ -231,8 +236,8 @@ pytest（不在打开项目时自动跑）。探测时还会找 poetry / conda /
   "status":"passed","exitCode":0,"durationMs":1234,"counts":{"total":10,"passed":10,"unmatched":0},"unmatched":0}}
 ```
 
-失败分支是 `{runId, state:"failed", message}`。**日志行不发事件**：它们留在宿主内存
-（`run.status.logTail`），需要持久化日志时调 `run.log`。
+失败分支是 `{runId, state:"failed", message}`。**日志行不发事件**：它们留在宿主内存，
+需要时调 `run.log` 或显式 `run.status(includeTail:true)`；常规状态轮询不带日志、不读日志文件。
 
 约束：
 
@@ -333,25 +338,13 @@ python -m autotest_core --state-file ..\..\.tmp\state.json `
 python -m autotest_core --state-file ..\..\.tmp\state.json --call workspace.open
 ```
 
-## 打包
+## 打包与 Tauri 集成
 
-```powershell
-cd desktop\sidecar
-.\build.ps1                       # 产物：..\src-tauri\binaries\autotest-core-<triple>.exe
-```
+生产运行时不会打包或启动 sidecar；`desktop/src-tauri` 不再有 `sidecar.rs`、`rpc`、
+`sidecar_status` / `sidecar_restart`，也不需要 `bundle.externalBin`。
+`build.ps1` 仅保留为参照实现的历史构建脚本，若将来确实需要独立分发参照实现再使用。
 
-`build.ps1` 会：
-
-1. 用 `rustc -vV` 取 host triple；
-2. 调 PyInstaller 打包 `autotest_core/__main__.py`（`--paths ../../engine/src` 只是预留，
-   sidecar 本身不 import engine）；
-3. 把产物按 Tauri `externalBin` 命名复制到 `../src-tauri/binaries/`。
-
-打包态还需要把 `engine/` 作为资源一起分发到 `<resources>/engines/builtin-pytest/`
-（启动时通过 `AUTOTEST_BUILTIN_ENGINE` 指向它并自动登记）；仅打 Python 入口不包含
-`engine/scripts`，内置引擎就跑不起来。
-
-## 安全边界
+## 安全边界（参照实现）
 
 - 不开本地端口，只走 stdio；
 - 不通过 shell 执行命令；pytest 参数以参数数组传给 `Popen`；
@@ -361,11 +354,3 @@ cd desktop\sidecar
 - 事件与日志不包含请求参数，避免凭据泄漏；
 - 文件写入仅限：应用数据（状态/注册表/信任/账本/草稿）、项目内 `.autotest/`（编辑快照与
   分析缓存），以及 `fs.writeText` 命中的 authoring 根。
-
-## 与 Tauri 的关系
-
-- `desktop/src-tauri/src/sidecar.rs` 负责进程启动、请求 id 匹配、超时、事件转发与 `sidecar_restart` 重启；
-- 前端通过 `invoke("rpc", {method, params})` 调用；事件走 `rpc:event`；设置页用 `sidecar_status` / `sidecar_restart` 探测与重启；
-- 打包前把 `build.ps1` 产物放进 `src-tauri/binaries/`，并在 `tauri.conf.json` 增加
-  `bundle.externalBin: ["binaries/autotest-core"]`；
-- 开发态可直接用 `python -m autotest_core`，不需要先打包。

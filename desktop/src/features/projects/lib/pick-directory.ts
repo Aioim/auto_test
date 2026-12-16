@@ -8,6 +8,8 @@
 import { isTauri } from "@tauri-apps/api/core"
 import { open } from "@tauri-apps/plugin-dialog"
 
+import { normalizeNativePath } from "./project-view"
+
 export interface PickDirectoryOptions {
   title?: string
   /** 起始目录；目录不存在时系统会退到最近的上级。 */
@@ -24,7 +26,7 @@ export async function pickDirectory(
     title: options.title,
     defaultPath: options.defaultPath,
   })
-  if (typeof selected === "string") return selected
-  if (Array.isArray(selected)) return selected[0] ?? null
-  return null
+  const path =
+    typeof selected === "string" ? selected : Array.isArray(selected) ? selected[0] : null
+  return path ? normalizeNativePath(path) : null
 }

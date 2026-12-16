@@ -68,8 +68,8 @@ const COUNTERS: [&str; 8] = [
 
 /// A read-only view of one engine's run ledger.
 ///
-/// `engine_id` is the engine a project is bound to (`None` when the project has
-/// no engine, or when the caller passes an empty string): an unscoped ledger
+/// `engine_id` is the engine namespace for the run ledger (`None` when no engine
+/// is attached, or when the caller passes an empty string): an unscoped ledger
 /// reads every engine directory, exactly like `build_index(..., None)`, so
 /// imported runs still show up. An id that does not match the engine pattern
 /// also degrades to an unscoped read, because [`Ledger::new`] cannot fail; the

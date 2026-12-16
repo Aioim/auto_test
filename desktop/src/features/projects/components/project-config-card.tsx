@@ -1,15 +1,15 @@
 /**
- * 项目配置：根 + 本机解释器，保存后重新生成 `.autotest/autotest.project.yaml`。
+ * 项目配置：根 + 本机解释器，只保存在应用数据目录，不写入项目。
  *
  * 这是页面上唯一会写磁盘的动作。两点必须一直说清楚：
  *
  * 1. **根是用户填的**，不会按 `tests/`、`test_data/` 这类引擎约定目录去猜；
- * 2. **yaml 是生成物**，保存即覆盖，手工改它没有意义。
+ * 2. **配置只写应用数据目录**，项目目录不再生成 yaml；旧文件仅作兼容读取。
  *
- * 引擎不可选：pytest 项目由宿主自动绑定内置引擎，非 pytest 目录按只读打开。
+ * 不选择引擎：pytest 项目由宿主自动使用内置引擎，没有根或 pytest 证据的目录按只读打开。
  *
- * 校验规则与 sidecar 的 `normalize_roots` 一致（id 正则、kind 枚举、项目相对
- * POSIX 路径、无 `..`），所以在这里能保存的配置，一定能生成出可读的项目文件。
+ * 校验规则与宿主的 `normalize_roots` 一致（id 正则、kind 枚举、项目相对
+ * POSIX 路径、无 `..`），所以在这里能保存的配置，打开项目时一定能解析。
  */
 
 import * as React from "react"
@@ -125,12 +125,10 @@ export function ProjectConfigCard({
   const showError = (key: string, field: DraftField): string | undefined =>
     errorMap[key]?.[field]
 
-  const fileExists = config?.file.exists ?? false
-
   return (
     <SectionCard
       title="项目配置"
-      description="根与本机解释器都在这里维护。保存后自动生成 .autotest/autotest.project.yaml（生成物，勿手改）。"
+      description="根与本机解释器都在这里维护。配置保存在应用数据目录，不写入项目目录。"
       actions={
         <Button
           type="button"
@@ -212,7 +210,7 @@ export function ProjectConfigCard({
           {pythonError ? <FieldError message={pythonError} /> : null}
           <p className="m-0 text-[10.5px] leading-relaxed text-muted-foreground/70">
             运行、用例分析与体检共用这个解释器。留空按「项目 .venv → 当前解释器 →
-            PATH」自动选择；填写的是本机绝对路径，不会写进项目文件。
+            PATH」自动选择；填写的是本机绝对路径，不会写进项目目录。
           </p>
         </div>
 
@@ -308,7 +306,7 @@ export function ProjectConfigCard({
               errors.length > 0
                 ? "先修正字段错误"
                 : dirty
-                  ? "保存配置并重新生成项目文件"
+                  ? "保存配置并重新读取"
                   : "没有改动"
             }
           >
@@ -321,7 +319,7 @@ export function ProjectConfigCard({
             variant="outline"
             disabled={busy}
             onClick={onReopen}
-            title="重新读取配置并重新生成项目文件"
+            title="重新读取项目配置"
           >
             <RotateCwIcon className="size-3.5" aria-hidden="true" />
             重新打开
@@ -333,10 +331,12 @@ export function ProjectConfigCard({
 
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/60 pt-2 font-mono text-[10.5px] text-muted-foreground/70">
           <FileCode2Icon className="size-3 shrink-0" aria-hidden="true" />
-          <span title={config?.file.path ?? ""}>{config?.file.relative ?? ".autotest/autotest.project.yaml"}</span>
-          <span className={fileExists ? "text-success" : "text-warning"}>
-            {fileExists ? "已生成" : "尚未生成"}
+          <span title={config?.store.path ?? ""}>
+            {config?.store.path ?? "应用数据目录/projects.json"}
           </span>
+          {config?.file.exists ? (
+            <span className="text-warning">· 检测到旧项目文件（仅兼容读取）</span>
+          ) : null}
           {config?.updatedAt ? (
             <span>· 配置更新于 {formatOpenedAt(config.updatedAt)}</span>
           ) : null}

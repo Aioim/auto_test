@@ -1,8 +1,8 @@
 //! UTC timestamps in the ISO-8601 form the sidecar emits.
 //!
-//! `generatedAt` fields and trust records are compared across the Rust host and
-//! the Python sidecar; keeping one formatter here avoids drifting to a different
-//! precision or timezone.
+//! `generatedAt` fields and workspace event timestamps are compared across the
+//! Rust host and the Python reference; keeping one formatter here avoids
+//! drifting to a different precision or timezone.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,7 +15,7 @@ pub fn now_iso8601() -> String {
     iso8601_from_unix(seconds)
 }
 
-/// `2026-12-14T00:00:00.000Z` (milliseconds), used by trust records.
+/// `2026-12-14T00:00:00.000Z` (milliseconds), used by event timestamps.
 pub fn now_iso8601_ms() -> String {
     let (seconds, millis) = SystemTime::now()
         .duration_since(UNIX_EPOCH)

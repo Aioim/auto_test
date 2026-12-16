@@ -3,7 +3,7 @@
  *
  * 数据来自 autotest-core 的 v2 工作区：`workspace.get` 每个文件一条 unit，
  * `workspace.delta` 只报告哪些域变了（读方重新拉取该域的完整投影）。展示形状
- * 由前端自己维护（见 `v2.ts`），sidecar 不再产出 UI 结构。
+ * 由前端自己维护（见 `v2.ts`），宿主不再产出 UI 结构。
  */
 
 import type { CaseIndexMeta, CaseRow } from "../cases/types"
@@ -125,7 +125,7 @@ export interface WorkspaceVersions {
 /**
  * v2 delta：只说“哪些域变了”。
  *
- * 载荷留在 sidecar 里，读方按 `changed` 重新拉取对应域的完整投影 —— 这样只有
+ * 载荷留在宿主里，读方按 `changed` 重新拉取对应域的完整投影 —— 这样只有
  * 一份投影形状（`workspace.get`），推送和首屏不会各说一套。
  */
 export interface WorkspaceDelta {
@@ -142,7 +142,7 @@ export interface WorkspaceFailure {
   stage: string
   message: string
   detail?: string | null
-  /** 后端给的下一步（`E_TOOLCHAIN`/`E_UNTRUSTED` 的可操作提示）。 */
+  /** 后端给的下一步（如 `E_TOOLCHAIN` 的可操作提示）。 */
   hint?: string | null
   /** 失败涉及的解释器；错误卡直接显示，不再只给工具名。 */
   python?: string | null
@@ -150,7 +150,7 @@ export interface WorkspaceFailure {
   fix?: string | null
   /** `E_TOOLCHAIN` 的逐项工具结果。 */
   tools?: WorkspaceToolCheck[]
-  /** 失败/构建中的 provider kind（来自 sidecar 的 `kind` 字段）。 */
+  /** 失败/构建中的 provider kind（来自宿主的 `kind` 字段）。 */
   kind?: string | null
 }
 
@@ -187,7 +187,6 @@ export type WorkspaceErrorCode =
   | "E_ENGINE_UNAVAILABLE"
   | "E_ENGINE_TIMEOUT"
   | "E_ENGINE_CRASH"
-  | "E_UNTRUSTED"
   | "E_TOOLCHAIN"
   | "E_READONLY"
   | "E_NOT_AUTHORABLE"
@@ -208,8 +207,9 @@ export interface WorkspaceState {
   /** 引擎能力（`workspace.open.available`）；null = 尚未打开。 */
   available: WorkspaceCapabilities | null
   /**
-   * 绑定的引擎（`workspace.open.engine`）；null = 没有可用引擎（项目没配引擎，
-   * 或者清单读不出来）。空态要靠它区分「没引擎」和「引擎不提供 cases」。
+   * 项目使用的引擎（`workspace.open.engine`）；null = 没有可用引擎（项目没有
+   * 配置根且非 pytest 目录，或者随包引擎读不出来）。空态要靠它区分
+   * 「没引擎」和「引擎不提供 cases」。
    */
   engine: WorkspaceEngine | null
   /** 已声明的根（`workspace.open.roots`）；用来解释「没有用例根」这类空态。 */
@@ -246,7 +246,7 @@ export interface FileContent {
   mtimeMs: number
   /** 磁盘文件的主导换行（信息性；线上文本恒为 LF）。 */
   eol: "lf" | "crlf" | "cr"
-  /** 始终是 LF：换行与 BOM 由 sidecar 在写入时按原文件恢复。 */
+  /** 始终是 LF：换行与 BOM 由宿主在写入时按原文件恢复。 */
   text: string
   /** 宿主机上的绝对路径（仅用于「在外部打开」）。 */
   absolutePath?: string
@@ -266,7 +266,7 @@ export interface WorkspaceEngine {
   id: string
   version: string
   root: string
-  /** 编辑门禁；由 sidecar 按信任与能力算出，前端不重算。 */
+  /** 编辑门禁；由工作区按引擎能力算出，前端不重算。 */
   profile: "readonly" | "runner" | "authoring" | "full"
 }
 
@@ -283,7 +283,6 @@ export interface WorkspaceManifest {
   schemaVersion: number
   workspaceId: string
   projectRoot: string
-  engineRoot: string
   /** 引擎 `{python}` 解析到的解释器；用于「复制运行命令」。 */
   python: string | null
   engine: WorkspaceEngine | null
@@ -292,5 +291,4 @@ export interface WorkspaceManifest {
   version: WorkspaceVersions
   workspaceVersion: string
   watching: boolean
-  trust: Record<string, unknown> | null
 }

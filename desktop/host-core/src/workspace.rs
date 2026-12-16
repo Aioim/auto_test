@@ -7,12 +7,14 @@
 //! projection.
 //!
 //! `workspace.get` stays small: case projections drop `resultKeys`/`runTarget`
-//! details (they come from `workspace.unit`), data projections never carry rows,
-//! and a case unit (one file) carries its key prefix once instead of repeating
-//! it on every case.
+//! details (they come from `workspace.unit`); data projections never carry rows,
+//! UI-unused group metadata or default-valued fields. The full unit stays
+//! available through `workspace.unit`. A case unit (one file) carries its key
+//! prefix once instead of repeating it on every case. Full projections are
+//! cached per revision so repeated reads only bump a reference count.
 //!
 //! Mirrors the sidecar's `workspace/index.py` + `workspace/service.py`; the
-//! analyzer is started lazily on the first `get` for an available, trusted kind.
+//! analyzer is started lazily on the first `get` for an available kind.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -53,6 +55,13 @@ pub struct UnitRecord {
 struct IndexState {
     units: BTreeMap<&'static str, BTreeMap<String, UnitRecord>>,
     revisions: BTreeMap<&'static str, u64>,
+    projections: BTreeMap<&'static str, CachedProjection>,
+}
+
+struct CachedProjection {
+    revision: u64,
+    data_root: Option<String>,
+    payload: Arc<Value>,
 }
 
 impl IndexState {
@@ -186,26 +195,73 @@ impl WorkspaceIndex {
     }
 
     /// The `workspace.get` payload for one kind.
-    pub fn projection(&self, kind: &'static str, since: Option<&str>) -> Value {
-        let state = self.lock();
-        let version = state.version(kind);
+    ///
+    /// A full projection is cached until the index changes. Tauri serializes
+    /// the returned `Arc` in place, so repeated reads do not deep-copy every
+    /// group/case object. `since` hits and misses are both served consistently.
+    pub fn projection(&self, kind: &'static str, since: Option<&str>) -> Arc<Value> {
+        self.projection_with_root(kind, since, None)
+    }
+
+    fn projection_with_root(
+        &self,
+        kind: &'static str,
+        since: Option<&str>,
+        data_root: Option<&str>,
+    ) -> Arc<Value> {
+        let mut state = self.lock();
+        let revision = state.revisions.get(kind).copied().unwrap_or(0);
+        let version = format!("v{revision}");
         let unchanged = since == Some(version.as_str());
-        let units: Vec<Value> = if unchanged {
-            Vec::new()
-        } else {
-            state
-                .units
-                .get(kind)
-                .map(|units| units.values().map(slim_describe).collect())
-                .unwrap_or_default()
-        };
-        json!({
+        if unchanged {
+            let mut payload = json!({
+                "kind": kind,
+                "version": version,
+                "available": true,
+                "unchanged": true,
+                "units": Vec::<Value>::new(),
+            });
+            if kind == "data" {
+                if let Some(root) = data_root {
+                    payload["dataRoot"] = json!(root);
+                }
+            }
+            return Arc::new(payload);
+        }
+
+        let data_root = data_root.map(str::to_string);
+        if let Some(cached) = state.projections.get(kind) {
+            if cached.revision == revision && cached.data_root == data_root {
+                return Arc::clone(&cached.payload);
+            }
+        }
+        let units: Vec<Value> = state
+            .units
+            .get(kind)
+            .map(|units| units.values().map(slim_describe).collect())
+            .unwrap_or_default();
+        let mut payload = json!({
             "kind": kind,
             "version": version,
             "available": true,
-            "unchanged": unchanged,
+            "unchanged": false,
             "units": units,
-        })
+        });
+        if kind == "data" {
+            if let Some(root) = &data_root {
+                payload["dataRoot"] = json!(root);
+            }
+        }
+        let payload = Arc::new(payload);
+        state.projections.insert(
+            kind,
+            CachedProjection {
+                revision,
+                data_root,
+                payload: Arc::clone(&payload),
+            },
+        );
+        payload
     }
 }
 
@@ -382,24 +438,110 @@ fn slim_data(payload: &Value) -> Value {
     let Some(groups) = payload.get("groups").and_then(Value::as_array) else {
         return json!({ "groups": [] });
     };
-    let keys = [
-        "id", "name", "source", "columns", "rowCount", "labels", "issues", "desc", "form",
-        "bindings",
-    ];
     let groups: Vec<Value> = groups
         .iter()
-        .filter(|group| group.is_object())
-        .map(|group| {
-            let mut slim = Map::new();
-            for key in keys {
-                if let Some(value) = group.get(key) {
-                    slim.insert(key.to_string(), value.clone());
-                }
-            }
-            Value::Object(slim)
-        })
+        .filter_map(Value::as_object)
+        .map(slim_data_group)
         .collect();
     json!({ "groups": groups })
+}
+
+/// Projection of one validated data group.
+///
+/// `id` and `source` are only consumed through `workspace.unit`/`dataRoot`;
+/// default-valued fields (`mapping`, `string`, `false`, `0`, empty text/list)
+/// are implied by the v2 reader. `labels.env` and real issues stay because the
+/// data page filters on them. `bindings` is always present: an empty array means
+/// "bindings are known and there are none", while an absent field means unknown.
+fn slim_data_group(group: &Map<String, Value>) -> Value {
+    let mut slim = Map::new();
+    if let Some(name) = group.get("name") {
+        slim.insert("name".into(), name.clone());
+    }
+    if let Some(columns) = group.get("columns").and_then(Value::as_array) {
+        let columns: Vec<Value> = columns
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|column| {
+                let mut compact = Map::new();
+                if let Some(name) = column.get("name") {
+                    compact.insert("name".into(), name.clone());
+                }
+                if let Some(kind) = column.get("type").and_then(Value::as_str) {
+                    if !kind.is_empty() && kind != "string" {
+                        compact.insert("type".into(), json!(kind));
+                    }
+                }
+                if column.get("secret").and_then(Value::as_bool) == Some(true) {
+                    compact.insert("secret".into(), json!(true));
+                }
+                Value::Object(compact)
+            })
+            .collect();
+        if !columns.is_empty() {
+            slim.insert("columns".into(), Value::Array(columns));
+        }
+    }
+    if let Some(count) = group.get("rowCount").and_then(Value::as_u64) {
+        if count > 0 {
+            slim.insert("rowCount".into(), json!(count));
+        }
+    }
+    if let Some(labels) = group.get("labels") {
+        if labels.as_object().is_some_and(|labels| !labels.is_empty()) {
+            slim.insert("labels".into(), labels.clone());
+        }
+    }
+    if let Some(issues) = group.get("issues") {
+        if issues.as_array().is_some_and(|items| !items.is_empty()) {
+            slim.insert("issues".into(), issues.clone());
+        }
+    }
+    if let Some(desc) = group.get("desc").and_then(Value::as_str) {
+        if !desc.is_empty() {
+            slim.insert("desc".into(), json!(desc));
+        }
+    }
+    if let Some(form) = group.get("form").and_then(Value::as_str) {
+        if !form.is_empty() && form != "mapping" {
+            slim.insert("form".into(), json!(form));
+        }
+    }
+    let bindings: Vec<Value> = group
+        .get("bindings")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(slim_binding).collect())
+        .unwrap_or_default();
+    slim.insert("bindings".into(), Value::Array(bindings));
+    Value::Object(slim)
+}
+
+fn slim_binding(binding: &Value) -> Option<Value> {
+    let binding = binding.as_object()?;
+    let mut slim = Map::new();
+    for key in ["testFile", "testName"] {
+        if let Some(value) = binding.get(key) {
+            slim.insert(key.into(), value.clone());
+        }
+    }
+    if let Some(class_name) = binding.get("className").and_then(Value::as_str) {
+        if !class_name.is_empty() {
+            slim.insert("className".into(), json!(class_name));
+        }
+    }
+    if let Some(line) = binding.get("markerLine").and_then(Value::as_u64) {
+        if line > 0 {
+            slim.insert("markerLine".into(), json!(line));
+        }
+    }
+    for key in ["params", "fixtures"] {
+        if let Some(values) = binding.get(key).and_then(Value::as_array) {
+            if !values.is_empty() {
+                slim.insert(key.into(), Value::Array(values.clone()));
+            }
+        }
+    }
+    Some(Value::Object(slim))
 }
 
 // ---------------------------------------------------------------------------
@@ -450,10 +592,6 @@ impl Workspace {
 
     pub fn project(&self) -> &Arc<HostProject> {
         &self.project
-    }
-
-    fn trusted(&self) -> bool {
-        self.project.trust.ok
     }
 
     fn available(&self) -> [(&'static str, bool); 4] {
@@ -561,30 +699,24 @@ impl Workspace {
             .opened
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
-        let trusted = self.trusted();
         let manifest = self.project.engine.as_ref();
-        let engine_root = manifest
-            .map(|manifest| manifest.root().to_string_lossy().to_string())
-            .unwrap_or_default();
         let python = manifest.map(|_| self.python_string());
         json!({
             "schemaVersion": 2,
             "workspaceId": self.workspace_id(),
             "projectRoot": self.project.root.to_string_lossy(),
-            "engineRoot": engine_root,
             "python": python,
             "engine": manifest.map(|manifest| json!({
                 "id": manifest.id,
                 "version": manifest.version,
                 "root": manifest.root().to_string_lossy(),
-                "profile": manifest.profile(trusted),
+                "profile": manifest.profile(),
             })),
             "roots": self.roots_value(),
             "available": self.available_map(),
             "version": self.versions(),
             "workspaceVersion": self.workspace_version(),
             "watching": self.watching(),
-            "trust": self.project.trust.as_value(),
         })
     }
 
@@ -635,7 +767,6 @@ impl Workspace {
             "counts": self.index.counts(),
             "version": self.versions(),
             "engine": manifest.map(|manifest| json!(manifest.id)),
-            "trust": self.project.trust.as_value(),
             "executionMode": manifest.map(|manifest| json!(manifest.execution.mode)),
             "namespace": self
                 .namespace
@@ -667,35 +798,31 @@ impl Workspace {
     }
 
     /// The `workspace.get` payload for one kind.
-    pub fn get(&self, kind: &str, since: Option<&str>) -> Result<Value, HostError> {
+    ///
+    /// The returned `Arc` is shared with the revision cache; callers serialize
+    /// it by reference and must not assume they own a fresh tree.
+    pub fn get(&self, kind: &str, since: Option<&str>) -> Result<Arc<Value>, HostError> {
         let Some(kind) = KINDS.iter().find(|item| **item == kind).copied() else {
             return Err(HostError::new(
                 "E_UNSUPPORTED",
                 format!("未知的投影类型：{kind}"),
             ));
         };
-        let trusted = self.trusted();
         if !self.has(kind) {
             let version = self.index.version(kind);
-            return Ok(json!({
+            return Ok(Arc::new(json!({
                 "kind": kind,
                 "version": version,
                 "available": false,
-                "trusted": trusted,
                 "unchanged": since == Some(version.as_str()),
                 "units": [],
-            }));
+            })));
         }
-        if trusted {
-            self.ensure_loaded()?;
-        }
-        let mut payload = self.index.projection(kind, since);
-        payload["available"] = json!(true);
-        payload["trusted"] = json!(trusted);
-        if kind == "data" {
-            payload["dataRoot"] = json!(self.data_root());
-        }
-        Ok(payload)
+        self.ensure_loaded()?;
+        let data_root = (kind == "data").then(|| self.data_root());
+        Ok(self
+            .index
+            .projection_with_root(kind, since, data_root.as_deref()))
     }
 
     /// The full record for one unit.
@@ -711,7 +838,7 @@ impl Workspace {
 
     /// Lazy data rows from the analyzer (`rows`).
     pub fn rows(&self, groups: &[Value]) -> Result<Value, HostError> {
-        if !self.has("data") || !self.trusted() {
+        if !self.has("data") {
             return Ok(empty_rows(groups));
         }
         self.ensure_loaded()?;
@@ -774,7 +901,7 @@ impl Workspace {
     /// `workspace.data.rows`: lazy parameter rows for up to 100 groups.
     pub fn data_rows(&self, ids: &[String], offset: u64, limit: u64) -> Result<Value, HostError> {
         let version = self.index.version("data");
-        if ids.is_empty() || !self.has("data") || !self.trusted() {
+        if ids.is_empty() || !self.has("data") {
             return Ok(json!({ "version": version, "groups": {} }));
         }
         self.ensure_loaded()?;
@@ -960,7 +1087,6 @@ impl Workspace {
 
     fn engine_summary(&self) -> Option<Value> {
         let manifest = self.project.engine.as_ref()?;
-        let trusted = self.project.trust.ok;
         let mut capabilities = manifest.capabilities();
         capabilities.sort_unstable();
         Some(json!({
@@ -968,120 +1094,46 @@ impl Workspace {
             "name": manifest.name,
             "version": manifest.version,
             "kind": manifest.kind,
-            "source": if manifest.kind == "project" { "project" } else { "registry" },
             "root": manifest.root().to_string_lossy(),
-            "trusted": trusted,
-            "profile": manifest.profile(trusted),
-            "runnable": trusted && manifest.has("run"),
+            "profile": manifest.profile(),
+            "runnable": manifest.has("run"),
             "editable": manifest.has("edit"),
             "capabilities": capabilities,
         }))
     }
 
     pub fn project_summary(&self) -> Value {
-        let manifest = self.project.engine.as_ref();
-        let trusted = self.project.trust.ok;
-        let engine = manifest.map(|manifest| {
-            json!({
-                "id": manifest.id,
-                "name": manifest.name,
-                "version": manifest.version,
-                "kind": manifest.kind,
-                "root": manifest.root().to_string_lossy(),
-                "trusted": trusted,
-                "profile": manifest.profile(trusted),
-            })
-        });
+        // The descriptor is legacy/optional now. Report it only when the file
+        // actually exists (external engine override or a project created by an
+        // older version), never as a synthesized "generated" file.
+        let descriptor = super::project::load_project_file(&self.project.root)
+            .ok()
+            .flatten();
         let project_roots: Vec<&super::paths::RootRule> =
             self.project.policy.project_rules().collect();
-        // "Untrusted" only describes a bound engine. A project without an
-        // engine is read-only for a different reason (no binding), which the
-        // binding card already explains; reporting it as untrusted would blame
-        // the wrong thing.
-        let warnings = if trusted || manifest.is_none() {
-            Vec::new()
-        } else {
-            let reasons = if self.project.trust.reasons.is_empty() {
-                "需要确认".to_string()
-            } else {
-                self.project.trust.reasons.join("；")
-            };
-            vec![format!("引擎未受信任：{reasons}（不会启动 Analyzer）")]
-        };
         json!({
             "id": self.project_id(),
             "name": self.project.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| self.project.root.to_string_lossy().into_owned()),
             "root": self.project.root.to_string_lossy(),
-            "projectFileV2": self.project.file.describe(),
+            "projectFileV2": descriptor.as_ref().map(|file| file.describe()),
             "schemaVersion": 2,
-            "engine": engine,
-            "engineRoot": manifest.map(|manifest| manifest.root().to_string_lossy().into_owned()),
+            "engine": self.engine_summary(),
             "python": self.python_string(),
             "roots": project_roots.iter().map(|rule| rule.describe()).collect::<Vec<_>>(),
-            "writableRoots": project_roots.iter().filter(|rule| rule.writable).map(|rule| rule.id.clone()).collect::<Vec<_>>(),
-            "healthy": trusted,
             "git": self.project.git_status(),
-            "warnings": warnings,
             "openedAt": self.opened_at,
         })
     }
 
     fn project_config_value(&self) -> Value {
-        let store = super::project_config::ProjectConfigStore::new(&self.project.app_data);
-        let config = store.get(&self.project.root);
-        let file_path = super::project::project_file_path(&self.project.root);
-        let legacy_path = super::project::legacy_project_file_path(&self.project.root);
-        let mut value = json!({
-            "root": self.project.root.to_string_lossy(),
-            "configured": config.is_some(),
-            "engineId": config.as_ref().and_then(|config| config.engine_id.clone()),
-            "python": config.as_ref().and_then(|config| config.python.clone()),
-            "roots": config
-                .as_ref()
-                .map(|config| {
-                    config
-                        .roots
-                        .iter()
-                        .map(|root| json!({ "id": root.id, "kind": root.kind, "path": root.path }))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-            "updatedAt": config.as_ref().map(|config| config.updated_at.clone()),
-            "file": {
-                "path": file_path.to_string_lossy(),
-                "relative": super::project::PROJECT_RELATIVE,
-                "exists": file_path.is_file(),
-            },
-            "legacyFile": {
-                "path": legacy_path.to_string_lossy(),
-                "exists": legacy_path.is_file(),
-            },
-            "store": {
-                "path": store.path().to_string_lossy(),
-                "count": store.list().len(),
-            },
-        });
-        if let Some(warning) = store.warning() {
-            value["warning"] = json!(warning);
-        }
-        value
+        describe_project_config(&self.project.root, &self.project.app_data)
     }
 
-    /// `project.info`: project + config + engine + registry + recent state.
+    /// `project.info`: project (including its engine facts) + config + recent state.
+    ///
+    /// Engine metadata lives only at `project.engine`; the old duplicate
+    /// top-level `engine` object was removed.
     pub fn project_info(&self) -> Value {
-        let registry = super::registry::Registry::new(&self.project.app_data);
-        let engines: Vec<Value> = registry
-            .list()
-            .iter()
-            .map(|entry| {
-                json!({
-                    "id": entry.id,
-                    "root": entry.root.to_string_lossy(),
-                    "enabled": entry.enabled,
-                    "registeredAt": entry.registered_at,
-                })
-            })
-            .collect();
         let mut state =
             super::session_state::SessionState::load(super::session_state::default_path())
                 .describe();
@@ -1092,138 +1144,23 @@ impl Workspace {
             "schemaVersion": 2,
             "project": self.project_summary(),
             "config": self.project_config_value(),
-            "engine": self.engine_summary(),
-            "registry": {
-                "schemaVersion": 2,
-                "path": registry.path().to_string_lossy(),
-                "engines": engines,
-            },
             "state": state,
         })
     }
 
-    /// `project.config.set`: validate roots/engine/interpreter, persist the
-    /// machine-local config, and regenerate the project descriptor.
+    /// `project.config.set`: validate roots/interpreter and persist the
+    /// machine-local config.
     pub fn save_project_config(
         &self,
-        engine_id: Option<&str>,
         roots: &[Value],
         python: Option<Option<String>>,
     ) -> Result<Value, HostError> {
-        let mut parsed_roots = Vec::with_capacity(roots.len());
-        for (index, item) in roots.iter().enumerate() {
-            let object = item
-                .as_object()
-                .ok_or_else(|| project_invalid(format!("roots[{index}] 必须是对象"), None))?;
-            parsed_roots.push(super::paths::ProjectRoot {
-                id: object
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                kind: object
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                path: object
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            });
-        }
-        let roots =
-            super::project::validate_roots(&parsed_roots).map_err(|error| error.to_host_error())?;
-
-        let engine_id = engine_id.filter(|id| !id.trim().is_empty());
-        if let Some(id) = engine_id {
-            let known = self
-                .project
-                .engine
-                .as_ref()
-                .map(|manifest| manifest.id == id)
-                .unwrap_or(false)
-                || super::registry::Registry::new(&self.project.app_data)
-                    .load_engine(id)
-                    .is_ok();
-            if !known {
-                return Err(HostError::new(
-                    "E_ENGINE_NOT_FOUND",
-                    format!("引擎不存在：{id}"),
-                ));
-            }
-        }
-
-        let python = match python {
-            None => super::project_config::PythonChoice(None),
-            Some(None) => super::project_config::PythonChoice(Some(None)),
-            Some(Some(text)) => {
-                let text = text.trim().to_string();
-                if text.is_empty() {
-                    super::project_config::PythonChoice(Some(None))
-                } else {
-                    let candidate = super::appdata::expand_user(&text);
-                    if !candidate.is_file() {
-                        return Err(project_invalid(
-                            format!("解释器不存在：{text}"),
-                            Some("python"),
-                        ));
-                    }
-                    if !looks_executable(&candidate) {
-                        return Err(project_invalid(
-                            format!("不是可执行文件：{text}"),
-                            Some("python"),
-                        ));
-                    }
-                    let resolved =
-                        super::paths::canonicalize_lenient(&candidate).unwrap_or(candidate);
-                    super::project_config::PythonChoice(Some(Some(
-                        resolved.to_string_lossy().into_owned(),
-                    )))
-                }
-            }
-        };
-
-        let mut store = super::project_config::ProjectConfigStore::new(&self.project.app_data);
-        let config = store.set(
-            &self.project.root,
-            engine_id.map(str::to_string),
-            roots.clone(),
-            python,
-            None,
-        );
-        let target = super::project::write_project_file(
-            &self.project.root,
-            &config.roots,
-            config.engine_id.as_deref(),
-        )
-        .map_err(|_error| {
-            project_invalid(
-                format!("写入 {} 失败", super::project::PROJECT_RELATIVE),
-                None,
-            )
-        })?;
-        Ok(json!({
-            "schemaVersion": 2,
-            "path": target.to_string_lossy(),
-            "relative": super::project::PROJECT_RELATIVE,
-            "engineId": config.engine_id,
-            "python": config.python,
-            "roots": config.roots.iter().map(|root| json!({
-                "id": root.id,
-                "kind": root.kind,
-                "path": root.path,
-            })).collect::<Vec<_>>(),
-            "updatedAt": config.updated_at,
-            "config": self.project_config_value(),
-        }))
+        save_project_config_at(&self.project.root, &self.project.app_data, roots, python)
     }
 
     /// `project.validate` for the currently open project (read-only checks).
     pub fn validate_project(&self) -> Value {
         let mut checks: Vec<Value> = Vec::new();
-        let mut warnings: Vec<String> = Vec::new();
         macro_rules! check {
             ($name:expr, $ok:expr, $message:expr, $detail:expr, $fail:expr, $warn:expr $(,)?) => {{
                 let mut item = Map::new();
@@ -1260,14 +1197,21 @@ impl Workspace {
             None,
             false,
         );
-        check!(
-            "projectFile",
-            true,
-            format!("{} 可读", super::project::PROJECT_RELATIVE),
-            Some(self.project.file.path.to_string_lossy().into_owned()),
-            None,
-            false,
-        );
+        // Legacy descriptor: checked only when it exists. The product no
+        // longer generates it; app-data configuration is the source of truth.
+        let descriptor = super::project::load_project_file(&self.project.root)
+            .ok()
+            .flatten();
+        if let Some(file) = &descriptor {
+            check!(
+                "projectFile",
+                true,
+                format!("{} 可读", super::project::PROJECT_RELATIVE),
+                Some(file.path.to_string_lossy().into_owned()),
+                None,
+                false,
+            );
+        }
         let manifest = self.project.engine.as_ref();
         let mut python: Option<String> = None;
         if let Some(manifest) = manifest {
@@ -1310,7 +1254,7 @@ impl Workspace {
             checks.push(json!({
                 "name": "engine",
                 "status": "warn",
-                "message": "项目没有绑定引擎：按 L0/L1（命令 + 结果）打开",
+                "message": "没有可用的 pytest 引擎：当前以只读方式打开（检查项目根或随包引擎）",
             }));
         }
         for root in &self.project.file.roots {
@@ -1404,19 +1348,13 @@ impl Workspace {
         let valid = checks
             .iter()
             .all(|check| check.get("status").and_then(Value::as_str) != Some("error"));
-        if manifest.is_some() && !self.project.trust.ok {
-            warnings.push("引擎未受信任".to_string());
-        }
         json!({
             "valid": valid,
             "root": self.project.root.to_string_lossy(),
             "schemaVersion": 2,
-            "projectFile": Value::Null,
-            "projectFileV2": self.project.file.describe(),
-            "engine": manifest.map(|manifest| manifest.describe()),
+            "projectFileV2": descriptor.as_ref().map(|file| file.describe()),
             "python": python,
             "checks": checks,
-            "warnings": warnings,
             "git": git,
         })
     }
@@ -1492,19 +1430,8 @@ impl Workspace {
         json!({
             "schemaVersion": 2,
             "create": !templates.is_empty(),
-            "engineId": manifest.id,
             "templates": templates,
         })
-    }
-
-    fn authoring_trusted(&self) -> Result<(), HostError> {
-        if !self.trusted() {
-            return Err(HostError::new(
-                "E_ENGINE_UNTRUSTED",
-                "引擎未受信任，不能新建用例",
-            ));
-        }
-        Ok(())
     }
 
     pub fn case_create(
@@ -1514,9 +1441,11 @@ impl Workspace {
         target: Option<&str>,
         root_id: Option<&str>,
     ) -> Result<Value, HostError> {
-        self.authoring_trusted()?;
         let Some(manifest) = self.project.engine.as_ref() else {
-            return Err(HostError::new("E_NO_PROVIDER", "项目没有绑定引擎"));
+            return Err(HostError::new(
+                "E_ENGINE_NOT_FOUND",
+                "当前项目没有可用的 pytest 引擎，不能新建用例",
+            ));
         };
         if !manifest.has("create") {
             return Err(HostError::new(
@@ -1708,7 +1637,6 @@ impl Workspace {
         level: Option<&str>,
         root_id: Option<&str>,
     ) -> Result<Value, HostError> {
-        self.authoring_trusted()?;
         let Some(manifest) = self.project.engine.as_ref() else {
             return Ok(json!({
                 "ok": true,
@@ -1757,7 +1685,7 @@ impl Workspace {
             .policy
             .project_relative(&resolved.root_id, &resolved.relative);
         let Some(client) = self.client()? else {
-            return Err(HostError::new("E_NO_PROVIDER", "引擎适配器不可用"));
+            return Err(HostError::new("E_ENGINE_UNAVAILABLE", "引擎适配器不可用"));
         };
         let timeout = Duration::try_from_secs_f64(manifest.authoring.validate_timeout_sec)
             .unwrap_or_else(|_| Duration::from_secs(10));
@@ -1784,19 +1712,13 @@ impl Workspace {
         }))
     }
 
-    /// Save an unsaved-editor draft; requires a trusted engine.
+    /// Save an unsaved-editor draft.
     pub fn draft_save(
         &self,
         path: &str,
         text: &str,
         version: Option<&str>,
     ) -> Result<Value, HostError> {
-        if !self.trusted() {
-            return Err(HostError::new(
-                "E_ENGINE_UNTRUSTED",
-                "引擎未受信任，不能保存草稿",
-            ));
-        }
         let saved = super::draft::DraftStore::new(&self.project.app_data).save(
             &self.project_id(),
             path,
@@ -1821,12 +1743,6 @@ impl Workspace {
     }
 
     pub fn draft_clear(&self, path: &str) -> Result<Value, HostError> {
-        if !self.trusted() {
-            return Err(HostError::new(
-                "E_ENGINE_UNTRUSTED",
-                "引擎未受信任，不能丢弃草稿",
-            ));
-        }
         let cleared =
             super::draft::DraftStore::new(&self.project.app_data).clear(&self.project_id(), path);
         Ok(json!({ "cleared": cleared }))
@@ -1881,7 +1797,6 @@ impl Workspace {
                 "schemaVersion": 2,
                 "ok": false,
                 "root": self.project.root.to_string_lossy(),
-                "engineId": manifest.map(|manifest| manifest.id.clone()),
                 "previousPython": previous,
                 "python": Value::Null,
                 "changed": false,
@@ -1898,17 +1813,12 @@ impl Workspace {
             .and_then(Value::as_str)
             .unwrap_or("python")
             .to_string();
-        let engine_id = config
-            .as_ref()
-            .and_then(|config| config.engine_id.clone())
-            .or_else(|| manifest.map(|manifest| manifest.id.clone()));
         let roots = config
             .as_ref()
             .map(|config| config.roots.clone())
             .unwrap_or_else(|| self.project.file.roots.clone());
         super::project_config::ProjectConfigStore::new(&self.project.app_data).set(
             &self.project.root,
-            engine_id,
             roots,
             super::project_config::PythonChoice(Some(Some(python.clone()))),
             None,
@@ -1979,7 +1889,6 @@ impl Workspace {
             "schemaVersion": 2,
             "ok": ok,
             "root": self.project.root.to_string_lossy(),
-            "engineId": manifest.map(|manifest| manifest.id.clone()),
             "previousPython": previous,
             "python": python,
             "changed": previous.as_deref() != Some(python.as_str()),
@@ -1992,13 +1901,12 @@ impl Workspace {
         }))
     }
 
-    /// The engine id that scopes trust, analyzer and ledger.
+    /// The engine id that scopes the analyzer and the ledger.
     pub fn engine_id(&self) -> String {
         self.project
             .engine
             .as_ref()
             .map(|manifest| manifest.id.clone())
-            .or_else(|| self.project.file.engine_id.clone())
             .unwrap_or_default()
     }
 
@@ -2009,11 +1917,9 @@ impl Workspace {
         format: Option<&str>,
         label: &str,
     ) -> Result<Value, HostError> {
-        let manifest = self
-            .project
-            .engine
-            .as_ref()
-            .ok_or_else(|| HostError::new("E_ENGINE_NOT_FOUND", "当前项目没有绑定引擎"))?;
+        let manifest = self.project.engine.as_ref().ok_or_else(|| {
+            HostError::new("E_ENGINE_NOT_FOUND", "当前项目没有可用的 pytest 引擎")
+        })?;
         let spec = manifest
             .execution
             .results
@@ -2057,8 +1963,13 @@ impl Workspace {
     }
 
     /// `run.status` for a finished run; `None` means "not in the ledger yet".
-    pub fn run_status(&self, run_id: &str) -> Option<Value> {
-        super::run::run_status(&self.project.app_data, &self.engine_id(), run_id)
+    pub fn run_status(&self, run_id: &str, include_tail: bool) -> Option<Value> {
+        super::run::run_status(
+            &self.project.app_data,
+            &self.engine_id(),
+            run_id,
+            include_tail,
+        )
     }
 
     /// `run.log` for a finished run; `None` means "not in the ledger yet".
@@ -2086,7 +1997,12 @@ impl Workspace {
             .project
             .engine
             .as_ref()
-            .ok_or_else(|| HostError::new("E_ENGINE_NOT_FOUND", "当前项目没有绑定引擎"))?
+            .ok_or_else(|| {
+                HostError::new(
+                    "E_ENGINE_NOT_FOUND",
+                    "当前项目没有可用的 pytest 引擎，不能运行",
+                )
+            })?
             .clone();
         let python = self.python_string();
         let cases = self.index.case_payloads();
@@ -2125,21 +2041,11 @@ impl Workspace {
         let Some(manifest) = self.project.engine.as_ref() else {
             return Err(HostError::new(
                 "E_ENGINE_NOT_FOUND",
-                "当前项目没有绑定引擎，不能运行",
+                "当前项目没有可用的 pytest 引擎，不能运行",
             ));
         };
         if !manifest.has("run") {
             return Err(HostError::new("E_UNSUPPORTED", "该引擎没有 execution 能力"));
-        }
-        if !self.project.trust.ok {
-            let mut data = Map::new();
-            data.insert("code".into(), json!("E_UNTRUSTED"));
-            data.insert("stage".into(), json!("trust"));
-            data.insert("message".into(), json!("引擎未受信任，不能运行"));
-            data.insert("reasons".into(), json!(self.project.trust.reasons));
-            let mut error = HostError::new("E_UNTRUSTED", "引擎未受信任，不能运行");
-            error.data = Some(Value::Object(data));
-            return Err(error);
         }
         let python = self.python_string();
         let checks =
@@ -2188,18 +2094,18 @@ impl Workspace {
     }
 
     /// `run.status`: live job first, then the ledger.
-    pub fn run_status_live(&self, run_id: &str) -> Option<Value> {
+    pub fn run_status_live(&self, run_id: &str, include_tail: bool) -> Option<Value> {
         if let Some(service) = self
             .runs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
         {
-            if let Ok(status) = service.status(run_id) {
+            if let Ok(status) = service.status(run_id, include_tail) {
                 return Some(status);
             }
         }
-        self.run_status(run_id)
+        self.run_status(run_id, include_tail)
     }
 
     /// `run.log`: the live tail while running, the persisted log afterwards.
@@ -2210,7 +2116,7 @@ impl Workspace {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
         {
-            if let Ok(status) = service.status(run_id) {
+            if let Ok(status) = service.status(run_id, false) {
                 if status.get("state").and_then(Value::as_str) == Some("running") {
                     return Some(service.log(run_id));
                 }
@@ -2344,7 +2250,7 @@ impl Workspace {
 
     /// Apply one debounced watcher batch: plan → analyze(files/all) → events.
     pub fn on_watch_batch(&self, changes: &[FileChange], truncated: bool) {
-        if (changes.is_empty() && !truncated) || !self.trusted() {
+        if changes.is_empty() && !truncated {
             return;
         }
         let Some(manifest) = self.project.engine.as_ref() else {
@@ -2774,6 +2680,164 @@ fn slug(text: &str) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("_")
+}
+
+/// Describe the machine-local config of `root` (`project.info.config` and the
+/// `config` field of `project.config.set`).
+pub fn describe_project_config(root: &Path, app_data: &Path) -> Value {
+    let store = super::project_config::ProjectConfigStore::new(app_data);
+    let config = store.get(root);
+    let file_path = super::project::project_file_path(root);
+    let legacy_path = super::project::legacy_project_file_path(root);
+    let mut value = json!({
+        "root": root.to_string_lossy(),
+        "configured": config.is_some(),
+        "python": config.as_ref().and_then(|config| config.python.clone()),
+        "roots": config
+            .as_ref()
+            .map(|config| {
+                config
+                    .roots
+                    .iter()
+                    .map(|root| json!({ "id": root.id, "kind": root.kind, "path": root.path }))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+        "updatedAt": config.as_ref().map(|config| config.updated_at.clone()),
+        "file": {
+            "path": file_path.to_string_lossy(),
+            "relative": super::project::PROJECT_RELATIVE,
+            "exists": file_path.is_file(),
+        },
+        "legacyFile": {
+            "path": legacy_path.to_string_lossy(),
+            "exists": legacy_path.is_file(),
+        },
+        "store": {
+            "path": store.path().to_string_lossy(),
+            "count": store.list().len(),
+        },
+    });
+    if let Some(warning) = store.warning() {
+        value["warning"] = json!(warning);
+    }
+    value
+}
+
+/// Persist a project's machine-local config.
+///
+/// Saving roots never changes how the engine is resolved: the bundled pytest
+/// engine is implicit. Works for any project root, including one that is not
+/// open: the 「添加项目」form saves the new project's roots before
+/// `project.open`, and no project may be open yet.
+fn save_project_config_at(
+    root: &Path,
+    app_data: &Path,
+    roots: &[Value],
+    python: Option<Option<String>>,
+) -> Result<Value, HostError> {
+    let mut parsed_roots = Vec::with_capacity(roots.len());
+    for (index, item) in roots.iter().enumerate() {
+        let object = item
+            .as_object()
+            .ok_or_else(|| project_invalid(format!("roots[{index}] 必须是对象"), None))?;
+        parsed_roots.push(super::paths::ProjectRoot {
+            id: object
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            kind: object
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            path: object
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        });
+    }
+    let roots =
+        super::project::validate_roots(&parsed_roots).map_err(|error| error.to_host_error())?;
+    let python = resolve_python_choice(python)?;
+    let mut store = super::project_config::ProjectConfigStore::new(app_data);
+    let config = store.set(root, roots, python, None);
+    let target = super::project::project_file_path(root);
+    Ok(json!({
+        "schemaVersion": 2,
+        "path": target.to_string_lossy(),
+        "relative": super::project::PROJECT_RELATIVE,
+        "python": config.python,
+        "roots": config.roots.iter().map(|root| json!({
+            "id": root.id,
+            "kind": root.kind,
+            "path": root.path,
+        })).collect::<Vec<_>>(),
+        "updatedAt": config.updated_at,
+        "config": describe_project_config(root, app_data),
+    }))
+}
+
+/// `project.config.set` for a directory that is not necessarily the open
+/// project. Resolves the directory, then saves roots + interpreter without
+/// touching the open workspace.
+pub fn save_project_config_for(
+    raw_root: &str,
+    app_data: &Path,
+    roots: &[Value],
+    python: Option<Option<String>>,
+) -> Result<Value, HostError> {
+    let raw_root = raw_root.trim();
+    if raw_root.is_empty() {
+        return Err(project_invalid("path 不能为空".to_string(), None));
+    }
+    let expanded = super::appdata::expand_user(raw_root);
+    let root = super::paths::canonicalize_lenient(&expanded).unwrap_or(expanded);
+    if !root.exists() {
+        return Err(HostError::new(
+            "E_PROJECT_NOT_FOUND",
+            format!("目录不存在（先确认路径，再添加项目）：{}", root.display()),
+        ));
+    }
+    if !root.is_dir() {
+        return Err(project_invalid("路径不是目录".to_string(), None));
+    }
+    save_project_config_at(&root, app_data, roots, python)
+}
+
+fn resolve_python_choice(
+    python: Option<Option<String>>,
+) -> Result<super::project_config::PythonChoice, HostError> {
+    Ok(match python {
+        None => super::project_config::PythonChoice(None),
+        Some(None) => super::project_config::PythonChoice(Some(None)),
+        Some(Some(text)) => {
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                super::project_config::PythonChoice(Some(None))
+            } else {
+                let candidate = super::appdata::expand_user(&text);
+                if !candidate.is_file() {
+                    return Err(project_invalid(
+                        format!("解释器不存在：{text}"),
+                        Some("python"),
+                    ));
+                }
+                if !looks_executable(&candidate) {
+                    return Err(project_invalid(
+                        format!("不是可执行文件：{text}"),
+                        Some("python"),
+                    ));
+                }
+                let resolved = super::paths::canonicalize_lenient(&candidate).unwrap_or(candidate);
+                super::project_config::PythonChoice(Some(Some(
+                    resolved.to_string_lossy().into_owned(),
+                )))
+            }
+        }
+    })
 }
 
 fn project_invalid(message: String, field: Option<&str>) -> HostError {
@@ -3283,7 +3347,7 @@ mod tests {
     use crate::state::HostProject;
 
     #[test]
-    fn an_unbound_project_does_not_claim_the_engine_is_untrusted() {
+    fn a_project_without_an_engine_is_read_only() {
         let base = std::env::temp_dir().join(format!(
             "autotest-workspace-summary-{}-{}",
             std::process::id(),
@@ -3298,8 +3362,97 @@ mod tests {
         let workspace = Workspace::new(Arc::new(project), None);
         let summary = workspace.project_summary();
         assert!(summary["engine"].is_null());
-        // No engine means read-only; it is not an "untrusted engine" warning.
-        assert_eq!(summary["warnings"], json!([]));
+        assert!(summary.get("healthy").is_none());
+        assert!(summary.get("engineRoot").is_none());
+        assert!(summary.get("writableRoots").is_none());
+        assert!(summary.get("warnings").is_none());
+        let error = workspace
+            .case_create("pytest-case", &Map::new(), None, None)
+            .expect_err("authoring needs an engine");
+        assert_eq!(error.code, "E_ENGINE_NOT_FOUND");
+        let validation = workspace.validate_project();
+        let engine_check = validation["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["name"] == "engine")
+            .expect("engine check");
+        assert_eq!(engine_check["status"], "warn");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn config_can_be_saved_for_a_project_that_is_not_open() {
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-config-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let root = base.join("new-project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(root.join("tests")).expect("create project dir");
+        let roots = vec![json!({ "id": "cases", "kind": "testCase", "path": "tests" })];
+        let saved = save_project_config_for(
+            root.to_string_lossy().as_ref(),
+            &app_data,
+            &roots,
+            Some(None),
+        )
+        .expect("save config for an unopened project");
+        assert_eq!(saved["roots"][0]["id"], json!("cases"));
+        assert_eq!(saved["config"]["configured"], json!(true));
+        assert_eq!(saved["config"]["roots"][0]["path"], json!("tests"));
+        assert!(
+            !crate::project::project_file_path(&root).is_file(),
+            "bundled-engine config is app-data only"
+        );
+        let stored = crate::project_config::ProjectConfigStore::new(&app_data)
+            .get(&root)
+            .expect("machine-local config persisted");
+        assert_eq!(stored.roots.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn config_only_project_reports_no_project_file() {
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-config-only-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let project = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(project.join("tests")).expect("project dir");
+        crate::project_config::ProjectConfigStore::new(&app_data).set(
+            &project,
+            vec![ProjectRoot {
+                id: "cases".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            crate::project_config::PythonChoice(None),
+            None,
+        );
+        let host = HostProject::open(&project, &app_data, &[]).expect("open");
+        let workspace = Workspace::new(Arc::new(host), None);
+        let summary = workspace.project_summary();
+        assert!(summary["projectFileV2"].is_null());
+        let validation = workspace.validate_project();
+        assert!(
+            validation["checks"]
+                .as_array()
+                .expect("checks")
+                .iter()
+                .all(|check| check["name"] != "projectFile"),
+            "{validation}"
+        );
+        assert!(!crate::project::project_file_path(&project).is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -3457,6 +3610,202 @@ mod tests {
         assert_eq!(group["rowCount"], 2);
         assert!(group.get("rows").is_none());
         assert!(group.get("secretPaths").is_none());
+        assert!(group.get("id").is_none());
+        assert!(group.get("source").is_none());
+        assert_eq!(group["columns"], json!([{ "name": "a" }]));
+        assert_eq!(group["bindings"], json!([]));
+    }
+
+    #[test]
+    fn data_projection_drops_defaults_and_compacts_columns_and_bindings() {
+        let payload = json!({
+            "groups": [
+                {
+                    "id": "test_data/a.yaml#empty",
+                    "name": "empty",
+                    "source": { "uri": "file:test_data/a.yaml", "format": "yaml" },
+                    "columns": [{ "name": "name", "type": "string", "secret": false }],
+                    "rowCount": 0,
+                    "labels": {},
+                    "issues": [],
+                    "desc": "",
+                    "form": "mapping",
+                    "bindings": [],
+                },
+                {
+                    "id": "test_data/a.yaml#rich",
+                    "name": "rich",
+                    "source": { "uri": "file:test_data/a.yaml", "format": "yaml" },
+                    "columns": [
+                        { "name": "name", "type": "string", "secret": false },
+                        { "name": "age", "type": "integer", "secret": false },
+                        { "name": "token", "type": "string", "secret": true },
+                        { "name": "options", "type": "object", "secret": true },
+                    ],
+                    "rowCount": 3,
+                    "labels": { "env": "beta" },
+                    "issues": [{
+                        "code": "plaintext-secret",
+                        "level": "warn",
+                        "message": "明文凭据：token",
+                    }],
+                    "desc": "创建用户",
+                    "form": "list",
+                    "bindings": [
+                        {
+                            "testFile": "tests/test_a.py",
+                            "className": "",
+                            "testName": "test_plain",
+                            "markerLine": 0,
+                            "params": [],
+                            "fixtures": [],
+                        },
+                        {
+                            "testFile": "tests/test_a.py",
+                            "className": "TestUser",
+                            "testName": "test_create",
+                            "markerLine": 12,
+                            "params": ["name"],
+                            "fixtures": ["client"],
+                        },
+                    ],
+                },
+            ],
+        });
+        let projected = slim_data(&payload);
+        let groups = projected["groups"].as_array().expect("groups");
+        assert_eq!(
+            groups[0],
+            json!({
+                "name": "empty",
+                "columns": [{ "name": "name" }],
+                "bindings": [],
+            })
+        );
+        let rich = &groups[1];
+        assert_eq!(rich["name"], "rich");
+        assert!(rich.get("id").is_none());
+        assert!(rich.get("source").is_none());
+        assert_eq!(
+            rich["columns"],
+            json!([
+                { "name": "name" },
+                { "name": "age", "type": "integer" },
+                { "name": "token", "secret": true },
+                { "name": "options", "type": "object", "secret": true },
+            ])
+        );
+        assert_eq!(rich["rowCount"], 3);
+        assert_eq!(rich["labels"], json!({ "env": "beta" }));
+        assert_eq!(rich["issues"][0]["code"], "plaintext-secret");
+        assert_eq!(rich["desc"], "创建用户");
+        assert_eq!(rich["form"], "list");
+        assert_eq!(
+            rich["bindings"],
+            json!([
+                { "testFile": "tests/test_a.py", "testName": "test_plain" },
+                {
+                    "testFile": "tests/test_a.py",
+                    "testName": "test_create",
+                    "className": "TestUser",
+                    "markerLine": 12,
+                    "params": ["name"],
+                    "fixtures": ["client"],
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn full_projection_is_reused_until_the_revision_changes() {
+        fn data_unit(count: u32) -> UnitRecord {
+            UnitRecord {
+                kind: "data",
+                uri: "file:test_data/a.yaml".to_string(),
+                version: format!("v{count}"),
+                inputs: vec![],
+                payload: json!({
+                    "groups": [{
+                        "id": "test_data/a.yaml#users",
+                        "name": "users",
+                        "source": { "uri": "file:test_data/a.yaml", "format": "yaml" },
+                        "columns": [{ "name": "name", "type": "string", "secret": false }],
+                        "rowCount": count,
+                        "labels": {},
+                        "issues": [],
+                        "desc": "",
+                        "form": "mapping",
+                        "bindings": [],
+                    }],
+                }),
+            }
+        }
+
+        let index = WorkspaceIndex::default();
+        index.replace_all("data", vec![data_unit(1)]);
+        let first = index.projection_with_root("data", None, Some("test_data"));
+        let second = index.projection_with_root("data", None, Some("test_data"));
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(second["dataRoot"], "test_data");
+        assert_eq!(second["units"][0]["payload"]["groups"][0]["rowCount"], 1);
+
+        // A different root is a different payload even at the same revision.
+        let other_root = index.projection_with_root("data", None, Some("elsewhere"));
+        assert!(!Arc::ptr_eq(&first, &other_root));
+        assert_eq!(other_root["dataRoot"], "elsewhere");
+
+        index.apply("data", vec![data_unit(2)]);
+        let third = index.projection_with_root("data", None, Some("test_data"));
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(third["version"], "v2");
+        assert_eq!(third["units"][0]["payload"]["groups"][0]["rowCount"], 2);
+
+        let unchanged = index.projection_with_root("data", Some("v2"), Some("test_data"));
+        assert_eq!(unchanged["unchanged"], true);
+        assert_eq!(unchanged["dataRoot"], "test_data");
+        assert_eq!(unchanged["units"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn data_projection_stays_compact_for_many_groups() {
+        let groups: Vec<Value> = (0..2000)
+            .map(|index| {
+                json!({
+                    "id": format!("test_data/test_cases/users.yaml#scenario_{index}"),
+                    "name": format!("scenario_{index}_create_user"),
+                    "source": {
+                        "uri": "file:test_data/test_cases/users.yaml",
+                        "format": "yaml",
+                    },
+                    "columns": [
+                        { "name": "desc", "type": "string", "secret": false },
+                        { "name": "username", "type": "string", "secret": false },
+                        { "name": "password", "type": "string", "secret": false },
+                        { "name": "role", "type": "string", "secret": false },
+                        { "name": "enabled", "type": "string", "secret": false },
+                    ],
+                    "rowCount": 5,
+                    "labels": { "env": "beta" },
+                    "issues": [],
+                    "desc": "创建用户的正常、异常与权限场景",
+                    "form": "mapping",
+                    "bindings": [],
+                })
+            })
+            .collect();
+        let full = json!({ "groups": groups });
+        let projected = slim_data(&full);
+        let full_bytes = serde_json::to_vec(&full).expect("full JSON").len();
+        let slim_bytes = serde_json::to_vec(&projected).expect("slim JSON").len();
+        eprintln!("data projection: {full_bytes} -> {slim_bytes} bytes for 2000 groups");
+        assert!(
+            slim_bytes * 2 < full_bytes,
+            "expected less than half the old payload: {slim_bytes} vs {full_bytes}"
+        );
+        let group = &projected["groups"][0];
+        assert!(group.get("id").is_none());
+        assert!(group.get("source").is_none());
+        assert_eq!(group["columns"][0], json!({ "name": "desc" }));
     }
 
     #[test]
@@ -3495,59 +3844,6 @@ mod tests {
     }
 
     #[test]
-    fn start_run_requires_a_trusted_engine() {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let base = std::env::temp_dir().join(format!(
-            "autotest-workspace-trust-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        ));
-        let project = base.join("project");
-        let engine = base.join("engine");
-        let app_data = base.join("appdata");
-        std::fs::create_dir_all(project.join("tests")).expect("tests");
-        std::fs::create_dir_all(&engine).expect("engine");
-        std::fs::create_dir_all(&app_data).expect("appdata");
-        std::fs::write(
-            engine.join("autotest.engine.yaml"),
-            r#"schemaVersion: 2
-id: "builtin-pytest"
-kind: "installed"
-protocol: "2.1"
-language: { id: "python", extensions: [".py"] }
-runtime: { kind: "python" }
-execution:
-  mode: "command"
-  cwd: "."
-  argv: ["{python}", "-c", "print(1)"]
-authoring:
-  roots:
-    - rootKind: "testCase"
-"#,
-        )
-        .expect("manifest");
-        write_project_file(
-            &project,
-            &[ProjectRoot {
-                id: "tests".into(),
-                kind: "testCase".into(),
-                path: "tests".into(),
-            }],
-            Some("builtin-pytest"),
-        )
-        .expect("project file");
-        let host =
-            Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
-        assert!(!host.trust.ok);
-        let workspace = Workspace::new(host, None);
-        let error = workspace
-            .start_run(&json!({ "targets": [], "label": "untrusted" }))
-            .expect_err("untrusted must not run");
-        assert_eq!(error.code, "E_UNTRUSTED");
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
     fn start_run_reports_toolchain_failures() {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let base = std::env::temp_dir().join(format!(
@@ -3582,10 +3878,6 @@ authoring:
 "#,
         )
         .expect("manifest");
-        let manifest = crate::manifest::load_manifest(&engine).expect("load manifest");
-        crate::trust::EngineTrust::new(&app_data)
-            .trust(&manifest, crate::trust::TrustScope::Installed, "test")
-            .expect("trust");
         write_project_file(
             &project,
             &[ProjectRoot {
@@ -3598,7 +3890,6 @@ authoring:
         .expect("project file");
         let host =
             Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
-        assert!(host.trust.ok);
         let workspace = Workspace::new(host, None);
         let error = workspace
             .start_run(&json!({ "targets": [], "label": "tools" }))
@@ -3642,13 +3933,8 @@ authoring:
             Some("builtin-pytest"),
         )
         .expect("project file");
-        let manifest = crate::manifest::load_manifest(&engine).expect("manifest");
-        crate::trust::EngineTrust::new(&app_data)
-            .trust(&manifest, crate::trust::TrustScope::Installed, "test")
-            .expect("trust");
         let host =
             Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
-        assert!(host.trust.ok);
         let workspace = Workspace::new(host, None);
         let fields = json!({
             "module": "api",
@@ -3712,7 +3998,7 @@ authoring:
         let workspace = Workspace::new(host, None);
         let templates = workspace.case_templates();
         assert_eq!(templates["create"], true, "{templates}");
-        assert_eq!(templates["engineId"], "builtin-pytest");
+        assert!(templates.get("engineId").is_none(), "{templates}");
         assert!(templates["templates"]
             .as_array()
             .expect("templates")
@@ -3733,6 +4019,77 @@ authoring:
             .expect("fields")
             .iter()
             .all(|field| field["name"] != "tags"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runtime_payloads_carry_no_engine_binding_or_trust_state() {
+        let base = std::env::temp_dir().join(format!(
+            "autotest-workspace-no-binding-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let project = base.join("project");
+        let app_data = base.join("appdata");
+        std::fs::create_dir_all(project.join("tests")).expect("tests");
+        write_project_file(
+            &project,
+            &[ProjectRoot {
+                id: "tests".into(),
+                kind: "testCase".into(),
+                path: "tests".into(),
+            }],
+            None,
+        )
+        .expect("project file");
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("engine");
+        let host =
+            Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
+        let workspace = Workspace::new(host, None);
+
+        let info = workspace.project_info();
+        assert!(info.get("registry").is_none(), "project.info.registry");
+        assert!(
+            info.get("engine").is_none(),
+            "project.info.engine is folded into project.engine"
+        );
+        let engine = &info["project"]["engine"];
+        assert!(engine.get("trusted").is_none(), "engine.trusted");
+        assert!(engine.get("source").is_none(), "engine.source");
+        assert!(engine["runnable"].is_boolean(), "engine.runnable");
+        assert!(engine["editable"].is_boolean(), "engine.editable");
+        assert!(engine["capabilities"].is_array(), "engine.capabilities");
+        let summary = workspace.project_summary();
+        assert!(summary["engine"].get("trusted").is_none(), "summary engine");
+        assert!(
+            summary["engine"]["root"].is_string(),
+            "summary engine root is authoritative"
+        );
+        assert!(summary.get("healthy").is_none(), "summary healthy");
+        assert!(summary.get("engineRoot").is_none(), "summary engineRoot");
+        assert!(
+            summary.get("writableRoots").is_none(),
+            "summary writableRoots"
+        );
+        assert!(summary.get("warnings").is_none(), "summary warnings");
+        let status = workspace.status();
+        assert!(status.get("trust").is_none(), "workspace.status.trust");
+        let open = workspace.open();
+        assert!(open.get("trust").is_none(), "workspace.open.trust");
+        assert!(
+            open.get("engineRoot").is_none(),
+            "workspace.open.engineRoot"
+        );
+        assert!(
+            open["engine"]["root"].is_string(),
+            "workspace.open engine root is authoritative"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -3862,7 +4219,6 @@ authoring:
         let mut store = crate::project_config::ProjectConfigStore::new(&app_data);
         store.set(
             &project,
-            Some("builtin-pytest".into()),
             Vec::new(),
             crate::project_config::PythonChoice(Some(Some(custom.to_string_lossy().into_owned()))),
             None,

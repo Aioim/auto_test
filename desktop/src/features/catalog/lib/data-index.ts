@@ -12,7 +12,7 @@ import type { GitFileState } from "../../git/types"
  * 数据页派生层。
  *
  * 输入是 workspace store 的 data 投影（原始 group + 绑定 + 来源）；参数行不再
- * 随投影下发，静态校验（`issues`）由 sidecar 按行计算后一起返回；本地草稿仍用
+ * 随投影下发，静态校验（`issues`）由宿主按行计算后一起返回；本地草稿仍用
  * `withIssues` 在渲染前计算。
  */
 
@@ -84,7 +84,7 @@ export function createTestDataIndex(input: TestDataIndexInput): DataGroup[] {
       position: raw.position,
       form: raw.form,
       desc: raw.desc,
-      // Rows stay on the sidecar. The list only needs counts/labels/issues;
+      // Rows stay on the host. The list only needs counts/labels/issues;
       // `data.rows` fills this array when a caller needs the YAML snippet.
       rows: [],
       rowCount,

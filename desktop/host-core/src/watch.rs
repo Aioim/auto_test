@@ -11,8 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -120,6 +119,7 @@ struct State {
     truncated: bool,
     seq: u64,
     last_event_at: Option<u64>,
+    stopped: bool,
 }
 
 type Batch = Arc<dyn Fn(&[FileChange], bool) + Send + Sync>;
@@ -133,7 +133,7 @@ pub struct PollingWatcher {
     max_pending: usize,
     on_batch: Batch,
     state: Arc<Mutex<State>>,
-    stop: Arc<AtomicBool>,
+    wake: Condvar,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -151,7 +151,7 @@ impl PollingWatcher {
             max_pending: DEFAULT_MAX_PENDING,
             on_batch,
             state: Arc::new(Mutex::new(State::default())),
-            stop: Arc::new(AtomicBool::new(false)),
+            wake: Condvar::new(),
             thread: Mutex::new(None),
         }
     }
@@ -189,7 +189,7 @@ impl PollingWatcher {
                 return;
             }
         }
-        self.stop.store(false, Ordering::SeqCst);
+        self.lock().stopped = false;
         let this = Arc::clone(self);
         let handle = std::thread::Builder::new()
             .name("host-watch".into())
@@ -199,7 +199,8 @@ impl PollingWatcher {
     }
 
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.lock().stopped = true;
+        self.wake.notify_all();
         let handle = self
             .thread
             .lock()
@@ -319,7 +320,10 @@ impl PollingWatcher {
 
     fn run_loop(self: Arc<Self>) {
         let mut next_poll = Instant::now();
-        while !self.stop.load(Ordering::SeqCst) {
+        loop {
+            if self.lock().stopped {
+                break;
+            }
             let now = Instant::now();
             if now >= next_poll {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -328,9 +332,13 @@ impl PollingWatcher {
                 next_poll = Instant::now() + self.interval;
             }
 
-            let deadline = self.lock().deadline;
-            if let Some(deadline) = deadline {
+            let state = self.lock();
+            if state.stopped {
+                break;
+            }
+            if let Some(deadline) = state.deadline {
                 if Instant::now() >= deadline {
+                    drop(state);
                     let (changes, truncated) = self.drain();
                     if !changes.is_empty() || truncated {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -338,19 +346,22 @@ impl PollingWatcher {
                         }));
                     }
                     next_poll = next_poll.max(Instant::now() + self.interval);
+                    continue;
                 }
             }
-
-            let deadline = self.lock().deadline;
-            let wake_at = match deadline {
+            let wake_at = match state.deadline {
                 Some(deadline) => deadline.min(next_poll),
                 None => next_poll,
             };
             let wait = wake_at.saturating_duration_since(Instant::now());
-            // Sleep in slices so `stop()` is honored promptly.
-            let slice = wait.min(Duration::from_millis(25));
-            if !slice.is_zero() {
-                std::thread::sleep(slice);
+            if !wait.is_zero() {
+                // Wait until the poll/debounce deadline or a stop notification.
+                // Checking `stopped` under the same mutex makes the wakeup
+                // sticky: a stop that happens before the wait cannot be lost.
+                let _ = self
+                    .wake
+                    .wait_timeout(state, wait)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         }
     }
@@ -358,7 +369,8 @@ impl PollingWatcher {
 
 impl Drop for PollingWatcher {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.lock().stopped = true;
+        self.wake.notify_all();
         if let Some(handle) = self
             .thread
             .lock()
@@ -646,6 +658,29 @@ mod tests {
             seen.lock().expect("seen").as_slice(),
             ["live.py".to_string()]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stop_wakes_a_watcher_blocked_on_a_long_interval() {
+        let root = temp_dir("stop-wake");
+        let watched = Arc::new(PollingWatcher::new(
+            vec![spec(&root)],
+            Duration::from_secs(30),
+            Duration::from_millis(20),
+            Arc::new(|_changes: &[FileChange], _truncated: bool| {}),
+        ));
+        watched.prime();
+        watched.start();
+        // Let the loop finish its initial scan and enter the condvar wait.
+        std::thread::sleep(Duration::from_millis(50));
+        let at = Instant::now();
+        watched.stop();
+        assert!(
+            at.elapsed() < Duration::from_secs(1),
+            "stop waited for the polling interval"
+        );
+        assert!(!watched.is_watching());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

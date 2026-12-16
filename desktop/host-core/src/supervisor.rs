@@ -129,7 +129,7 @@ impl AdapterSupervisor {
 
         let Some(launch) = lifecycle.launch.clone().or_else(AdapterLaunch::from_env) else {
             let error = HostError::no_provider(
-                "没有配置适配器：设置 AUTOTEST_ADAPTER_CMD 或在项目配置里绑定引擎",
+                "没有配置适配器：设置 AUTOTEST_ADAPTER_CMD 或在引擎清单里声明 analysis.adapter",
             );
             self.update(Snapshot {
                 state: State::Down,

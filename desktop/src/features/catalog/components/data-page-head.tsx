@@ -140,7 +140,7 @@ export function DataSnapshotChip({
             <code className="cat-mono text-[10px] text-foreground/70">
               {activeDataRootPath()}
             </code>{" "}
-            下的 YAML 由 sidecar 实时对齐；编辑只写当前文件（停顿后自动保存），
+            下的 YAML 由宿主实时对齐；编辑只写当前文件（停顿后自动保存），
             不提交 Git。
           </p>
         </div>

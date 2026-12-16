@@ -1,7 +1,7 @@
 /**
- * 根的读写边界：按用途分组展示项目文件声明的每个根。
+ * 根的读写边界：按用途分组展示配置里声明的每个根。
  *
- * 每个根有两层事实：项目文件里写的那行（项目相对路径），以及解析后的绝对路径。
+ * 每个根有两层事实：配置里写的那行（项目相对路径），以及解析后的绝对路径。
  * 目录是否存在只有体检（`project.validate` → `root:<id>` 检查）才知道，所以
  * 没体检过就写「未检查」，不用猜测代替结果。
  */
@@ -78,9 +78,7 @@ export function RootListCard({ roots, checks, checked, onCopy }: RootListCardPro
     >
       {roots.length === 0 ? (
         <Callout tone="warn" title="项目没有声明任何根">
-          没有根时用例页、数据页都会是空的。在最右侧「项目配置」里添加根并保存，
-          保存后会重新生成{" "}
-          <code className="font-mono text-[11px]">.autotest/autotest.project.yaml</code>。
+          没有根时用例页、数据页都会是空的。在最右侧「项目配置」里添加根并保存即可。
         </Callout>
       ) : (
         <div className="space-y-3">

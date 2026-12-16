@@ -7,8 +7,8 @@
  * 「文档与磁盘的关系」（见 `lib/session.ts`），因此 workspace 推送、自动保存、
  * 冲突横幅都不会重写 doc，光标不会被外部渲染挪走。
  *
- * 换行与 BOM 不在客户端：`fs.readText` 返回 LF，`fs.writeText` 由 sidecar 按
- * 原文件恢复（见 `sidecar/autotest_core/services/textio.py`）。
+ * 换行与 BOM 不在客户端：`fs.readText` 返回 LF，`fs.writeText` 由宿主按
+ * 原文件恢复（见 `host-core/src/textio.rs`）。
  */
 
 import { EditorState } from "@codemirror/state"
@@ -18,7 +18,7 @@ import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { canEdit, readonlyReason, type EngineProfile } from "@/lib/engine-profile"
 import { copyDiagnosticsBundle } from "@/lib/diagnostics"
-import { HostError } from "@/lib/rpc"
+import { HostError } from "@/lib/host"
 import type { FileContent } from "@/features/workspace/types"
 import { loadFileContent } from "@/features/workspace/use-file-source"
 

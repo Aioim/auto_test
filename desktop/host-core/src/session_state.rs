@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::fs::atomic_write;
+use super::paths::simplify_path;
 use super::time::now_iso8601_ms;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -92,34 +93,43 @@ impl SessionState {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(error) => {
-                self.warning = Some(format!("读取 sidecar 状态失败：{error}"));
+                self.warning = Some(format!("读取宿主状态失败：{error}"));
                 return;
             }
         };
         let raw: Value = match serde_json::from_str(&text) {
             Ok(value) => value,
             Err(error) => {
-                self.warning = Some(format!("读取 sidecar 状态失败：{error}"));
+                self.warning = Some(format!("读取宿主状态失败：{error}"));
                 return;
             }
         };
         let Some(object) = raw.as_object() else {
-            self.warning = Some("sidecar 状态不是对象，已忽略".to_string());
+            self.warning = Some("宿主状态不是对象，已忽略".to_string());
             return;
         };
         self.current = object
             .get("current")
             .and_then(Value::as_str)
-            .map(str::to_string);
+            .map(plain_path);
         self.recent = object
             .get("recent")
             .and_then(Value::as_array)
             .map(|items| {
+                let mut seen = std::collections::HashSet::new();
                 items
                     .iter()
-                    .filter(|item| item.get("path").and_then(Value::as_str).is_some())
+                    .filter_map(|item| {
+                        let path = item.get("path").and_then(Value::as_str)?;
+                        let cleaned = plain_path(path);
+                        if !seen.insert(cleaned.to_lowercase()) {
+                            return None;
+                        }
+                        let mut item = item.clone();
+                        item["path"] = json!(cleaned);
+                        Some(item)
+                    })
                     .take(MAX_RECENT)
-                    .cloned()
                     .collect()
             })
             .unwrap_or_default();
@@ -134,7 +144,7 @@ impl SessionState {
         let text = match serde_json::to_string_pretty(&payload) {
             Ok(text) => text,
             Err(error) => {
-                self.warning = Some(format!("写入 sidecar 状态失败：{error}"));
+                self.warning = Some(format!("写入宿主状态失败：{error}"));
                 return;
             }
         };
@@ -142,14 +152,14 @@ impl SessionState {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Err(error) = atomic_write(&self.path, text.as_bytes()) {
-            self.warning = Some(format!("写入 sidecar 状态失败：{error}"));
+            self.warning = Some(format!("写入宿主状态失败：{error}"));
         }
     }
 
     pub fn remember_project(&mut self, path: &Path, name: &str) -> Value {
         let normalized = path
             .canonicalize()
-            .map(|path| path.to_string_lossy().into_owned())
+            .map(|path| simplify_path(path).to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.to_string_lossy().into_owned());
         let key = normalized.to_lowercase();
         self.recent.retain(|item| {
@@ -193,6 +203,14 @@ impl SessionState {
     }
 }
 
+/// Windows verbatim paths (`\\?\E:\...`) come back from some APIs; the state
+/// file and the UI use the familiar form so paths compare and display cleanly.
+fn plain_path(path: &str) -> String {
+    simplify_path(PathBuf::from(path))
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,12 +237,45 @@ mod tests {
         state.remember_project(&project, "project");
         assert_eq!(
             state.current(),
-            Some(project.canonicalize().unwrap().to_string_lossy().as_ref())
+            Some(
+                simplify_path(project.canonicalize().unwrap())
+                    .to_string_lossy()
+                    .as_ref()
+            )
         );
         assert_eq!(state.recent().len(), 1);
         let reloaded = SessionState::load(&state_path);
         assert_eq!(reloaded.recent().len(), 1);
         assert_eq!(reloaded.recent()[0]["name"], "project");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn verbatim_paths_are_cleaned_on_load() {
+        let base = temp_dir("verbatim");
+        let state_path = base.join("state.json");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        let plain = simplify_path(project.canonicalize().unwrap())
+            .to_string_lossy()
+            .into_owned();
+        let raw = json!({
+            "schemaVersion": 1,
+            "current": format!("\\\\?\\{plain}"),
+            "recent": [
+                { "path": format!("\\\\?\\{plain}"), "name": "project", "openedAt": "now" },
+                { "path": plain, "name": "project", "openedAt": "before" },
+            ],
+        });
+        std::fs::write(&state_path, raw.to_string()).expect("state");
+        let state = SessionState::load(&state_path);
+        assert_eq!(state.current(), Some(plain.as_str()));
+        assert_eq!(
+            state.recent().len(),
+            1,
+            "the same project written in two forms must be deduped"
+        );
+        assert_eq!(state.recent()[0]["path"], json!(plain));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -236,7 +287,7 @@ mod tests {
         assert!(state.describe()["warning"]
             .as_str()
             .unwrap()
-            .contains("读取 sidecar 状态失败"));
+            .contains("读取宿主状态失败"));
         assert!(state.recent().is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }

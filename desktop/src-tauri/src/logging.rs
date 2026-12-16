@@ -1,10 +1,10 @@
 //! 落盘日志：打包后的客户端没有控制台，`eprintln!` 只存在于开发态。
 //!
-//! 诊断链路（sidecar 的 JSON stderr 行、RPC 失败、启动失败、装饰激活失败）都写进
+//! 诊断链路（宿主 JSON 日志、Tauri 命令失败、启动失败、装饰激活失败）都写进
 //! `<app_log_dir>/desktop.log`，按大小滚动。写之前统一脱敏：用户主目录、AppData、
 //! 临时目录会被替换成占位符，避免把 `C:\Users\<真名>` 原样带进诊断包。
 //!
-//! 刻意不引入 `log`/`tracing`：sidecar 的日志已经是「一行一个 JSON 对象」，
+//! 刻意不引入 `log`/`tracing`：宿主日志已经是结构化消息，
 //! 这里只需要一个有界、可滚动、可脱敏的追加器，加依赖换不来什么。
 
 use std::fs::{self, OpenOptions};
@@ -13,14 +13,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 单个文件的上限；sidecar 一次快照扫描会刷出几百行，2MB 足够覆盖最近几次失败。
+/// 单个文件的上限；一次快照扫描或运行会刷出几百行，2MB 足够覆盖最近几次失败。
 pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// 保留的历史份数（`desktop.log.1` … `desktop.log.3`）。
 pub const KEEP: u32 = 3;
 const FILE_NAME: &str = "desktop.log";
 
 static SINK: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
-/// 串行化写入：sidecar 的 stderr 线程和 RPC 线程会同时追加，不锁的话两行可能交织。
+/// 串行化写入：扫描/适配器线程与 Tauri 命令线程会同时追加，不锁的话两行可能交织。
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// 绑定日志文件。重复调用只替换文件路径，方便重启/换目录时复用。
@@ -57,7 +57,9 @@ pub fn log(level: &str, target: &str, message: &str) {
 
 /// 追加一行并滚动。写失败只意味着没有日志，不能把一个保存操作带崩。
 pub fn append(path: &Path, bytes: &[u8]) {
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Ok(metadata) = fs::metadata(path) {
         if metadata.len() >= MAX_BYTES {
             rotate(path, KEEP);

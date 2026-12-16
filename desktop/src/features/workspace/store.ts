@@ -11,7 +11,7 @@
 
 import * as React from "react"
 
-import { onHostEvent } from "@/lib/rpc"
+import { onHostEvent } from "@/lib/host"
 import { setActiveCaseRows } from "../cases/lib/case-lookup"
 import {
   markGitUnavailable,
@@ -27,7 +27,6 @@ import {
   refreshWorkspace as requestRefresh,
   workspaceProjection,
   workspaceDelta,
-  workspaceTrusted,
   toWorkspaceFailure,
 } from "./client"
 import type { SemanticKind, ToolchainRepair } from "./client"
@@ -340,11 +339,11 @@ function installEvents(): void {
 /**
  * 打开项目并加载基线。`root` 来自当前项目配置；切换项目时重复调用即可。
  *
- * `channelFailure` 是「读不到最近项目」的原因（浏览器预览 / sidecar 未起）。
+ * `channelFailure` 是「读不到最近项目」的原因（浏览器预览 / 宿主未起）。
  * 它和「没有项目」是两件事：前者通道不可用，后者只是还没选项目，空状态必须
  * 给用户正确的下一步，而不是一句数据通道不可用。
  *
- * `force` 用于「同一个项目被重新打开」：保存配置或用「打开项目」之后 sidecar
+ * `force` 用于「同一个项目被重新打开」：保存配置或用「打开项目」之后宿主
  * 已经是新工作区，必须重新 open + 重读投影，不能因为根没变就沿用旧投影。
  */
 export function bootstrapWorkspace(
@@ -367,8 +366,8 @@ export function bootstrapWorkspace(
     return Promise.resolve()
   }
   // Same root and same channel verdict while a load is running: reuse it.
-  // Different roots (or a forced reopen) are queued so sidecar `project.open`
-  // calls cannot interleave and leave the sidecar on the older project while
+  // Different roots (or a forced reopen) are queued so host `project.open`
+  // calls cannot interleave and leave the host on the older project while
   // the UI shows the newer one.
   const key = `${root ?? ""}\u0000${channelFailure?.code ?? ""}\u0000${force ? "force" : ""}`
   if (inflightBootstrap && inflightKey === key) return inflightBootstrap
@@ -395,7 +394,7 @@ async function runBootstrap(
 ): Promise<void> {
   if (seq !== bootstrapSeq) return
   activeRoot = root
-  // Channel first: without it nothing about a project can be trusted, and
+  // Channel first: without it nothing about a project can be loaded, and
   // the browser preview must say so instead of "尚未配置项目".
   if (!hasWorkspaceChannel()) {
     setState(
@@ -448,7 +447,7 @@ async function runBootstrap(
     if (seq !== bootstrapSeq) return
     // `workspace.open` publishes capabilities and the current versions; it does
     // not run the analyzer (design doc 7.2). The first projection read is what
-    // makes the sidecar analyze, so the first paint is data-first.
+    // makes the host analyze, so the first paint is data-first.
     const manifest = await withRetries(() => openWorkspace())
     if (seq !== bootstrapSeq) return
     setState((current) => ({
@@ -461,18 +460,6 @@ async function runBootstrap(
       roots: manifest.roots,
       phase: "building",
     }))
-    // An untrusted engine still opens (facts are readable), but no analyzer is
-    // started, so every projection would be empty without an explanation.
-    if (manifest.engine && !workspaceTrusted()) {
-      setState((current) =>
-        markError(current, {
-          code: "E_UNTRUSTED",
-          stage: "trust",
-          message: "引擎未受信任：确认引擎来源后才能分析、运行与编辑",
-          detail: "内置引擎未受信任：重启应用后重新打开项目",
-        })
-      )
-    }
     void ensureData()
   } catch (error) {
     if (seq !== bootstrapSeq) return
@@ -664,7 +651,7 @@ export async function refreshWorkspace(kinds?: string[]): Promise<RefreshResult>
   }
   const workspaceId = state.workspaceId
   const wanted = normalizeKinds(kinds)
-  // Git 与运行记录是宿主侧实时读取，sidecar 只需要重建分析域。
+  // Git 与运行记录是宿主侧实时读取，分析域由宿主重新建立。
   const indexKinds = wanted.filter((kind) => kind === "cases" || kind === "data")
   setState(markRefreshing)
   try {
@@ -693,7 +680,7 @@ export async function refreshWorkspace(kinds?: string[]): Promise<RefreshResult>
 }
 
 /**
- * 「修复运行环境」：让 sidecar 重新挑选解释器（可选安装 pytest），成功后强制
+ * 「修复运行环境」：让宿主重新挑选解释器（可选安装 pytest），成功后强制
  * 重新打开工作区，让分析、体检与运行立刻用上新解释器。
  *
  * 失败时保留原错误卡，并把修复结果交给调用方展示下一步（例如只差 pytest）。

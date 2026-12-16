@@ -190,7 +190,7 @@ export function CaseTable({
                       title={
                         runBusy
                           ? "正在运行…"
-                          : "运行所选用例（需要引擎已信任）"
+                          : "运行所选用例（需要可用的内置 pytest 引擎）"
                       }
                       onClick={onRunSelection}
                       disabled={runBusy}

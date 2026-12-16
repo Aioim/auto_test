@@ -1,8 +1,10 @@
-//! Project descriptor v2 (`.autotest/autotest.project.yaml`).
+//! Legacy project descriptor v2 (`.autotest/autotest.project.yaml`).
 //!
-//! The file is **generated from the project configuration**, not hand-written:
-//! the configuration (engine id + roots) lives in the app-data store and every
-//! save/open regenerates this descriptor inside `<project>/.autotest/`.
+//! The product no longer generates this file for the bundled pytest engine:
+//! roots and interpreter live in the app-data store. It is still read as a
+//! legacy fallback when the app-data store has no roots yet. The host itself
+//! never writes it; a `#[cfg(test)]` writer remains for fixtures that still
+//! need the old contract (the sidecar parity fixture, for example).
 //!
 //! Two consequences are deliberate:
 //!
@@ -15,8 +17,9 @@
 //! A descriptor at the project root (the previous location) is never read; it is
 //! reported as ignored so a stale file cannot silently keep applying.
 //!
-//! Mirrors the sidecar's `project/file.py`; the parser rejects the same inputs
-//! with the same `E_*` tokens so switching hosts cannot change behaviour.
+//! Mirrors the sidecar's `project/file.py` for the fields the host still
+//! consumes (schema and roots). Legacy `engine` metadata is accepted and
+//! ignored: the host no longer binds an engine to a project.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +27,7 @@ use serde_json::{json, Value};
 use serde_yaml::Value as Yaml;
 
 use super::error::HostError;
+#[cfg(test)]
 use super::fs::atomic_write;
 use super::paths::canonicalize_lenient;
 
@@ -34,8 +38,9 @@ pub const PROJECT_RELATIVE: &str = ".autotest/autotest.project.yaml";
 pub const SCHEMA_VERSION: i64 = 2;
 pub const ROOT_KINDS: [&str; 3] = ["code", "testCase", "testData"];
 
+#[cfg(test)]
 const BANNER: &str = "# 此文件由「项目配置」自动生成，请勿手工编辑：下次保存或打开项目会覆盖。\n\
-     # 修改入口：桌面端「项目配置」页（引擎 + 根）→ 保存。\n";
+     # 修改入口：桌面端「项目配置」页（根 + 解释器）→ 保存。\n";
 
 /// A project descriptor is missing, malformed, or still v1.
 #[derive(Debug, Clone)]
@@ -108,7 +113,6 @@ impl ProjectRoot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectFileV2 {
     pub path: PathBuf,
-    pub engine_id: Option<String>,
     pub roots: Vec<ProjectRoot>,
 }
 
@@ -128,7 +132,6 @@ impl ProjectFileV2 {
             "schemaVersion": SCHEMA_VERSION,
             "path": self.path.to_string_lossy(),
             "relative": PROJECT_RELATIVE,
-            "engine": self.engine_id.as_ref().map(|id| json!({ "id": id })),
             "roots": self.roots.iter().map(ProjectRoot::describe).collect::<Vec<_>>(),
         })
     }
@@ -145,10 +148,17 @@ pub fn legacy_project_file_path(project_root: &Path) -> PathBuf {
 }
 
 /// Render the descriptor exactly like the sidecar does (banner + flow mappings).
+///
+/// Test-only: production never writes a descriptor. The engine override is kept
+/// so the sidecar parity fixture can still exercise an external engine.
+#[cfg(test)]
 pub fn render_project_file(roots: &[ProjectRoot], engine_id: Option<&str>) -> String {
     let mut lines = vec![BANNER.trim_end_matches('\n').to_string()];
     lines.push(format!("schemaVersion: {SCHEMA_VERSION}"));
-    if let Some(engine_id) = engine_id {
+    // The bundled pytest engine is app code, not project metadata: it is never
+    // written into the descriptor. Only an explicit external engine override
+    // (legacy/advanced setups) is persisted.
+    if let Some(engine_id) = engine_id.filter(|id| *id != super::state::BUILTIN_ENGINE_ID) {
         lines.push(format!("engine: {{ id: \"{engine_id}\" }}"));
     }
     if !roots.is_empty() {
@@ -163,10 +173,12 @@ pub fn render_project_file(roots: &[ProjectRoot], engine_id: Option<&str>) -> St
     lines.join("\n") + "\n"
 }
 
-/// Regenerate the descriptor; an identical file is left untouched.
+/// Write the legacy descriptor (tools/tests only; the host never calls this);
+/// an identical file is left untouched.
 ///
 /// Keeping the mtime stable matters: the workspace watcher treats a changed file
 /// as news, and opening the same project twice must not rescan the tree.
+#[cfg(test)]
 pub fn write_project_file(
     project_root: &Path,
     roots: &[ProjectRoot],
@@ -222,6 +234,8 @@ pub fn parse_project_file(text: &str, path: &Path) -> Result<ProjectFileV2, Proj
         ));
     };
 
+    // `engine` is legacy metadata written by older builds. The host no longer
+    // consumes it (or binds an engine), so it is accepted and ignored.
     for key in mapping.keys() {
         let key = yaml_key(key);
         if !matches!(key.as_deref(), Some("schemaVersion" | "engine" | "roots")) {
@@ -254,73 +268,12 @@ pub fn parse_project_file(text: &str, path: &Path) -> Result<ProjectFileV2, Proj
         }
     }
 
-    let engine_id = parse_engine(mapping.get(&yaml_key_value("engine")), path)?;
     let roots = normalize_roots(mapping.get(&yaml_key_value("roots")), path, "roots")?;
 
     Ok(ProjectFileV2 {
         path: path.to_path_buf(),
-        engine_id,
         roots,
     })
-}
-
-fn parse_engine(value: Option<&Yaml>, path: &Path) -> Result<Option<String>, ProjectError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let Yaml::Mapping(mapping) = value else {
-        return Err(ProjectError::invalid(
-            "engine 必须是对象",
-            Some(path),
-            Some("engine"),
-        ));
-    };
-    for key in mapping.keys() {
-        if yaml_key(key).as_deref() != Some("id") {
-            let key = yaml_key(key).unwrap_or_else(|| "?".to_string());
-            return Err(ProjectError::invalid(
-                format!("engine 包含未知字段：{key}"),
-                Some(path),
-                Some(&format!("engine.{key}")),
-            ));
-        }
-    }
-    normalize_engine_id(mapping.get(&yaml_key_value("id")), path)
-}
-
-/// Validate a bare engine id (project file form or IPC payload).
-pub fn normalize_engine_id(
-    value: Option<&Yaml>,
-    path: &Path,
-) -> Result<Option<String>, ProjectError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let Some(text) = value.as_str() else {
-        return Err(ProjectError::invalid(
-            "engine.id 非法",
-            Some(path),
-            Some("engine.id"),
-        ));
-    };
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    if !is_valid_id(text) {
-        return Err(ProjectError::invalid(
-            "engine.id 非法",
-            Some(path),
-            Some("engine.id"),
-        ));
-    }
-    Ok(Some(text.to_string()))
 }
 
 /// Validate a raw roots list (project file or IPC payload).
@@ -593,26 +546,6 @@ fn is_drive(text: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// `^[a-z0-9][a-z0-9._-]{1,63}$`
-fn is_valid_id(text: &str) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    let rest: String = chars.collect();
-    if rest.is_empty() || rest.len() > 63 {
-        return false;
-    }
-    rest.chars().all(|character| {
-        character.is_ascii_lowercase()
-            || character.is_ascii_digit()
-            || matches!(character, '.' | '_' | '-')
-    })
-}
-
 /// `^[a-z][a-z0-9._-]{0,31}$`
 fn is_valid_root_id(text: &str) -> bool {
     let mut chars = text.chars();
@@ -675,8 +608,9 @@ mod tests {
         }
         let text = std::fs::read_to_string(&path).expect("read sample");
         let file = parse_project_file(&text, &path).expect("parse sample");
-        assert_eq!(file.engine_id.as_deref(), Some("builtin-pytest"));
-        assert_eq!(file.roots.len(), 3);
+        // The old generated file may still mention the bundled engine; it is
+        // app code and is ignored on read.
+        assert_eq!(file.roots.len(), 4);
         assert_eq!(file.roots[0].id, "tests");
         assert_eq!(file.roots[0].kind, "testCase");
         assert_eq!(file.roots[0].path, "tests");
@@ -703,13 +637,22 @@ mod tests {
         ];
         let text = render_project_file(&roots, Some("builtin-pytest"));
         assert!(text.starts_with("# 此文件由「项目配置」自动生成"));
-        assert!(text.contains("engine: { id: \"builtin-pytest\" }"));
+        assert!(
+            !text.contains("builtin-pytest"),
+            "the bundled engine is implicit: {text}"
+        );
         assert!(text.contains("  - { id: \"tests\", kind: \"testCase\", path: \"tests\" }"));
 
         let parsed =
             parse_project_file(&text, Path::new("autotest.project.yaml")).expect("round trip");
-        assert_eq!(parsed.engine_id.as_deref(), Some("builtin-pytest"));
         assert_eq!(parsed.roots, roots);
+
+        // An explicit external override is still persisted for legacy setups.
+        let external = render_project_file(&roots, Some("acme-engine"));
+        assert!(external.contains("engine: { id: \"acme-engine\" }"));
+        let parsed = parse_project_file(&external, Path::new("autotest.project.yaml"))
+            .expect("external round trip");
+        assert_eq!(parsed.roots, roots, "engine metadata is ignored on read");
     }
 
     #[test]
@@ -723,18 +666,26 @@ mod tests {
         );
         assert_eq!(
             error_code(parse_project_file(
-                "schemaVersion: 2\nengine: { id: builtin-pytest, extra: 1 }\n",
-                Path::new("p.yaml")
-            )),
-            "E_PROJECT_INVALID"
-        );
-        assert_eq!(
-            error_code(parse_project_file(
                 "schemaVersion: 2\nroots:\n  - { id: tests, kind: testCase, path: tests, extra: 1 }\n",
                 Path::new("p.yaml")
             )),
             "E_PROJECT_INVALID"
         );
+    }
+
+    #[test]
+    fn ignores_legacy_engine_metadata() {
+        for engine in [
+            "engine: { id: builtin-pytest }",
+            "engine: { id: acme-engine }",
+            "engine: { id: builtin-pytest, extra: 1 }",
+            "engine: null",
+        ] {
+            let text = format!("schemaVersion: 2\n{engine}\n");
+            let file = parse_project_file(&text, Path::new("p.yaml"))
+                .unwrap_or_else(|error| panic!("{engine}: {error}"));
+            assert!(file.roots.is_empty(), "{engine}");
+        }
     }
 
     #[test]
@@ -837,7 +788,6 @@ mod tests {
         let loaded = load_project_file(&directory)
             .expect("load")
             .expect("present");
-        assert_eq!(loaded.engine_id.as_deref(), Some("builtin-pytest"));
         assert_eq!(loaded.roots.len(), 1);
         assert_eq!(loaded.root(), directory.as_path());
 

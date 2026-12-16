@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from autotest_core.workspace.index import UnitRecord, WorkspaceIndex
 
 
@@ -83,9 +84,141 @@ def test_data_projection_has_no_rows() -> None:
     index = WorkspaceIndex()
     index.replace_all("data", [data_unit()])
     group = index.projection("data")["units"][0]["payload"]["groups"][0]
-    assert group["id"] == "testdata/users.csv#create"
-    assert "rows" not in group
-    assert group["rowCount"] == 3
+    # The projection keeps what the page renders, not write-side metadata.
+    assert group == {
+        "name": "create",
+        "columns": [{"name": "role"}],
+        "rowCount": 3,
+        "labels": {"env": "beta"},
+        "bindings": [],
+    }
+    assert "id" not in group
+    assert "source" not in group
+    assert "issues" not in group
+    full = index.unit("file:testdata/users.csv")
+    assert full is not None
+    full_group = full.describe(slim=False)["payload"]["groups"][0]
+    assert full_group["id"] == "testdata/users.csv#create"
+    assert full_group["source"] == {
+        "uri": "file:testdata/users.csv",
+        "format": "csv",
+    }
+
+
+def test_data_projection_compacts_defaults_and_keeps_meaningful_fields() -> None:
+    index = WorkspaceIndex()
+    index.replace_all(
+        "data",
+        [
+            UnitRecord(
+                kind="data",
+                uri="file:testdata/users.csv",
+                version="v1",
+                inputs=("testdata/users.csv",),
+                payload={
+                    "groups": [
+                        {
+                            "id": "testdata/users.csv#empty",
+                            "name": "empty",
+                            "source": {
+                                "uri": "file:testdata/users.csv",
+                                "format": "csv",
+                            },
+                            "columns": [
+                                {
+                                    "name": "role",
+                                    "type": "string",
+                                    "secret": False,
+                                }
+                            ],
+                            "rowCount": 0,
+                            "labels": {},
+                            "issues": [],
+                            "desc": "",
+                            "form": "mapping",
+                            "bindings": [],
+                        },
+                        {
+                            "id": "testdata/users.csv#rich",
+                            "name": "rich",
+                            "source": {
+                                "uri": "file:testdata/users.csv",
+                                "format": "csv",
+                            },
+                            "columns": [
+                                {"name": "count", "type": "integer"},
+                                {"name": "token", "secret": True},
+                            ],
+                            "rowCount": 2,
+                            "labels": {"env": "beta"},
+                            "issues": [
+                                {
+                                    "code": "plaintext-secret",
+                                    "level": "warn",
+                                    "message": "明文凭据：token",
+                                }
+                            ],
+                            "desc": "创建用户",
+                            "form": "list",
+                            "bindings": [
+                                {
+                                    "testFile": "tests/test_user.py",
+                                    "className": "",
+                                    "testName": "test_plain",
+                                    "markerLine": 0,
+                                    "params": [],
+                                    "fixtures": [],
+                                },
+                                {
+                                    "testFile": "tests/test_user.py",
+                                    "className": "TestUser",
+                                    "testName": "test_create",
+                                    "markerLine": 12,
+                                    "params": ["count"],
+                                    "fixtures": ["client"],
+                                },
+                            ],
+                        },
+                    ]
+                },
+            )
+        ],
+    )
+    groups = index.projection("data")["units"][0]["payload"]["groups"]
+    assert groups[0] == {
+        "name": "empty",
+        "columns": [{"name": "role"}],
+        "bindings": [],
+    }
+    assert groups[1] == {
+        "name": "rich",
+        "columns": [
+            {"name": "count", "type": "integer"},
+            {"name": "token", "secret": True},
+        ],
+        "rowCount": 2,
+        "labels": {"env": "beta"},
+        "issues": [
+            {
+                "code": "plaintext-secret",
+                "level": "warn",
+                "message": "明文凭据：token",
+            }
+        ],
+        "desc": "创建用户",
+        "form": "list",
+        "bindings": [
+            {"testFile": "tests/test_user.py", "testName": "test_plain"},
+            {
+                "testFile": "tests/test_user.py",
+                "testName": "test_create",
+                "className": "TestUser",
+                "markerLine": 12,
+                "params": ["count"],
+                "fixtures": ["client"],
+            },
+        ],
+    }
 
 
 def test_per_file_apply_replaces_only_named_uri() -> None:

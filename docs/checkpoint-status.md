@@ -1,5 +1,10 @@
 # 检查点实施状态（滚动更新）
 
+> **历史记录（已不反映当前实现）**：本文记录的是 sidecar 仍是桌面端数据层的检查点
+> 时期，其中项目级引擎绑定、注册表、信任记录、descriptor 自动生成与 sidecar 打包
+> 均已被移除。当前桌面端由 Rust 宿主直接运行，不启动或打包 Python sidecar；现行
+> 架构见 [`host-architecture-v3.md`](host-architecture-v3.md)。保留本文仅用于追溯。
+>
 > 依据 `docs/engine-plugin-solution.md` v1.1。本文件只记录**已落地**与**待办**，
 > 详细契约见 `docs/sidecar-protocol.md`。
 
@@ -178,4 +183,3 @@ desktop  npm run build                               → ✓ built
 - 「引擎」视图：`EngineManagementPage`（侧栏可进）。
 - 「项目配置」视图：已替换为 `ProjectPage`（基于 `autotest.project.yaml`）。
 - 旧 `ProjectConfigPage` 仍在仓库中，仅被标题栏项目下拉的「添加项目」使用。
-

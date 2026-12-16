@@ -365,9 +365,10 @@ class RunServiceV2:
         return copied
 
     def _log(self, job: _Job, line: str) -> None:
-        # Log lines stay in the bounded tail read through ``run.status``; they
-        # are not forwarded as one Tauri event per line (the UI never subscribed
-        # and a chatty run flooded the event channel).
+        # Log lines stay in the bounded in-memory tail read through ``run.log``
+        # or an explicit ``run.status(includeTail=true)``; they are not forwarded
+        # as one Tauri event per line (the UI never subscribed and a chatty run
+        # flooded the event channel).
         job.logs.append(line)
 
     def cancel(self, run_id: str) -> dict[str, Any]:
@@ -388,29 +389,42 @@ class RunServiceV2:
         return {"runId": run_id, "state": "canceling", "status": "running"}
 
     # -- reads ------------------------------------------------------------
-    def status(self, run_id: str) -> dict[str, Any]:
+    def status(self, run_id: str, *, include_tail: bool = False) -> dict[str, Any]:
+        """Run state; the diagnostic log tail is opt-in.
+
+        Normal status polling only needs state/counts. ``include_tail=True``
+        restores the older shape with ``logTail`` (and ``logLines`` for a
+        running or ledger-backed run) and reads the persisted log only then.
+        """
         with self._lock:
             job = self._jobs.get(run_id)
         if job is not None and job.state == "running":
-            return {
+            payload: dict[str, Any] = {
                 "runId": run_id,
                 "state": "running",
                 "status": "running",
                 "startedAt": job.started_at,
-                "logTail": list(job.logs)[-80:],
-                "logLines": len(job.logs),
             }
+            if include_tail:
+                payload["logTail"] = list(job.logs)[-80:]
+                payload["logLines"] = len(job.logs)
+            return payload
         if job is not None and job.run is not None:
-            return {**_ui(job.run), "logTail": list(job.logs)[-80:]}
+            payload = _ui(job.run)
+            if include_tail:
+                payload["logTail"] = list(job.logs)[-80:]
+            return payload
         if job is not None and job.state == "failed":
-            return {
+            payload = {
                 "runId": run_id,
                 "state": "failed",
                 "status": "failed",
                 "startedAt": job.started_at,
                 "message": job.error,
-                "logTail": list(job.logs)[-80:],
             }
+            if include_tail:
+                payload["logTail"] = list(job.logs)[-80:]
+            return payload
         record = self.ledger.find(run_id)
         if record is None:
             raise RpcError(
@@ -418,16 +432,17 @@ class RunServiceV2:
                 "RUN_NOT_FOUND",
                 {"code": "E_RUN_NOT_FOUND", "id": run_id},
             )
+        payload = _ui(record)
+        if not include_tail:
+            return payload
         engine_id = str((record.get("engine") or {}).get("id") or "")
         text = (
             self.ledger.read_log(engine_id, run_id) if engine_id else None
         ) or ""
         lines = text.splitlines()
-        return {
-            **_ui(record),
-            "logTail": lines[-80:],
-            "logLines": len(lines),
-        }
+        payload["logTail"] = lines[-80:]
+        payload["logLines"] = len(lines)
+        return payload
 
     def recent(self, limit: int = 20) -> dict[str, Any]:
         engine_id = self._engine_id()

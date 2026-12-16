@@ -3,7 +3,7 @@
 > ⚠️ **历史文档（v1）**：本文描述的是已删除的 v1 数据层（`semantic.*` 投影、
 > `E_NOT_READY` 轮询、`services/semantic/`、`engine/scripts/semantic_worker.py` 与
 > `semantic.cases/data/git/runs`）。这些方法、错误码、目录与事件都**不再存在**，
-> 勿按本文实现客户端。**现行契约见 [`docs/sidecar-protocol.md`](sidecar-protocol.md) §4.3**：
+> 勿按本文实现客户端。**现行契约见 [`docs/host-architecture-v3.md`](host-architecture-v3.md)**：
 > `workspace.open` 发布事实、`workspace.get` 读瘦投影、`workspace.data.rows` 懒加载行、
 > `workspace.delta` 比版本。
 
@@ -254,7 +254,7 @@ desktop/src/features/workspace
 - **pytest 收集是首次成本**：要拿到 allure label、skipif 求值、参数化实例和 `yaml_data` 绑定，必须让 pytest 导入测试模块。磁盘缓存把「第二次启动」变成 ~0.15s（1000 文件约 0.5s），但首次运行、改 conftest/公共模块、按 `Ctrl+Shift+R` 仍要付 1–3s；真实项目 import 更重时更长。
 - **Git 状态仍是每次全量**：历史已按 HEAD 缓存，但 `git status`/`ls-tree`/`ls-files` 每次仍要跑；列表只需要 `head`，把 `history` 改成详情页按需 `git.fileHistory` 可再省投影体积。
 - **cases 文件级索引**：磁盘缓存命中后仍是整文件 unit；更大规模可做「文件索引 + 按需收集」。
-- **data 投影仍随 group 数线性**：rows 已移出，但每个 group 仍带 `labels / fields / bindings / issues`（2000 组约 1.1MB，2 万组约 7.7MB）。`labels` 是随行数增长的那一项，下一步可改成「行加载后再算 / 紧凑编码」。
+- **data 投影仍随 group 数线性，但默认值和写侧字段已去掉（v2 当前实现）**：v1 记录的「`labels` 随行数增长」已不适用于 v2——schema 的 `labels` 只有环境标签 `env`（`data-group.schema.json`），不再逐行下发。v2 瘦投影的 group 只保留 `name / columns / rowCount / labels / issues / desc / form / bindings`：`id/source` 走 `workspace.unit`，默认值省略，`columns` 只剩 `{name}` 及非默认 `type`/`secret:true`，`bindings` 省略空的可选字段。2000 组、每组 5 个字符串字段的合成投影从 1,107,792 字节降到 490,902 字节（约 -56%）；宿主另按 revision 缓存完整投影为共享 `Arc`，重复 `workspace.get` 不再重建/深拷贝。
 - **单文件改动已按文件增量**：data 投影按 YAML 文件切片，每个切片版本 = 数据单元 + `group-meta` 版本 + 引用它的 cases 单元版本。改一个 YAML 只重建该切片（1 万文件约 33ms，未变的切片按引用复用），推送只发该文件（约 1KB）。`group-meta` 或某个测试文件的绑定变了会让相关切片失效；`group-meta` 是全局输入，改它仍会重建所有切片（频率低）。
 - **数据页静态校验已从渲染期移走**：issues 在 sidecar 随切片算好并按切片缓存，前端不再遍历行；草稿仍在本地算。
 - **两棵结构树都已虚拟化**：`flattenDataTree` / `flattenCaseTree` 把「展开状态下可见的行」压平（`全部数据` / `全部用例`、目录、文件都是一种行），组件只挂视口 + overscan 的行，上下用占位高度撑开；方向键 / Home / End 按行号移动、滚动后再聚焦，不依赖目标行已在 DOM 里；从用例页跳转过来时会自动把目标文件滚进视口。1 万个文件全部展开时：渲染行 10021 → 17，DOM 节点 20 万 → 356；用例模块树 10005 行 / 18 万节点 → 17 行 / 326 节点。虚拟滚动的纯逻辑（`rowWindow` / `nextRowIndex`）抽在 `src/lib/row-window.ts`，两棵树共用并有单测。

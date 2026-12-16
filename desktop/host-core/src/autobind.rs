@@ -1,8 +1,9 @@
-//! Minimal pytest project auto-binding.
+//! Minimal pytest project evidence scan.
 //!
-//! Used only when a directory has no descriptor and no saved configuration:
-//! walk a bounded tree for pytest evidence, derive a `testCase` root (plus a
-//! conventional `testData` root), and let `HostProject` bind the bundled engine.
+//! Used only when neither the app-data configuration nor the descriptor has
+//! roots: walk a bounded tree for pytest evidence, derive a `testCase` root
+//! (plus a conventional `testData` root). The bundled engine itself is implicit
+//! and is never written into the project.
 
 use std::collections::BTreeSet;
 use std::path::Path;

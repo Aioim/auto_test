@@ -213,12 +213,17 @@ fn imports_a_results_directory_into_the_ledger() {
     let index = Ledger::new(&app_data, "run-demo").index(50, None);
     assert_eq!(index["index"]["runs"].as_array().map(Vec::len), Some(1));
     assert_eq!(index["index"]["runs"][0]["label"], "nightly");
-    let status = run_status(&app_data, "run-demo", run_id).expect("status");
+    let status = run_status(&app_data, "run-demo", run_id, false).expect("status");
     assert_eq!(status["status"], "passed");
+    assert!(status.get("logTail").is_none());
+    assert!(status.get("logLines").is_none());
+    let status = run_status(&app_data, "run-demo", run_id, true).expect("status with tail");
     assert_eq!(status["logTail"], json!([]));
+    assert_eq!(status["logLines"], 0);
     let log = run_log(&app_data, "run-demo", run_id).expect("log");
     assert_eq!(log["text"], "");
     assert_eq!(log["lines"], 0);
+    assert!(log.get("chars").is_none());
     let attachment =
         run_attachment(&app_data, "run-demo", run_id, "results/junit.xml").expect("attachment");
     assert_eq!(attachment["mime"], "text/xml");
@@ -366,6 +371,117 @@ authoring:
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(windows)]
+#[test]
+fn job_object_terminates_descendants_without_taskkill() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let base = temp_dir("job");
+    let marker = base.join("survivor.txt");
+    let child_script = base.join("child.py");
+    let root_script = base.join("root.py");
+    std::fs::write(
+        &child_script,
+        "import pathlib, sys, time\ntime.sleep(1.5)\npathlib.Path(sys.argv[1]).write_text('alive')\n",
+    )
+    .expect("child script");
+    std::fs::write(
+        &root_script,
+        "import subprocess, sys, time\nsubprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\nprint('spawned', flush=True)\ntime.sleep(30)\n",
+    )
+    .expect("root script");
+    let mut child = Command::new("python")
+        .arg("-u")
+        .arg(&root_script)
+        .arg(&child_script)
+        .arg(&marker)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("python");
+    let Some(job) = ProcessJob::attach(&child) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("Windows job object could not be attached");
+    };
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("spawned line");
+    assert_eq!(line.trim(), "spawned");
+    assert!(job.terminate(), "terminate job");
+    let _ = child.wait();
+    drop(job);
+    std::thread::sleep(Duration::from_millis(2000));
+    assert!(
+        !marker.exists(),
+        "a descendant survived the job termination"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn wake_keeps_cancel_and_finish_signals_until_the_worker_reads_them() {
+    let wake = Wake::new();
+    let seen = wake.revision();
+    wake.cancel();
+    assert!(wake.is_cancelled());
+    assert_ne!(wake.wait_change(seen, None), seen);
+
+    let seen = wake.revision();
+    // Deliberately set before waiting: the revision check must make the
+    // notification sticky, just like a notification that arrives during wait.
+    wake.finish();
+    assert!(wake.is_finished());
+    let woken = wake.wait_change(seen, None);
+    assert_ne!(woken, seen);
+    assert_eq!(
+        wake.wait_change(woken, Some(Instant::now() + Duration::from_millis(1))),
+        woken
+    );
+}
+
+#[test]
+fn wake_releases_a_blocked_worker_as_soon_as_finish_arrives() {
+    let wake = Wake::new();
+    let seen = wake.revision();
+    let signal = wake.clone();
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        signal.finish();
+    });
+    let woken = wake.wait_change(seen, Some(Instant::now() + Duration::from_secs(2)));
+    sender.join().expect("sender");
+    assert_ne!(woken, seen);
+    assert!(wake.is_finished());
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn process_handle_terminates_after_child_moves_to_a_waiter() {
+    use std::process::{Command, Stdio};
+
+    let Ok(mut child) = Command::new("python")
+        .args(["-c", "import time; time.sleep(30)"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        eprintln!("skip: python unavailable");
+        return;
+    };
+    let handle = ProcessHandle::from_child(&child).expect("process handle");
+    assert!(
+        handle.terminate(),
+        "terminate through the duplicated handle"
+    );
+    let status = child.wait().expect("wait after termination");
+    assert!(!status.success(), "terminated child must not succeed");
+}
+
 fn live_manifest(script: &str) -> EngineManifest {
     let text = format!(
         r#"schemaVersion: 2
@@ -395,7 +511,7 @@ authoring:
 
 fn wait_for(service: &RunService, run_id: &str) -> Value {
     for _ in 0..200 {
-        let status = service.status(run_id).expect("status");
+        let status = service.status(run_id, true).expect("status");
         if status["state"] != json!("running") {
             return status;
         }
@@ -449,9 +565,14 @@ fn starts_a_command_and_writes_a_live_run() {
     assert_eq!(status["cases"][0]["key"], "pkg.user#TestLive");
     let tail = status["logTail"].as_array().expect("log tail");
     assert!(tail.iter().any(|line| line == "hello from run"));
+    let status = service.status(run_id, false).expect("status without tail");
+    assert_eq!(status["state"], "succeeded");
+    assert!(status.get("logTail").is_none());
+    assert!(status.get("logLines").is_none());
     let log = service.log(run_id);
     assert!(log["text"].as_str().unwrap().contains("hello from run"));
     assert_eq!(log["lines"], 1);
+    assert!(log.get("chars").is_none());
     let index = Ledger::new(&base.join("appdata"), "run-demo").index(50, None);
     assert_eq!(index["index"]["runs"].as_array().map(Vec::len), Some(1));
     let events = events.lock().unwrap();
@@ -476,6 +597,10 @@ fn a_second_start_is_busy_and_cancel_stops_the_run() {
     );
     let started = service.start(&json!({})).expect("start");
     let run_id = started["runId"].as_str().expect("run id");
+    let plain = service.status(run_id, false).expect("plain status");
+    assert_eq!(plain["state"], "running");
+    assert!(plain.get("logTail").is_none());
+    assert!(plain.get("logLines").is_none());
     let busy = service.start(&json!({})).expect_err("busy");
     assert_eq!(busy.code, "E_RUN_BUSY");
     std::thread::sleep(Duration::from_millis(300));
@@ -483,6 +608,33 @@ fn a_second_start_is_busy_and_cancel_stops_the_run() {
     assert_eq!(canceled["state"], "canceling");
     let status = wait_for(&service, run_id);
     assert_eq!(status["state"], "canceled", "{status}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn command_timeout_terminates_the_waited_child() {
+    let base = temp_dir("timeout");
+    let project = base.join("project");
+    std::fs::create_dir_all(&project).expect("project");
+    let script = "      import time\n      time.sleep(30)";
+    let service = RunService::new(
+        project,
+        base.join("appdata"),
+        live_manifest(script),
+        "python".into(),
+        Vec::new(),
+        None,
+        None,
+    );
+    let started = service.start(&json!({ "timeoutSec": 1 })).expect("start");
+    let run_id = started["runId"].as_str().expect("run id");
+    let at = Instant::now();
+    let status = wait_for(&service, run_id);
+    assert_eq!(status["state"], "canceled", "{status}");
+    assert!(
+        at.elapsed() < Duration::from_secs(8),
+        "timeout took too long"
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 

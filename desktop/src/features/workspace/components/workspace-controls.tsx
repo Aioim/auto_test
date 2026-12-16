@@ -17,7 +17,7 @@ export type WorkspaceRefreshButtonProps = {
 }
 
 const HINTS: Record<WorkspaceErrorCode, string> = {
-  E_NO_PROVIDER: "需要 Tauri 窗口 + autotest-core sidecar",
+  E_NO_PROVIDER: "需要 Tauri 窗口；浏览器预览没有宿主通道",
   E_IO: "检查 engine/.venv、目录读权限或文件是否被占用",
   E_PARSE: "先修掉对应文件的语法错误再重试",
   E_SCHEMA: "数据形状与页面不兼容，需同步更新两侧",
@@ -34,7 +34,7 @@ const HINTS: Record<WorkspaceErrorCode, string> = {
   E_RESULTS: "结果文件无法解析；确认格式与清单声明一致",
   E_WORKSPACE_CLOSED: "工作区已关闭，重新打开后会恢复",
   E_PROJECT_NOT_FOUND: "项目目录不存在，检查项目配置里的根路径",
-  E_PROJECT_INVALID: "项目根不是目录，或 engineRoot 非法",
+  E_PROJECT_INVALID: "项目根不是目录，或引擎路径非法",
   E_ENGINE_NOT_FOUND: "项目里没有可用的引擎",
   E_ENGINE_SCHEMA: "引擎清单不合法，修好后再打开项目",
   E_ENGINE_PATH: "引擎包路径非法",
@@ -42,7 +42,6 @@ const HINTS: Record<WorkspaceErrorCode, string> = {
   E_ENGINE_UNAVAILABLE: "引擎已安装但当前不可用",
   E_ENGINE_TIMEOUT: "分析超时；缩小范围或提升引擎超时上限",
   E_ENGINE_CRASH: "引擎进程异常退出；详见引擎日志",
-  E_UNTRUSTED: "引擎未受信任：重启应用（或重新打开项目）后才能分析/运行/编辑",
   E_TOOLCHAIN: "运行环境不完整：检查解释器与依赖",
   E_READONLY: "该路径只读（引擎包或缓存目录）",
   E_NOT_AUTHORABLE: "该根不允许写入：只有 authoring 声明的根可编辑",

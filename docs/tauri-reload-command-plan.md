@@ -2,7 +2,7 @@
 
 > **历史方案，已被 [workspace-data-layer.md](workspace-data-layer.md) 取代。**
 > 当前实现删除了 Rust `reload_snapshot`、`snapshot.rs` / `snapshot.toml` 与一次性导出脚本，
-> 数据由 sidecar 的文件服务、监听与语义 provider 提供。保留本文用于追溯设计取舍。
+> 数据由宿主的文件服务、监听与语义 provider 提供。保留本文用于追溯设计取舍。
 >
 > 配套文档：[case-data-reload-design.md](case-data-reload-design.md)
 > 目标：为用例管理页 / 测试数据页提供「重新加载」的数据通道

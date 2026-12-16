@@ -13,7 +13,7 @@ import type { CaseGateActionKind, CaseGateNotice } from "../lib/case-empty"
 
 export type CasesGateProps = {
   notice: CaseGateNotice
-  mode: "pending" | "failed" | "untrusted" | "no-engine" | "no-cases"
+  mode: "pending" | "failed" | "no-engine" | "no-cases"
   onRetry?: () => void
   onOpenProjects?: () => void
 }
@@ -37,7 +37,6 @@ export function CasesGate({
     (action) => HANDLERS[action.kind] && handlers[action.kind]
   )
   const failed = mode === "failed"
-  const warn = mode === "untrusted"
 
   return (
     <div
@@ -52,24 +51,11 @@ export function CasesGate({
         />
       ) : failed ? (
         <TriangleAlertIcon className="size-5 text-destructive" aria-hidden="true" />
-      ) : warn ? (
-        <TriangleAlertIcon
-          className="size-5 text-amber-600 dark:text-amber-400"
-          aria-hidden="true"
-        />
       ) : (
         <InfoIcon className="size-5 text-muted-foreground/70" aria-hidden="true" />
       )}
       <strong className="font-medium text-foreground/80">{notice.title}</strong>
       <span className="max-w-[54ch]">{notice.body}</span>
-      {notice.path ? (
-        <code
-          className="max-w-full truncate rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground/80"
-          title={notice.path}
-        >
-          {notice.path}
-        </code>
-      ) : null}
       {notice.note ? (
         <span className="max-w-[54ch] text-muted-foreground/70">{notice.note}</span>
       ) : null}

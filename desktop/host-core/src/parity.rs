@@ -1,11 +1,10 @@
 //! Parity test: the Rust host must answer `fs.*` / `git.status` exactly like the
 //! Python sidecar for the same project.
 //!
-//! This is the gate before `AUTOTEST_HOST_FS` can default to on. It runs the
-//! real `python -m autotest_core` against a temporary project, then opens the
-//! same project through [`HostProject`] and compares the fields the WebView
-//! consumes (paths, text, versions, EOL, listing, git entries, write results and
-//! conflict details).
+//! It runs the real `python -m autotest_core` against a temporary project, then
+//! opens the same project through [`HostProject`] and compares the fields the
+//! WebView consumes (paths, text, versions, EOL, listing, git entries, write
+//! results and conflict details).
 //!
 //! Skipped (with a printed reason) when Python, the sidecar package, or the
 //! bundled engine checkout is unavailable.
@@ -17,6 +16,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use super::edit::EditBackups;
+use super::manifest::load_manifest;
+use super::paths::{simplify_path, PathPolicy};
 use super::project::{write_project_file, ProjectRoot};
 use super::state::HostProject;
 use super::workspace::Workspace;
@@ -176,6 +178,11 @@ fn setup_project(base: &Path) -> (PathBuf, PathBuf) {
     let app_data = base.join("appdata");
     std::fs::create_dir_all(project.join("tests").join("sub")).expect("tests dir");
     std::fs::create_dir_all(project.join("test_data")).expect("data dir");
+    // The sidecar reference still auto-binds the bundled engine from pytest
+    // evidence (the Rust host now treats the bundled engine as implicit once
+    // roots are configured). Give the fixture that evidence so both hosts
+    // resolve the same engine for the fs/git parity assertions.
+    std::fs::write(project.join("pytest.ini"), "[pytest]\n").expect("pytest.ini");
 
     std::fs::write(
         project.join("tests").join("a.py"),
@@ -421,16 +428,11 @@ fn host_matches_the_sidecar_for_fs_and_git() {
     let (project, app_data) = setup_project(&base.path);
     let mut sidecar = Sidecar::spawn(&python, &app_data);
 
-    // `project.open` seeds the bundled engine's registry + trust record, which
-    // the host then reads from the same app-data directory.
+    // `project.open` runs the sidecar reference; the host opens the same
+    // project with its implicit bundled engine (no trust record needed).
     sidecar.result("project.open", json!({ "path": project.to_string_lossy() }));
 
     let host = HostProject::open(&project, &app_data, &[engine_dir()]).expect("host open");
-    assert!(
-        host.trust.ok,
-        "host must see the bundled trust record: {:?}",
-        host.trust
-    );
     assert_eq!(
         host.engine.as_ref().map(|engine| engine.id.as_str()),
         Some("builtin-pytest")
@@ -724,29 +726,47 @@ fn host_matches_the_sidecar_for_workspace_projections() {
     sidecar.result("project.open", json!({ "path": project.to_string_lossy() }));
 
     let py_open = sidecar.result("workspace.open", json!({}));
-    let py_cases = sidecar.result("workspace.get", json!({ "kind": "cases" }));
-    let py_data = sidecar.result("workspace.get", json!({ "kind": "data" }));
+    let mut py_cases = sidecar.result("workspace.get", json!({ "kind": "cases" }));
+    let mut py_data = sidecar.result("workspace.get", json!({ "kind": "data" }));
     let py_unit = sidecar.result("workspace.unit", json!({ "uri": "file:pkg/user_test.go" }));
     let py_status = sidecar.result("workspace.status", json!({}));
 
-    let host_project =
-        Arc::new(HostProject::open(&project, &app_data, &[]).expect("host open with fake engine"));
-    assert!(host_project.trust.ok, "host must see the trust record");
-    assert_eq!(
-        host_project
-            .engine
-            .as_ref()
-            .map(|engine| engine.id.as_str()),
-        Some("fake-conformance")
-    );
+    // The product no longer binds engines from the project descriptor. Build
+    // the host project explicitly with the fake engine so the workspace
+    // projections and adapter protocol remain comparable with the sidecar
+    // reference, which still has project-level engine binding.
+    let root = simplify_path(project.canonicalize().expect("canonical project"));
+    let file = super::project::load_project_file(&root)
+        .expect("load descriptor")
+        .expect("descriptor");
+    let fake_manifest = load_manifest(&engine).expect("fake manifest");
+    let kinds = fake_manifest.authoring_kinds();
+    let kind_refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
+    let policy = PathPolicy::build(&root, Some(fake_manifest.root()), &file.roots, &kind_refs)
+        .expect("fake policy");
+    let host_project = Arc::new(HostProject {
+        root: root.clone(),
+        file,
+        engine: Some(fake_manifest),
+        policy,
+        app_data: app_data.clone(),
+        backups: EditBackups::new(&root),
+    });
     let workspace = Arc::new(Workspace::new(host_project, None));
     workspace.start_watching();
     let host_open = workspace.open();
-    let host_cases = workspace.get("cases", None).expect("host cases");
-    let host_data = workspace.get("data", None).expect("host data");
+    let mut host_cases = (*workspace.get("cases", None).expect("host cases")).clone();
+    let mut host_data = (*workspace.get("data", None).expect("host data")).clone();
     let host_unit = workspace.unit("file:pkg/user_test.go").expect("host unit");
     let host_status = workspace.status();
 
+    // The reference side still marks projections with a per-engine trust flag;
+    // the product trusts the bundled engine implicitly and does not carry it.
+    for projection in [&mut py_cases, &mut host_cases, &mut py_data, &mut host_data] {
+        if let Some(object) = projection.as_object_mut() {
+            object.remove("trusted");
+        }
+    }
     // The projections are the WebView contract: they must match byte for byte.
     assert_eq!(py_cases, host_cases, "cases projection");
     assert_eq!(py_data, host_data, "data projection");
@@ -777,22 +797,81 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         object.remove("openedAt");
     }
     for project in [&mut py_project, &mut host_project] {
+        if let Some(object) = project.as_object_mut() {
+            // Warnings on the reference side are trust-related; the product no
+            // longer has trust state and omits the field.
+            object.remove("warnings");
+            // These are derived from the engine object and each root's
+            // writable flag; the host only sends the authoritative fields.
+            object.remove("healthy");
+            object.remove("engineRoot");
+            object.remove("writableRoots");
+        }
         if let Some(git) = project.get_mut("git").and_then(Value::as_object_mut) {
             git.remove("generatedAt");
         }
+        // The reference side still reports per-engine trust; the product
+        // relies on the bundled engine being app code and carries no trust.
+        if let Some(engine) = project.get_mut("engine").and_then(Value::as_object_mut) {
+            engine.remove("trusted");
+            // The host now folds the complete engine facts into
+            // ProjectSummary.engine and dropped project.info.engine. The
+            // reference still splits the lean summary from the complete
+            // top-level engine, so compare the shared summary fields here and
+            // the complete facts below.
+            engine.remove("runnable");
+            engine.remove("editable");
+            engine.remove("capabilities");
+        }
+        strip_descriptor_engine(project);
     }
     assert_eq!(py_project, host_project, "project.info.project");
-    for key in ["config", "engine", "registry"] {
-        assert_eq!(py_info[key], host_info[key], "project.info.{key}");
+    let mut py_config = py_info["config"].clone();
+    let mut host_config = host_info["config"].clone();
+    for config in [&mut py_config, &mut host_config] {
+        if let Some(object) = config.as_object_mut() {
+            // The reference side still records engineId; the product no longer
+            // has a project-level engine, so that field is not part of the
+            // shared contract anymore.
+            object.remove("engineId");
+        }
     }
-    assert_eq!(
-        sidecar.result(
-            "project.validate",
-            json!({ "path": project.to_string_lossy() })
-        ),
-        workspace.validate_project(),
-        "project.validate"
+    assert_eq!(py_config, host_config, "project.info.config");
+    let mut py_engine = py_info["engine"].clone();
+    let mut host_engine = host_info["project"]["engine"].clone();
+    for engine in [&mut py_engine, &mut host_engine] {
+        if let Some(object) = engine.as_object_mut() {
+            object.remove("source");
+            object.remove("trusted");
+        }
+    }
+    assert_eq!(py_engine, host_engine, "project.info.project.engine");
+    assert!(
+        host_info.get("engine").is_none(),
+        "project.info.engine is folded into project.engine"
     );
+    assert!(
+        host_info.get("registry").is_none(),
+        "the product has no engine registry"
+    );
+    let mut py_validate = sidecar.result(
+        "project.validate",
+        json!({ "path": project.to_string_lossy() }),
+    );
+    let mut host_validate = workspace.validate_project();
+    for validation in [&mut py_validate, &mut host_validate] {
+        if let Some(object) = validation.as_object_mut() {
+            // These were trust-era / duplicated engine fields; the product no
+            // longer returns them from validation.
+            object.remove("engine");
+            object.remove("warnings");
+            // The host always reported this legacy field as null and never
+            // consumed it. The reference side still shapes a v1 summary in it.
+            object.remove("projectFile");
+        }
+        strip_descriptor_engine(validation);
+    }
+    assert_eq!(py_validate, host_validate, "project.validate");
     assert_eq!(
         sidecar.result(
             "project.python.detect",
@@ -801,17 +880,21 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         workspace.detect_python(),
         "project.python.detect"
     );
+    // The reference side still resolves an engine by id and reports engine
+    // packages with their trust state; the product scans with the resolved
+    // engine's language patterns only and never binds/reports engine packages.
+    let mut py_scan = sidecar.result(
+        "project.scan",
+        json!({ "path": project.to_string_lossy(), "engineId": "fake-conformance" }),
+    );
+    if let Some(object) = py_scan.as_object_mut() {
+        object.remove("engineId");
+        object.remove("engines");
+    }
+    let scan_engine = load_manifest(&engine).expect("fake manifest for scan");
     assert_eq!(
-        sidecar.result(
-            "project.scan",
-            json!({ "path": project.to_string_lossy(), "engineId": "fake-conformance" })
-        ),
-        crate::scan::scan_project(
-            &project,
-            Some("fake-conformance"),
-            &workspace.project().app_data
-        )
-        .expect("host scan"),
+        py_scan,
+        crate::scan::scan_project(&project, Some(&scan_engine)),
         "project.scan"
     );
     let mut py_draft = sidecar.result(
@@ -858,6 +941,11 @@ fn host_matches_the_sidecar_for_workspace_projections() {
     assert_eq!(py_open["roots"], host_open["roots"]);
     assert_eq!(py_open["engine"]["id"], host_open["engine"]["id"]);
     assert_eq!(py_open["engine"]["profile"], host_open["engine"]["profile"]);
+    assert_eq!(py_open["engine"]["root"], host_open["engine"]["root"]);
+    assert!(
+        host_open.get("engineRoot").is_none(),
+        "workspace.open keeps the engine root only under engine"
+    );
 
     assert_eq!(py_status["available"], host_status["available"]);
     assert_eq!(py_status["counts"], host_status["counts"]);
@@ -924,11 +1012,14 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         "version",
         "engine",
         "executionMode",
-        "trust",
         "diagnostics",
     ] {
         assert_eq!(py_status[key], host_status[key], "status.{key}");
     }
+    assert!(
+        host_status.get("trust").is_none(),
+        "the product carries no engine trust state"
+    );
     assert_eq!(
         py_status["watch"]["watching"], host_status["watch"]["watching"],
         "status.watch.watching"
@@ -966,13 +1057,29 @@ fn host_matches_the_sidecar_for_workspace_projections() {
     let py_run_id = py_imported["id"].as_str().expect("python run id");
     let mut py_status = sidecar.result("run.status", json!({ "runId": py_run_id }));
     py_status["runId"] = json!("RUN");
-    let mut host_status = crate::run::run_status(&host_app_data, "fake-conformance", host_run_id)
-        .expect("host run status");
+    let mut host_status =
+        crate::run::run_status(&host_app_data, "fake-conformance", host_run_id, false)
+            .expect("host run status");
     host_status["runId"] = json!("RUN");
     assert_eq!(
         without_volatile(&py_status),
         without_volatile(&host_status),
         "run.status"
+    );
+    // The log tail remains available only on explicit request.
+    let mut py_status_tail = sidecar.result(
+        "run.status",
+        json!({ "runId": py_run_id, "includeTail": true }),
+    );
+    py_status_tail["runId"] = json!("RUN");
+    let mut host_status_tail =
+        crate::run::run_status(&host_app_data, "fake-conformance", host_run_id, true)
+            .expect("host run status with tail");
+    host_status_tail["runId"] = json!("RUN");
+    assert_eq!(
+        without_volatile(&py_status_tail),
+        without_volatile(&host_status_tail),
+        "run.status includeTail"
     );
     let mut py_log = sidecar.result("run.log", json!({ "runId": py_run_id }));
     py_log["runId"] = json!("RUN");
@@ -1028,7 +1135,9 @@ fn host_matches_the_sidecar_for_workspace_projections() {
     let host_live_id = host_start["runId"].as_str().expect("host live run id");
     let mut host_live = Value::Null;
     for _ in 0..200 {
-        let status = service.status(host_live_id).expect("host live status");
+        let status = service
+            .status(host_live_id, false)
+            .expect("host live status");
         if status["state"] != json!("running") {
             host_live = status;
             break;
@@ -1061,11 +1170,7 @@ fn host_matches_the_sidecar_for_workspace_projections() {
         json!({ "engineId": "fake-conformance", "roots": roots_value }),
     );
     let host_config = workspace
-        .save_project_config(
-            Some("fake-conformance"),
-            roots_value.as_array().expect("roots"),
-            None,
-        )
+        .save_project_config(roots_value.as_array().expect("roots"), None)
         .expect("host config set");
     assert_eq!(
         normalized_config(&py_config),
@@ -1084,10 +1189,22 @@ fn host_matches_the_sidecar_for_workspace_projections() {
             // A failed sidecar state write is environment noise; the project
             // facts are what this comparison pins.
             object.remove("warnings");
+            object.remove("healthy");
+            object.remove("engineRoot");
+            object.remove("writableRoots");
             if let Some(git) = object.get_mut("git").and_then(Value::as_object_mut) {
                 git.remove("generatedAt");
             }
+            if let Some(engine) = object.get_mut("engine").and_then(Value::as_object_mut) {
+                engine.remove("trusted");
+                // The host exposes the complete engine facts in the summary;
+                // the reference keeps only the lean subset at this position.
+                engine.remove("runnable");
+                engine.remove("editable");
+                engine.remove("capabilities");
+            }
         }
+        strip_descriptor_engine(summary);
     }
     assert_eq!(py_summary, host_summary, "project.open.project");
 
@@ -1148,9 +1265,21 @@ fn normalized_config(value: &Value) -> Value {
     let mut value = value.clone();
     if let Some(object) = value.as_object_mut() {
         object.remove("updatedAt");
+        object.remove("engineId");
         if let Some(config) = object.get_mut("config").and_then(Value::as_object_mut) {
             config.remove("updatedAt");
+            config.remove("engineId");
         }
     }
     value
+}
+
+/// The reference side still writes legacy engine metadata into descriptor
+/// summaries. The product ignores it, so drop it before comparing.
+fn strip_descriptor_engine(value: &mut Value) {
+    for key in ["projectFile", "projectFileV2"] {
+        if let Some(file) = value.get_mut(key).and_then(Value::as_object_mut) {
+            file.remove("engine");
+        }
+    }
 }

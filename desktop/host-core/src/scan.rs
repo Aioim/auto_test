@@ -1,38 +1,31 @@
 //! Read-only directory scan for the「添加项目」dialog.
 //!
-//! Mirrors the sidecar's `services/scan.py`: the dialog runs **before** a project
-//! exists, so it reads directory entries only — it never writes and never
-//! decides the configuration. Suggestions are evidence-backed candidates the
-//! user still has to accept:
+//! Mirrors the sidecar's `services/scan.py` suggestions (minus engine package
+//! resolution/reporting, which the product does not have): the dialog runs
+//! **before** a project exists, so it reads directory entries only — it never
+//! writes and never decides the configuration. Suggestions are evidence-backed
+//! candidates the user still has to accept:
 //!
 //! * a directory becomes a candidate because of the files inside it (test
 //!   patterns, data extensions, repo markers), and the reason is returned with
 //!   the suggestion so the UI can show why;
 //! * bounded: depth, directory count and entry budget are capped, and the usual
 //!   dependency/build caches are skipped, so a monorepo cannot stall the dialog;
-//! * patterns come from the bound engine when one is selected
+//! * patterns come from the engine the caller resolved
 //!   (`language.testPatterns` / `language.dataPatterns`), otherwise from a
 //!   generic multi-language fallback list — nothing is hard-coded to `tests/`;
 //! * Page Object directories are the exception the user explicitly asked for:
 //!   `page` / `pages` are returned as the separate `pages` suggestion kind, and
 //!   the dialog decides whether to save them as `code` roots;
-//! * an engine package may live *inside* the project (a checked-out engine repo,
-//!   a vendored `engine/`, a CI copy). Its directory is recognised by
-//!   `autotest.engine.yaml`, reported as `engines` and never counted as project
-//!   content: the engine's own tests and fixtures are not the project's roots.
-//!
-//! Engine pattern selection and the local-engine trust decoration are the
-//! project layer's job (`project.scan` in the sidecar): this module only echoes
-//! `engineId` and never checks trust.
+//! * scanning never resolves, binds or trusts an engine package, and it never
+//!   writes anything.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-use super::error::HostError;
-use super::manifest::{load_manifest, EngineManifest, MANIFEST_FILE};
-use super::paths::canonicalize_lenient;
+use super::manifest::{EngineManifest, MANIFEST_FILE};
 use super::plan::glob_match;
 
 pub const MAX_DEPTH: usize = 3;
@@ -78,7 +71,7 @@ pub const DATA_IGNORE: [&str; 13] = [
     "Cargo.lock",
     "poetry.lock",
     "Pipfile.lock",
-    // 引擎/项目清单是元数据：引擎项目里它不会被当成测试数据。
+    // 清单文件是元数据，不会被当成测试数据。
     MANIFEST_FILE,
     "autotest.project.yaml",
 ];
@@ -199,63 +192,6 @@ pub struct DirRecord {
     pub git: bool,
     pub sample_test: Option<String>,
     pub sample_data: Option<String>,
-}
-
-/// Engine package facts for one directory (`engines` entries).
-type EngineInfo = Map<String, Value>;
-
-/// Describe `directory` as an engine package root, if it is one.
-///
-/// The marker is the manifest itself: an engine directory is recognised by
-/// `autotest.engine.yaml` and not by its name (`engine` / `vendor` / `ci` are
-/// all equally possible). A broken manifest still marks an engine: reporting it
-/// with `error` is better than counting its files as project content.
-fn engine_info(directory: &Path) -> Option<EngineInfo> {
-    if !directory.join(MANIFEST_FILE).is_file() {
-        return None;
-    }
-    let mut info = Map::new();
-    info.insert("id".into(), Value::Null);
-    info.insert("name".into(), Value::Null);
-    info.insert("version".into(), Value::Null);
-    info.insert("kind".into(), Value::Null);
-    match load_manifest(directory) {
-        Ok(manifest) => {
-            info.insert("id".into(), json!(manifest.id));
-            info.insert("name".into(), json!(manifest.name));
-            info.insert("version".into(), json!(manifest.version));
-            info.insert("kind".into(), json!(manifest.kind));
-        }
-        Err(_) => {
-            info.insert("error".into(), json!("引擎清单无法读取"));
-        }
-    }
-    Some(info)
-}
-
-fn engine_entry(relative: &str, info: EngineInfo) -> Value {
-    let mut entry = Map::new();
-    entry.insert("path".into(), json!(relative));
-    entry.extend(info);
-    Value::Object(entry)
-}
-
-/// Child directory names of `directory`, sorted (Python's `_child_dirs`).
-fn child_dirs(directory: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
-    };
-    let mut names = Vec::new();
-    for entry in entries.flatten() {
-        match entry.file_type() {
-            Ok(file_type) if file_type.is_dir() => {
-                names.push(entry.file_name().to_string_lossy().into_owned());
-            }
-            _ => continue,
-        }
-    }
-    names.sort();
-    names
 }
 
 /// Count the files in one directory (not recursive) and keep one sample.
@@ -614,42 +550,17 @@ fn candidates(records: &[DirRecord], kind: Kind, limit: usize) -> Vec<Value> {
 
 /// Scan `root` (depth ≤ 3) and return per-kind suggestions.
 ///
-/// `test_patterns` / `data_patterns` are the bound engine's
-/// `language.testPatterns` / `language.dataPatterns` when one is selected, and
-/// [`GENERIC_TEST_PATTERNS`] / [`GENERIC_DATA_PATTERNS`] otherwise. `engine_id`
-/// is echoed only: trust and engine resolution belong to the project layer.
-///
-/// Python's `scan_tree` never emits `warnings` (the `project.scan` wrapper adds
-/// them when engine resolution fails), so this output has no `warnings` key.
-pub fn scan_tree(
-    root: &Path,
-    test_patterns: &[String],
-    data_patterns: &[String],
-    engine_id: Option<&str>,
-) -> Value {
+/// `test_patterns` / `data_patterns` are the engine's `language.testPatterns` /
+/// `language.dataPatterns`; callers fall back to [`GENERIC_TEST_PATTERNS`] /
+/// [`GENERIC_DATA_PATTERNS`] when no engine is available.
+pub fn scan_tree(root: &Path, test_patterns: &[String], data_patterns: &[String]) -> Value {
     let mut records: Vec<DirRecord> = Vec::new();
-    let mut engines: Vec<Value> = Vec::new();
-    // 项目根本身是引擎包（引擎仓库）时，里面再出现的清单是分析器/子包，
-    // 不是另一个可绑定引擎：只跳过，不列进 engines。
-    let root_is_engine = engine_info(root).is_some();
     let mut queue: VecDeque<(PathBuf, String, usize)> = VecDeque::new();
     queue.push_back((root.to_path_buf(), ".".to_string(), 0));
     let mut entries_seen = 0usize;
     let mut truncated = false;
 
     while let Some((current, relative, depth)) = queue.pop_front() {
-        if let Some(info) = engine_info(&current) {
-            if relative == "." {
-                engines.push(engine_entry(".", info));
-            } else {
-                // 项目里的引擎包（engine/、vendor/engine、CI 副本…）不是项目
-                // 内容：它的 tests/ 和 test_data/ 属于引擎自己，不能当候选。
-                if !root_is_engine {
-                    engines.push(engine_entry(&relative, info));
-                }
-                continue;
-            }
-        }
         let (record, children) = describe_dir(&current, &relative, test_patterns, data_patterns);
         entries_seen += record.files + children.len();
         records.push(record);
@@ -680,135 +591,24 @@ pub fn scan_tree(
         "pages": candidates(&records, Kind::Page, 8),
         "code": candidates(&records, Kind::Code, 8),
     });
-    engines.sort_by(|left, right| {
-        let left_path = left.get("path").and_then(Value::as_str).unwrap_or_default();
-        let right_path = right
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        (left_path != ".")
-            .cmp(&(right_path != "."))
-            .then_with(|| left_path.cmp(right_path))
-    });
     json!({
         "schemaVersion": 2,
         "path": root.to_string_lossy(),
-        "engineId": engine_id,
         "scanned": records.len(),
         "truncated": truncated,
         "suggestions": suggestions,
-        "engines": engines,
         // Framework evidence for the opener (and for the dialog's explanation).
         "pytest": detect_pytest(root, &records),
     })
 }
 
-/// Locate an engine package inside `root` by its manifest id.
+/// `project.scan`: use the resolved engine's pattern set (or the generic
+/// fallback) to suggest roots.
 ///
-/// A project may ship its own engine (`engine/` next to the app code, a
-/// vendored copy, a CI checkout). Binding it must not require a global registry
-/// entry, so the project opener falls back to this bounded, read-only search.
-/// Engine internals are not searched further.
-pub fn find_project_engine(root: &Path, engine_id: &str) -> Option<Value> {
-    let absolute = if root.is_absolute() {
-        root.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|directory| directory.join(root))
-            .unwrap_or_else(|_| root.to_path_buf())
-    };
-    let base = canonicalize_lenient(&absolute).unwrap_or(absolute);
-    let mut queue: VecDeque<(PathBuf, String, usize)> = VecDeque::new();
-    queue.push_back((base, ".".to_string(), 0));
-    let mut visited = 0usize;
-    while let Some((current, relative, depth)) = queue.pop_front() {
-        visited += 1;
-        if visited > MAX_DIRS {
-            return None;
-        }
-        if let Some(info) = engine_info(&current) {
-            if info.get("id").and_then(Value::as_str) == Some(engine_id) {
-                let mut entry = Map::new();
-                entry.insert("path".into(), json!(relative));
-                entry.insert("directory".into(), json!(current.to_string_lossy()));
-                entry.extend(info);
-                return Some(Value::Object(entry));
-            }
-            if relative != "." {
-                continue;
-            }
-        }
-        if depth >= MAX_DEPTH {
-            continue;
-        }
-        for name in child_dirs(&current) {
-            if skip_dir(&name) {
-                continue;
-            }
-            queue.push_back((
-                current.join(&name),
-                relative_child(&relative, &name),
-                depth + 1,
-            ));
-        }
-    }
-    None
-}
-
-/// `project.scan`: resolve the engine's pattern set, scan, and decorate
-/// project-local engines with their trust state.
-pub fn scan_project(
-    root: &Path,
-    engine_id: Option<&str>,
-    app_data: &Path,
-) -> Result<Value, HostError> {
-    let mut warnings: Vec<String> = Vec::new();
-    let mut manifest: Option<EngineManifest> = None;
-    if let Some(engine_id) = engine_id.filter(|value| !value.trim().is_empty()) {
-        let local = root.join(crate::manifest::MANIFEST_FILE);
-        if local.is_file() {
-            match crate::manifest::load_manifest(&local) {
-                Ok(loaded) if loaded.id == engine_id => manifest = Some(loaded),
-                Ok(loaded) => warnings.push(format!(
-                    "引擎清单 id={} 与项目声明 {engine_id} 不一致",
-                    loaded.id
-                )),
-                Err(error) => warnings.push(format!("引擎清单无法加载：{}", error.message)),
-            }
-        }
-        if manifest.is_none() {
-            match crate::registry::Registry::new(app_data).load_engine(engine_id) {
-                Ok(loaded) => manifest = Some(loaded),
-                Err(_) => {
-                    if let Some(found) = find_project_engine(root, engine_id) {
-                        if let Some(directory) = found.get("directory").and_then(Value::as_str) {
-                            match crate::manifest::load_manifest(Path::new(directory)) {
-                                Ok(loaded) if loaded.id == engine_id => {
-                                    warnings.push(format!(
-                                        "引擎来自项目目录内的 {}（不是注册表安装）",
-                                        found
-                                            .get("path")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or_default()
-                                    ));
-                                    manifest = Some(loaded);
-                                }
-                                Ok(loaded) => warnings.push(format!(
-                                    "引擎清单 id={} 与项目声明 {engine_id} 不一致",
-                                    loaded.id
-                                )),
-                                Err(error) => warnings
-                                    .push(format!("项目内的引擎清单无法加载：{}", error.message)),
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+/// Scanning never resolves or binds an engine, never reads the registry or
+/// trust store, and never writes anything.
+pub fn scan_project(root: &Path, manifest: Option<&EngineManifest>) -> Value {
     let test_patterns: Vec<String> = manifest
-        .as_ref()
         .map(|manifest| manifest.language.test_patterns.clone())
         .filter(|patterns| !patterns.is_empty())
         .unwrap_or_else(|| {
@@ -818,7 +618,6 @@ pub fn scan_project(
                 .collect()
         });
     let data_patterns: Vec<String> = manifest
-        .as_ref()
         .map(|manifest| manifest.language.data_patterns.clone())
         .filter(|patterns| !patterns.is_empty())
         .unwrap_or_else(|| {
@@ -827,66 +626,13 @@ pub fn scan_project(
                 .map(|p| p.to_string())
                 .collect()
         });
-    let mut result = scan_tree(
-        root,
-        &test_patterns,
-        &data_patterns,
-        manifest.as_ref().map(|manifest| manifest.id.as_str()),
-    );
-
-    if let Some(engines) = result.get_mut("engines").and_then(Value::as_array_mut) {
-        let trust = crate::trust::EngineTrust::new(app_data);
-        for engine in engines.iter_mut() {
-            let Some(id) = engine.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(path) = engine.get("path").and_then(Value::as_str) else {
-                continue;
-            };
-            if engine.get("error").is_some() {
-                continue;
-            }
-            let Ok(loaded) = crate::manifest::load_manifest(&root.join(path)) else {
-                continue;
-            };
-            let scope = if loaded.kind == "project" {
-                crate::trust::TrustScope::Project
-            } else {
-                crate::trust::TrustScope::Installed
-            };
-            let _ = id;
-            engine["trusted"] = serde_json::json!(trust.check(&loaded, scope).ok);
-        }
-    }
-    if !warnings.is_empty() {
-        result["warnings"] = serde_json::json!(warnings);
-    }
-    Ok(result)
+    scan_tree(root, &test_patterns, &data_patterns)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
-
-    const ENGINE_WITH_PATTERNS: &str = r#"schemaVersion: 2
-id: "custom-patterns"
-name: "Custom patterns"
-version: "1.0.0"
-kind: "project"
-protocol: "2.1"
-language:
-  id: "python"
-  extensions: [".py"]
-  testPatterns: ["**/check_*.py"]
-  dataPatterns: ["**/*.yml"]
-runtime: { kind: "python" }
-authoring:
-  roots:
-    - { rootKind: "testCase" }
-    - { rootKind: "testData" }
-  validate: { level: "syntax" }
-"#;
 
     struct TempDir {
         path: PathBuf,
@@ -932,7 +678,6 @@ authoring:
             root,
             &patterns(&GENERIC_TEST_PATTERNS),
             &patterns(&GENERIC_DATA_PATTERNS),
-            None,
         )
     }
 
@@ -1018,7 +763,7 @@ authoring:
     }
 
     #[test]
-    fn the_small_fixture_matches_the_python_scan_json() {
+    fn the_small_fixture_matches_the_expected_scan_json() {
         let temp = TempDir::new("small");
         let root = temp.path().join("small");
         build_small(&root);
@@ -1027,11 +772,11 @@ authoring:
         normalize_root(&mut actual, &root.to_string_lossy());
 
         // Reference generated with desktop/sidecar/autotest_core/services/scan.py
-        // (`scan_tree(root)`) on this Windows checkout; `path` normalized.
+        // (`scan_tree(root)`) on this Windows checkout; `path` normalized, and
+        // the reference-only `engineId` / `engines` keys dropped.
         let expected = json!({
             "schemaVersion": 2,
             "path": "<root>",
-            "engineId": null,
             "scanned": 4,
             "truncated": false,
             "suggestions": {
@@ -1044,7 +789,6 @@ authoring:
                 "pages": [],
                 "code": []
             },
-            "engines": [],
             "pytest": {
                 "detected": true,
                 "confidence": "high",
@@ -1057,7 +801,7 @@ authoring:
     }
 
     #[test]
-    fn the_build_tree_fixture_matches_the_python_scan_json() {
+    fn the_build_tree_fixture_matches_the_expected_scan_json() {
         let temp = TempDir::new("build-tree");
         let root = temp.path().join("build_tree");
         build_tree(&root);
@@ -1068,7 +812,6 @@ authoring:
         let expected = json!({
             "schemaVersion": 2,
             "path": "<root>",
-            "engineId": null,
             "scanned": 10,
             "truncated": false,
             "suggestions": {
@@ -1087,7 +830,6 @@ authoring:
                     { "path": "services/api", "files": 1, "reason": "pyproject.toml" }
                 ]
             },
-            "engines": [],
             "pytest": {
                 "detected": true,
                 "confidence": "high",
@@ -1108,7 +850,6 @@ authoring:
         let result = scan(&root);
 
         assert!(result["scanned"].as_u64().unwrap_or(0) > 0);
-        assert_eq!(result["engineId"], Value::Null);
         // tests/ has test_login.py + conftest.py; tests/api has test_users.py.
         assert_eq!(
             paths(&result["suggestions"], "testCase")
@@ -1239,7 +980,7 @@ authoring:
     }
 
     #[test]
-    fn scan_uses_the_selected_engine_patterns() {
+    fn scan_uses_the_engine_language_patterns() {
         let temp = TempDir::new("patterns");
         let root = temp.path().join("workspace");
         build_tree(&root);
@@ -1255,10 +996,8 @@ authoring:
             &root,
             &patterns(&["**/check_*.py"]),
             &patterns(&["**/*.yml"]),
-            Some("custom-patterns"),
         );
 
-        assert_eq!(result["engineId"], json!("custom-patterns"));
         // Generic patterns would have found tests/, but the engine's patterns win.
         assert_eq!(
             paths(&result["suggestions"], "testCase").first(),
@@ -1282,86 +1021,6 @@ authoring:
         assert_eq!(
             GENERIC_DATA_PATTERNS,
             ["*.yaml", "*.yml", "*.json", "*.csv"]
-        );
-    }
-
-    #[test]
-    fn scan_skips_and_reports_engines_inside_the_project() {
-        let temp = TempDir::new("nested-engine");
-        let root = temp.path().join("workspace");
-        write_file(&root, "tests/test_app.py", "");
-        write_file(&root, "test_data/app.yaml", "a: 1\n");
-        write_file(&root, "engine/autotest.engine.yaml", ENGINE_WITH_PATTERNS);
-        write_file(&root, "engine/tests/test_engine.py", "");
-        write_file(&root, "engine/test_data/engine.yaml", "b: 2\n");
-
-        let result = scan(&root);
-
-        let engines = result["engines"].as_array().expect("engines");
-        assert_eq!(engines.len(), 1);
-        assert_eq!(engines[0]["path"], json!("engine"));
-        assert_eq!(engines[0]["id"], json!("custom-patterns"));
-        for kind in ["testCase", "testData", "code"] {
-            for path in paths(&result["suggestions"], kind) {
-                assert!(!path.starts_with("engine"), "{kind}: {path}");
-            }
-        }
-        assert_eq!(
-            paths(&result["suggestions"], "testCase"),
-            vec!["tests".to_string()]
-        );
-    }
-
-    #[test]
-    fn scan_keeps_the_root_when_the_project_itself_is_an_engine() {
-        let temp = TempDir::new("engine-root");
-        let root = temp.path().join("engine-project");
-        write_file(&root, "autotest.engine.yaml", ENGINE_WITH_PATTERNS);
-        write_file(&root, "tests/test_login.py", "");
-        write_file(&root, "data/login.yml", "a: 1\n");
-        // 引擎仓库里自带的分析器清单：跳过内容，但不当成另一个可绑定引擎。
-        write_file(
-            &root,
-            "analyzer/autotest.engine.yaml",
-            &ENGINE_WITH_PATTERNS.replace("\"custom-patterns\"", "\"python-ast\""),
-        );
-        write_file(&root, "analyzer/tests/test_analyzer.py", "");
-
-        let result = scan(&root);
-
-        let engines = result["engines"].as_array().expect("engines");
-        assert_eq!(engines.len(), 1);
-        assert_eq!(engines[0]["path"], json!("."));
-        assert_eq!(
-            paths(&result["suggestions"], "testCase").first(),
-            Some(&"tests".to_string())
-        );
-        assert!(paths(&result["suggestions"], "testData").contains(&"data".to_string()));
-        // 引擎清单本身是元数据，不能因为它是 .yaml 就变成「测试数据」。
-        assert!(!paths(&result["suggestions"], "testData").contains(&".".to_string()));
-        assert!(!paths(&result["suggestions"], "testCase")
-            .iter()
-            .any(|path| path.starts_with("analyzer")));
-    }
-
-    #[test]
-    fn a_broken_manifest_marks_an_engine_without_counting_it() {
-        let temp = TempDir::new("broken-engine");
-        let root = temp.path().join("workspace");
-        write_file(&root, "tests/test_app.py", "");
-        write_file(&root, "engine/autotest.engine.yaml", "not: [valid");
-        write_file(&root, "engine/tests/test_engine.py", "");
-
-        let result = scan(&root);
-
-        let engines = result["engines"].as_array().expect("engines");
-        assert_eq!(engines.len(), 1);
-        assert_eq!(engines[0]["path"], json!("engine"));
-        assert_eq!(engines[0]["id"], Value::Null);
-        assert_eq!(engines[0]["error"], json!("引擎清单无法读取"));
-        assert_eq!(
-            paths(&result["suggestions"], "testCase"),
-            vec!["tests".to_string()]
         );
     }
 
@@ -1559,8 +1218,6 @@ authoring:
         let code_reason = code["reason"].as_str().unwrap_or_default();
         assert!(code_reason.contains("package.json"));
         assert!(code_reason.contains("pyproject.toml"));
-        // 引擎清单存在但坏了：报告 error，不把引擎内容当项目内容。
-        assert_eq!(result["engines"][0]["error"], json!("引擎清单无法读取"));
     }
 
     #[test]
@@ -1661,74 +1318,5 @@ authoring:
         let result = scan(&file);
         assert_eq!(result["scanned"], json!(1));
         assert_eq!(result["suggestions"]["code"], json!([]));
-    }
-
-    #[test]
-    fn find_project_engine_finds_a_vendored_engine() {
-        let temp = TempDir::new("find-vendored");
-        let root = temp.path().join("workspace");
-        write_file(&root, "tests/test_app.py", "");
-        write_file(
-            &root,
-            "tools/engine/autotest.engine.yaml",
-            &ENGINE_WITH_PATTERNS.replace("\"custom-patterns\"", "\"vendored\""),
-        );
-        write_file(
-            &root,
-            "tools/engine/nested/autotest.engine.yaml",
-            &ENGINE_WITH_PATTERNS.replace("\"custom-patterns\"", "\"inner\""),
-        );
-
-        let found = find_project_engine(&root, "vendored").expect("vendored engine");
-        assert_eq!(found["path"], json!("tools/engine"));
-        assert_eq!(found["id"], json!("vendored"));
-        assert_eq!(found["name"], json!("Custom patterns"));
-        assert_eq!(found["version"], json!("1.0.0"));
-        assert_eq!(found["kind"], json!("project"));
-        let directory = found["directory"].as_str().expect("directory");
-        let expected = canonicalize_lenient(&root.join("tools").join("engine")).expect("canonical");
-        assert_eq!(directory, expected.to_string_lossy());
-
-        // Engine internals are not searched further.
-        assert!(find_project_engine(&root, "inner").is_none());
-        assert!(find_project_engine(&root, "missing").is_none());
-    }
-
-    #[test]
-    fn find_project_engine_matches_the_project_root() {
-        let temp = TempDir::new("find-root");
-        let root = temp.path().join("self-engine");
-        write_file(&root, "autotest.engine.yaml", ENGINE_WITH_PATTERNS);
-        write_file(&root, "tests/test_a.py", "");
-
-        let found = find_project_engine(&root, "custom-patterns").expect("root engine");
-        assert_eq!(found["path"], json!("."));
-        assert_eq!(found["id"], json!("custom-patterns"));
-        let directory = found["directory"].as_str().expect("directory");
-        let expected = canonicalize_lenient(&root).expect("canonical");
-        assert_eq!(directory, expected.to_string_lossy());
-    }
-
-    #[test]
-    fn find_project_engine_is_bounded_and_ignores_broken_manifests() {
-        let temp = TempDir::new("find-bounds");
-        let root = temp.path().join("workspace");
-        write_file(
-            &root,
-            "a/b/c/autotest.engine.yaml",
-            &ENGINE_WITH_PATTERNS.replace("\"custom-patterns\"", "\"shallow\""),
-        );
-        write_file(
-            &root,
-            "a/b/c/d/autotest.engine.yaml",
-            &ENGINE_WITH_PATTERNS.replace("\"custom-patterns\"", "\"too-deep\""),
-        );
-
-        assert!(find_project_engine(&root, "shallow").is_some());
-        assert!(find_project_engine(&root, "too-deep").is_none());
-
-        let broken = temp.path().join("broken");
-        write_file(&broken, "engine/autotest.engine.yaml", "not: [valid");
-        assert!(find_project_engine(&broken, "anything").is_none());
     }
 }

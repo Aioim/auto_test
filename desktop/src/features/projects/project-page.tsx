@@ -1,8 +1,8 @@
 /**
- * 项目配置页：当前项目「绑定了什么、能读写哪里、哪里有问题」。
+ * 项目配置页：当前项目「用什么运行环境、能读写哪里、哪里有问题」。
  *
- * 页面维护**项目配置**（引擎 + 根，存在应用数据目录）；项目里的
- * `.autotest/autotest.project.yaml` 是它的生成物，只由 sidecar 生成、页面不手写。
+ * 页面维护**项目配置**（根 + 解释器，存在应用数据目录）；项目里的
+ * 配置只保存在应用数据目录；项目目录里不再生成描述文件。
  * 读取 `project.info`、体检 `project.validate`、保存配置 `project.config.set`。
  *
  * 加载失败时保留上一次成功的内容（与工作区数据层同一原则）：切页、重新读取
@@ -31,7 +31,6 @@ import {
 } from "@/features/workspace/client"
 import { useWorkspaceState } from "@/features/workspace/store"
 
-import { EngineBindingCard } from "./components/engine-binding-card"
 import { ProjectConfigCard, type ConfigSaveResult } from "./components/project-config-card"
 import { ProjectIdentityCard } from "./components/project-identity-card"
 import {
@@ -41,11 +40,12 @@ import {
 } from "./components/project-empty-state"
 import { RecentProjectsCard } from "./components/recent-projects-card"
 import { RootListCard } from "./components/root-list-card"
+import { RuntimeCard } from "./components/runtime-card"
 import { ValidationCard } from "./components/validation-card"
 import {
-  engineBindingState,
   formatOpenedAt,
   normalizeChecks,
+  runtimeState,
   summarizeChecks,
   type ProjectCheck,
 } from "./lib/project-view"
@@ -58,8 +58,8 @@ export type ProjectPageProps = {
   /** 切换 / 重新打开项目；由 App 统一执行，保证外壳与页面同源。 */
   onSelectProject?: (path: string, name: string) => void
   /**
-   * 强制重新打开当前项目（重新读项目文件）。与 `onSelectProject` 的区别是
-   * 不做「当前项目就只刷新工作区」的短路——生成项目文件后必须走这条。
+   * 强制重新打开当前项目（重新读取配置）。与 `onSelectProject` 的区别是
+   * 不做「当前项目就只刷新工作区」的短路——保存配置后必须走这条。
    */
   onReopenProject?: (path: string) => Promise<void>
 }
@@ -167,7 +167,7 @@ export function ProjectPage({
   }, [load, loadRecent, workspace.workspaceId])
 
   const project = info?.project ?? null
-  const binding = engineBindingState(project)
+  const runtime = runtimeState(project)
 
   const copy = React.useCallback((text: string, note: string) => {
     void copyText(text).then((ok) => {
@@ -179,7 +179,7 @@ export function ProjectPage({
   const reopen = React.useCallback(async () => {
     if (!project) return
     if (!onReopenProject) {
-      // 没有外壳回调时退化为「原地重读」，至少刷新项目文件与体检结果。
+      // 没有外壳回调时退化为「原地重读」，至少刷新配置与体检结果。
       setRefreshing(true)
       await load("refresh")
       loadRecent()
@@ -250,9 +250,7 @@ export function ProjectPage({
         }
         setConfigResult({
           tone: "ok",
-          text: reopened
-            ? `已保存配置并重新打开项目（生成 ${result.relative}）`
-            : `已保存配置并生成 ${result.relative}`,
+          text: reopened ? "已保存配置并重新打开项目" : "已保存配置",
           detail: `${result.roots.length} 个根 · ${
             result.python
               ? `Python ${result.python.split(/[\\/]/).pop()}`
@@ -318,7 +316,7 @@ export function ProjectPage({
           </code>
         ) : null}
         {/*
-         * 没有 sidecar 通道时，「体检 / 重新读取」必然失败，干脆不显示：
+         * 没有宿主通道时，「体检 / 重新读取」必然失败，干脆不显示：
          * 留给用户一个点了就报错的按钮，比没有按钮更糟。
          */}
         {phase !== "unsupported" ? (
@@ -329,7 +327,7 @@ export function ProjectPage({
               variant="outline"
               disabled={!project || validating}
               onClick={() => void runValidate()}
-              title="逐项检查项目文件、引擎、工具链、根与 Git（只读，会探测工具链）"
+              title="逐项检查引擎、解释器、工具链、根、旧项目文件与 Git（只读，会探测工具链）"
             >
               {validating ? (
                 <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />
@@ -344,7 +342,7 @@ export function ProjectPage({
               variant="outline"
               disabled={!project || refreshing}
               onClick={() => void reopen()}
-              title="重新读取项目文件、引擎绑定与根"
+              title="重新读取根、解释器与运行环境"
             >
               <RefreshCwIcon
                 className={refreshing ? "size-3.5 animate-spin" : "size-3.5"}
@@ -391,9 +389,9 @@ export function ProjectPage({
 
             <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
               <div className="min-w-0 space-y-3">
-                <EngineBindingCard
-                  binding={binding}
-                  engine={info?.engine ?? null}
+                <RuntimeCard
+                  state={runtime}
+                  engine={project.engine}
                   python={project.python}
                 />
                 <RootListCard

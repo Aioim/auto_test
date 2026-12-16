@@ -1,8 +1,12 @@
 //! Project configuration store (`<appData>/projects.json`).
 //!
-//! A project configuration is "which engine + which roots" for one machine,
-//! keyed by the normalized absolute project root. The descriptor inside the
-//! project (`.autotest/autotest.project.yaml`) is a generated artifact of it.
+//! A project configuration is "which roots + which interpreter" for one
+//! machine, keyed by the normalized absolute project root. The engine is an
+//! app-level capability (the bundled pytest engine), not project metadata;
+//! legacy `engineId` entries are ignored on read and dropped on the next save.
+//! The descriptor inside the project (`.autotest/autotest.project.yaml`) is a
+//! legacy artifact: it can seed roots on first open, but the product no longer
+//! generates it for the bundled engine.
 //! Mirrors the sidecar's `project/config.py`: atomic writes, corrupt files
 //! become a `warning` instead of failing the open, and a saved interpreter
 //! that is a Python object repr is dropped on load.
@@ -22,7 +26,6 @@ pub const SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone)]
 pub struct ProjectConfig {
     pub root: PathBuf,
-    pub engine_id: Option<String>,
     pub roots: Vec<ProjectRoot>,
     pub updated_at: String,
     pub python: Option<String>,
@@ -32,7 +35,6 @@ impl ProjectConfig {
     pub fn describe(&self) -> Value {
         json!({
             "root": self.root.to_string_lossy(),
-            "engineId": self.engine_id,
             "python": self.python,
             "roots": self.roots.iter().map(describe_root).collect::<Vec<_>>(),
             "updatedAt": self.updated_at,
@@ -158,7 +160,6 @@ impl ProjectConfigStore {
     pub fn set(
         &mut self,
         root: &Path,
-        engine_id: Option<String>,
         roots: Vec<ProjectRoot>,
         python: PythonChoice,
         updated_at: Option<String>,
@@ -173,7 +174,6 @@ impl ProjectConfigStore {
         };
         let config = ProjectConfig {
             root: canonicalize_lenient(root).unwrap_or_else(|_| root.to_path_buf()),
-            engine_id: engine_id.filter(|id| !id.is_empty()),
             roots,
             python,
             updated_at: updated_at.unwrap_or_else(now_iso8601_ms),
@@ -224,11 +224,6 @@ fn parse_entry(raw: &Value) -> Option<ProjectConfig> {
     if root.is_empty() {
         return None;
     }
-    let engine_id = object
-        .get("engineId")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string);
     let roots = object
         .get("roots")
         .and_then(Value::as_array)
@@ -259,7 +254,6 @@ fn parse_entry(raw: &Value) -> Option<ProjectConfig> {
         .to_string();
     Some(ProjectConfig {
         root: PathBuf::from(root),
-        engine_id,
         roots,
         updated_at,
         python,
@@ -297,22 +291,53 @@ mod tests {
         let mut store = ProjectConfigStore::new(&base);
         let config = store.set(
             &project,
-            Some("builtin-pytest".into()),
             roots(),
             PythonChoice(Some(Some("C:/Python/python.exe".into()))),
             None,
         );
-        assert_eq!(config.engine_id.as_deref(), Some("builtin-pytest"));
         assert!(store.path().is_file());
         let loaded = ProjectConfigStore::new(&base);
         let found = loaded.get(&project).expect("found");
-        assert_eq!(found.engine_id.as_deref(), Some("builtin-pytest"));
         assert_eq!(found.python.as_deref(), Some("C:/Python/python.exe"));
         assert_eq!(found.roots[0].id, "tests");
         let mut store = loaded;
         assert!(store.remove(&project));
         assert!(store.get(&project).is_none());
         assert!(ProjectConfigStore::new(&base).get(&project).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn legacy_engine_ids_are_dropped_on_load_and_save() {
+        let base = temp_dir("builtin");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        let mut store = ProjectConfigStore::new(&base);
+        store.set(&project, roots(), PythonChoice(None), None);
+        let path = store.path();
+        let mut raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("store")).expect("json");
+        let key = raw["projects"]
+            .as_object()
+            .expect("projects")
+            .keys()
+            .next()
+            .cloned()
+            .expect("entry");
+        raw["projects"]
+            .get_mut(&key)
+            .and_then(Value::as_object_mut)
+            .expect("entry")
+            .insert("engineId".into(), json!("builtin-pytest"));
+        std::fs::write(&path, raw.to_string()).expect("legacy store");
+        let loaded = ProjectConfigStore::new(&base);
+        assert_eq!(loaded.get(&project).expect("found").roots.len(), 1);
+        let mut store = loaded;
+        let config = store.set(&project, roots(), PythonChoice(None), None);
+        assert_eq!(config.roots.len(), 1);
+        let text = std::fs::read_to_string(store.path()).expect("store text");
+        assert!(!text.contains("engineId"), "{text}");
+        assert!(!text.contains("builtin-pytest"), "{text}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -334,7 +359,6 @@ mod tests {
         let mut store = ProjectConfigStore::new(&base);
         store.set(
             &project,
-            None,
             roots(),
             PythonChoice(Some(Some("<object object at 0x1>".into()))),
             None,
@@ -354,14 +378,13 @@ mod tests {
         let mut store = ProjectConfigStore::new(&base);
         store.set(
             &project,
-            None,
             roots(),
             PythonChoice(Some(Some("C:/a/python.exe".into()))),
             None,
         );
-        let kept = store.set(&project, None, roots(), PythonChoice(None), None);
+        let kept = store.set(&project, roots(), PythonChoice(None), None);
         assert_eq!(kept.python.as_deref(), Some("C:/a/python.exe"));
-        let cleared = store.set(&project, None, roots(), PythonChoice(Some(None)), None);
+        let cleared = store.set(&project, roots(), PythonChoice(Some(None)), None);
         assert!(cleared.python.is_none());
         let _ = std::fs::remove_dir_all(&base);
     }

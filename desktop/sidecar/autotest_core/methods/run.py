@@ -34,9 +34,18 @@ def register(registry: Registry) -> None:
 
     registry.method(
         "run.status",
-        summary="查询一次运行的状态与日志尾部",
+        summary="查询一次运行的状态（日志尾部默认不下发）",
         positional=("runId",),
-        params=(ParamDoc("runId", "string", True, "run.start 返回的 id"),),
+        params=(
+            ParamDoc("runId", "string", True, "run.start 返回的 id"),
+            ParamDoc(
+                "includeTail",
+                "boolean",
+                False,
+                "同时返回最近 80 行日志与 logLines（默认 false，不读取日志）",
+                False,
+            ),
+        ),
     )(_status)
 
     registry.method(
@@ -105,7 +114,9 @@ def _start(context: Any, params: Params) -> dict[str, Any]:
 def _status(context: Any, params: Params) -> dict[str, Any]:
     run_id = params.as_str("runId", required=True)
     assert run_id is not None
-    return context.runs_v2.status(run_id)
+    return context.runs_v2.status(
+        run_id, include_tail=bool(params.as_bool("includeTail", default=False))
+    )
 
 
 def _cancel(context: Any, params: Params) -> dict[str, Any]:
@@ -156,7 +167,6 @@ def _log(context: Any, params: Params) -> dict[str, Any]:
         "text": text,
         "path": record.get("log"),
         "lines": len(text.splitlines()),
-        "chars": len(text),
     }
 
 

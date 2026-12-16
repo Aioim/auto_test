@@ -182,7 +182,7 @@ pub fn run() {
                 logging::log(level, target, message);
             }));
             // 打包后没有控制台：日志必须在窗口出现之前就落盘，否则第一次启动
-            // 失败（sidecar 起不来、Python 缺失）不会留下任何证据。
+            // 失败（宿主初始化失败、Python 缺失）不会留下任何证据。
             match app.path().app_log_dir() {
                 Ok(directory) => {
                     if let Err(error) = logging::init(&directory) {

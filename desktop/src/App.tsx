@@ -2,13 +2,10 @@ import * as React from "react"
 import { toast as sonnerToast } from "sonner"
 import { isTauri } from "@tauri-apps/api/core"
 
-import CaseManagementPage from "@/features/cases/case-management-page"
-import DataCatalogPage from "@/features/catalog/catalog-page"
 import { flushAllEditors } from "@/features/editing/lib/flush-registry"
-import { ProjectPage } from "@/features/projects/project-page"
 import { OpenProjectDialog } from "@/features/projects/components/open-project-dialog"
 import type { AddProjectInput } from "@/features/projects/components/open-project-dialog"
-import RunCenterPage from "@/features/runs/run-center-page"
+import { sameProjectRoot } from "@/features/projects/lib/project-view"
 import { useRecentProjects } from "@/features/workspace/use-recent-projects"
 import {
   openProject,
@@ -38,6 +35,39 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 
 type View = ShellView
 
+/**
+ * 四个页面按入口拆成独立 chunk：冷启动首包只含外壳、主题和共享 store。
+ * 页面仍同时常驻挂载（加载完成后用 hidden 切换），所以切换不会丢筛选、草稿或详情。
+ */
+const loadCaseManagementPage = () =>
+  import("@/features/cases/case-management-page")
+const loadDataCatalogPage = () => import("@/features/catalog/catalog-page")
+const loadRunCenterPage = () => import("@/features/runs/run-center-page")
+const loadProjectPage = () =>
+  import("@/features/projects/project-page").then((module) => ({
+    default: module.ProjectPage,
+  }))
+
+const CaseManagementPage = React.lazy(loadCaseManagementPage)
+const DataCatalogPage = React.lazy(loadDataCatalogPage)
+const RunCenterPage = React.lazy(loadRunCenterPage)
+const ProjectPage = React.lazy(loadProjectPage)
+
+const PAGE_LOADERS: Record<View, () => Promise<unknown>> = {
+  cases: loadCaseManagementPage,
+  catalog: loadDataCatalogPage,
+  projects: loadProjectPage,
+  runs: loadRunCenterPage,
+}
+
+function PageLoading() {
+  return (
+    <div className="flex h-full min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">
+      正在加载页面…
+    </div>
+  )
+}
+
 /** 项目配置页与运行中心没有 AI 面板；标题栏入口仍显示，但置灰不可用。 */
 const AI_PANEL_ID: Record<View, string | null> = {
   cases: "case-ai-panel",
@@ -55,8 +85,13 @@ const AI_PANEL_ID: Record<View, string | null> = {
 export default function App() {
   // 默认进入测试数据页；四个页面常驻挂载，返回时筛选、详情与配置都还在。
   const [view, setView] = React.useState<View>("catalog")
-  // 当前项目来自 sidecar 状态；项目配置（引擎 + 根）存在应用数据目录，
-  // 项目里的 .autotest/autotest.project.yaml 是它的生成物。
+  // Start the active page's chunk while the host opens/analyzes the workspace;
+  // a load failure is surfaced by the lazy boundary when the page renders.
+  React.useEffect(() => {
+    void PAGE_LOADERS[view]().catch(() => {})
+  }, [view])
+  // 当前项目来自宿主会话状态；项目配置（根 + 解释器）存在应用数据目录，
+  // 项目目录里不再生成描述文件；旧文件仅作兼容读取。
   // 解构成普通值：hook 每次渲染返回新对象，直接读 `recentProjects.current`
   // 会让 effect / callback 的依赖数组失真。
   const {
@@ -112,7 +147,7 @@ export default function App() {
     else sonnerToast.success(message)
   }, [])
 
-  // 「诊断」走 `project.validate`：项目文件 / 内置引擎 / 解释器 / 工具链 / 根 /
+  // 「诊断」走 `project.validate`：内置引擎 / 解释器 / 工具链 / 根 /
   // pytest 配置 / Git 的真实检查，不再依赖引擎管理页。
   const handleDiagnose = React.useCallback(() => {
     void validateProject()
@@ -134,14 +169,14 @@ export default function App() {
       })
       .catch((reason: unknown) => {
         notify(
-          `诊断失败：${reason instanceof Error ? reason.message : "sidecar 未响应"}`,
+          `诊断失败：${reason instanceof Error ? reason.message : "宿主未响应"}`,
           "warn"
         )
       })
   }, [notify])
 
-  // 先等 sidecar 状态读完再决定：否则启动瞬间会用「没有项目」盖住真正的
-  // 通道故障（浏览器预览 / sidecar 未起）。项目变化时清掉旧项目的侧栏状态，
+  // 先等宿主状态读完再决定：否则启动瞬间会用「没有项目」盖住真正的
+  // 通道故障（浏览器预览 / 宿主未起）。项目变化时清掉旧项目的侧栏状态，
   // 避免加载期间显示上一仓库的 Git/计数。
   const openedRoot = React.useRef<string | null>(null)
   React.useEffect(() => {
@@ -157,7 +192,7 @@ export default function App() {
     void bootstrapWorkspace(currentRoot, channelFailure)
   }, [currentRoot, projectsLoading, channelFailure])
   React.useEffect(() => installWorkspaceFocusSync(), [])
-  // Detach the sidecar event listeners when the shell unmounts (window close,
+  // Detach the host event listeners when the shell unmounts (window close,
   // hot reload): without this the listeners outlive the React tree.
   React.useEffect(() => () => disposeWorkspaceEvents(), [])
 
@@ -217,7 +252,7 @@ export default function App() {
   }, [refreshProjects, workspace.workspaceId])
 
   /**
-   * 「修复运行环境」：让 sidecar 重新挑选解释器（可选安装 pytest），成功后
+   * 「修复运行环境」：让宿主重新挑选解释器（可选安装 pytest），成功后
    * store 会强制重新打开工作区；失败时把下一步留给错误卡展示。
    */
   const handleRepairToolchain = React.useCallback(
@@ -257,7 +292,7 @@ export default function App() {
     async (path: string) => {
       const project = await openProject(path)
       refreshProjects()
-      if (project.root === currentRoot) {
+      if (sameProjectRoot(project.root, currentRoot)) {
         await bootstrapWorkspace(project.root, null, true)
       }
       notify(`已打开「${project.name}」`)
@@ -268,8 +303,8 @@ export default function App() {
   /**
    * 「添加项目」：先落地项目配置（有根时），再走统一的打开路径。
    *
-   * 只填目录 = 直接打开：pytest 项目会由 `project.open` 自动绑定内置引擎并
-   * 派生根；非 pytest 目录只读打开。填了根就先生成项目文件再打开。
+    * 只填目录 = 直接打开：pytest 项目由宿主自动使用内置引擎并
+   * 派生根；非 pytest 目录只读打开。填了根就先保存配置再打开。
    */
   const addProject = React.useCallback(
     async (input: AddProjectInput) => {
@@ -287,7 +322,7 @@ export default function App() {
   const selectProject = React.useCallback(
     (path: string, name: string) => {
       // 选中已在打开的项目：按「重新打开」处理，再走一次扫描。
-      if (path === currentRoot && !channelFailure) {
+      if (sameProjectRoot(path, currentRoot) && !channelFailure) {
         retryWorkspace()
         return
       }
@@ -387,18 +422,20 @@ export default function App() {
                           : "hidden"
                       }
                     >
-                      <CaseManagementPage
-                        active={view === "cases"}
-                        aiOpen={aiOpen}
-                        onAiOpenChange={setAiOpen}
-                        settingsOpen={settingsOpen}
-                        onOpenSettings={openSettings}
-                        onCountChange={setCaseCount}
-                        onNavStatusChange={setCaseNavStatus}
-                        onOpenCatalog={openCatalog}
-                        onOpenProjects={() => setView("projects")}
-                        focus={caseFocus}
-                      />
+                      <React.Suspense fallback={<PageLoading />}>
+                        <CaseManagementPage
+                          active={view === "cases"}
+                          aiOpen={aiOpen}
+                          onAiOpenChange={setAiOpen}
+                          settingsOpen={settingsOpen}
+                          onOpenSettings={openSettings}
+                          onCountChange={setCaseCount}
+                          onNavStatusChange={setCaseNavStatus}
+                          onOpenCatalog={openCatalog}
+                          onOpenProjects={() => setView("projects")}
+                          focus={caseFocus}
+                        />
+                      </React.Suspense>
                     </div>
 
                     <div
@@ -408,17 +445,19 @@ export default function App() {
                           : "hidden"
                       }
                     >
-                      <DataCatalogPage
-                        active={view === "catalog"}
-                        aiOpen={aiOpen}
-                        onAiOpenChange={setAiOpen}
-                        settingsOpen={settingsOpen}
-                        onOpenSettings={openSettings}
-                        onCountChange={setDatasetCount}
-                        onNavStatusChange={setCatalogNavStatus}
-                        focus={catalogFocus}
-                        onOpenCase={(caseId) => openCases({ caseId })}
-                      />
+                      <React.Suspense fallback={<PageLoading />}>
+                        <DataCatalogPage
+                          active={view === "catalog"}
+                          aiOpen={aiOpen}
+                          onAiOpenChange={setAiOpen}
+                          settingsOpen={settingsOpen}
+                          onOpenSettings={openSettings}
+                          onCountChange={setDatasetCount}
+                          onNavStatusChange={setCatalogNavStatus}
+                          focus={catalogFocus}
+                          onOpenCase={(caseId) => openCases({ caseId })}
+                        />
+                      </React.Suspense>
                     </div>
 
                     <div
@@ -426,15 +465,17 @@ export default function App() {
                         view === "runs" ? "flex min-h-0 flex-1" : "hidden"
                       }
                     >
-                      <RunCenterPage
-                        active={view === "runs"}
-                        settingsOpen={settingsOpen}
-                        onOpenSettings={openSettings}
-                        onCountChange={setRunCount}
-                        onRecentRunsChange={setRecentRuns}
-                        onNavStatusChange={setRunNavStatus}
-                        focus={runFocus}
-                      />
+                      <React.Suspense fallback={<PageLoading />}>
+                        <RunCenterPage
+                          active={view === "runs"}
+                          settingsOpen={settingsOpen}
+                          onOpenSettings={openSettings}
+                          onCountChange={setRunCount}
+                          onRecentRunsChange={setRecentRuns}
+                          onNavStatusChange={setRunNavStatus}
+                          focus={runFocus}
+                        />
+                      </React.Suspense>
                     </div>
                   </>
                 ) : view === "projects" ? null : (
@@ -454,11 +495,13 @@ export default function App() {
                       : "hidden"
                   }
                 >
-                  <ProjectPage
-                    onOpenProject={() => setPickerOpen(true)}
-                    onSelectProject={selectProject}
-                    onReopenProject={openProjectAt}
-                  />
+                  <React.Suspense fallback={<PageLoading />}>
+                    <ProjectPage
+                      onOpenProject={() => setPickerOpen(true)}
+                      onSelectProject={selectProject}
+                      onReopenProject={openProjectAt}
+                    />
+                  </React.Suspense>
                 </div>
               </SidebarInset>
             </div>

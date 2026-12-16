@@ -1,5 +1,5 @@
 /**
- * 最近项目（sidecar 状态文件），替代 localStorage 的 `autotest.project-config.v2`。
+ * 最近项目（宿主状态文件），替代 localStorage 的 `autotest.project-config.v2`。
  *
  * 应用启动时用它决定要打开哪个项目：`current` 就是上次打开的项目根。
  * 读取失败时 `current` 同样是 null，但 `error` 非空——「没有项目」和

@@ -1,7 +1,7 @@
 /**
  * Git 快照的派生层。
  *
- * 运行时数据由 workspace store 从 sidecar 的 `workspace.git` 写入；页面
+ * 运行时数据由 workspace store 从宿主的 `workspace.git` 写入；页面
  * 不保留第二份状态。标签、颜色、筛选归类、路径映射都在这里，保证用例页与
  * 测试数据页用的是同一套判定。
  */

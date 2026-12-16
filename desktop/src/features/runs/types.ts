@@ -1,7 +1,7 @@
 /**
  * 运行中心的类型。
  *
- * 运行时由 sidecar 的 `workspace.runs` 提供：宿主账本（ledger）是唯一的聚合
+ * 运行时由宿主的 `workspace.runs` 提供：宿主账本（ledger）是唯一的聚合
  * 来源，`results/index.py` 把它投影成这份结构，页面只消费这一种形状。
  */
 
@@ -168,7 +168,7 @@ export interface Run {
   suites: RunSuite[]
   cases: RunCase[]
   artifacts: RunArtifacts
-  /** 账本 artifacts 的文件清单（最多 50 条，由 sidecar 截断）。 */
+  /** 账本 artifacts 的文件清单（最多 50 条，由宿主截断）。 */
   artifactEntries?: { name: string; size: number }[]
   source: RunSourceRef
   /** 只读导入：来源目录与格式（`junit` / `allure` / `ctrf`）。 */

@@ -78,3 +78,4 @@ desktop/src-tauri/gen/schemas/
 
 # ===== Rust host core =====
 desktop/host-core/target/
+.cargo-target/

@@ -1,5 +1,5 @@
 /**
- * 项目身份卡：当前项目名、根路径、项目文件状态与打开时的提示。
+ * 项目身份卡：当前项目名、根路径与运行状态。
  *
  * 只读展示，唯一的动作是「复制根路径」——重新读取在页头，改配置在「项目配置」卡，
  * 页面不提供第二套写入路径。
@@ -12,7 +12,6 @@ import { Button } from "@/components/ui/button"
 
 import type { ProjectSummary } from "@/features/workspace/client"
 
-import { Callout } from "./callout"
 import { FactRow, SectionCard } from "./section-card"
 
 export type ProjectIdentityCardProps = {
@@ -27,21 +26,17 @@ export function ProjectIdentityCard({
   openedAt,
   onCopy,
 }: ProjectIdentityCardProps) {
-  const hasFile = Boolean(project.projectFileV2)
   return (
     <SectionCard
       title="项目"
-      description="当前项目根与项目文件状态。用例、测试数据与运行记录都从这个目录读取。"
+      description="当前项目根与运行状态。用例、测试数据与运行记录都从这个目录读取。"
     >
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="min-w-0 truncate text-sm font-semibold text-foreground">
             {project.name}
           </span>
-          <Badge variant="outline" className="font-normal">
-            schemaVersion {project.projectFileV2?.schemaVersion ?? 2}
-          </Badge>
-          {project.healthy ? (
+          {project.engine ? (
             <Badge variant="secondary" className="font-normal">
               引擎就绪
             </Badge>
@@ -51,23 +46,6 @@ export function ProjectIdentityCard({
               className="border-warning-border bg-warning-soft font-normal text-warning"
             >
               只读打开
-            </Badge>
-          )}
-          {hasFile ? (
-            <Badge
-              variant="outline"
-              className="font-normal"
-              title=".autotest/autotest.project.yaml（由项目配置生成）"
-            >
-              项目文件已生成
-            </Badge>
-          ) : (
-            <Badge
-              variant="outline"
-              className="border-warning-border bg-warning-soft font-normal text-warning"
-              title=".autotest/autotest.project.yaml 尚未生成"
-            >
-              未生成项目文件
             </Badge>
           )}
         </div>
@@ -94,26 +72,16 @@ export function ProjectIdentityCard({
           </FactRow>
           <FactRow label="打开时间">{openedAt || "—"}</FactRow>
           <FactRow label="根">
-            {project.roots.length} 条 · 可写 {project.writableRoots.length} 条
+            {project.roots.length} 条 · 可写{" "}
+            {project.roots.filter((root) => root.writable).length} 条
           </FactRow>
           <FactRow label="引擎根">
-            <span className="font-mono text-[11px]" title={project.engineRoot ?? ""}>
-              {project.engineRoot ?? "—"}
+            <span className="font-mono text-[11px]" title={project.engine?.root ?? ""}>
+              {project.engine?.root ?? "—"}
             </span>
           </FactRow>
         </div>
 
-        {project.warnings.length > 0 ? (
-          <Callout tone="warn" title={`打开时的提示（${project.warnings.length}）`}>
-            <ul className="m-0 list-disc space-y-0.5 pl-4">
-              {project.warnings.map((warning) => (
-                <li key={warning} className="break-words">
-                  {warning}
-                </li>
-              ))}
-            </ul>
-          </Callout>
-        ) : null}
       </div>
     </SectionCard>
   )

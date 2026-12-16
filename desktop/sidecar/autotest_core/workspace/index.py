@@ -242,24 +242,80 @@ def _slim_data(payload: Mapping[str, Any]) -> dict[str, Any]:
     groups = payload.get("groups")
     if not isinstance(groups, list):
         return {"groups": []}
-    keys = (
-        "id",
-        "name",
-        "source",
-        "columns",
-        "rowCount",
-        "labels",
-        "issues",
-        "desc",
-        "form",
-        # Binding rows are small (one per referenced test function) and the data
-        # page needs them to answer "which tests read this group".
-        "bindings",
-    )
     return {
         "groups": [
-            {key: group[key] for key in keys if key in group}
+            _slim_data_group(group)
             for group in groups
             if isinstance(group, Mapping)
         ]
     }
+
+
+def _slim_data_group(group: Mapping[str, Any]) -> dict[str, Any]:
+    """Projection of one data group; defaults and UI-unused facts are omitted.
+
+    ``id``/``source`` stay available through ``workspace.unit``. The page only
+    needs the name, field names/secret flags, row count, environment label,
+    issues, description/form and bindings. Empty/default values are implied by
+    the v2 reader, mirroring ``host-core/src/workspace.rs::slim_data_group``.
+    """
+    slim: dict[str, Any] = {}
+    if "name" in group:
+        slim["name"] = group["name"]
+    columns = group.get("columns")
+    if isinstance(columns, list):
+        compact: list[dict[str, Any]] = []
+        for column in columns:
+            if not isinstance(column, Mapping):
+                continue
+            item: dict[str, Any] = {}
+            if "name" in column:
+                item["name"] = column["name"]
+            kind = column.get("type")
+            if isinstance(kind, str) and kind and kind != "string":
+                item["type"] = kind
+            if column.get("secret") is True:
+                item["secret"] = True
+            compact.append(item)
+        if compact:
+            slim["columns"] = compact
+    count = group.get("rowCount")
+    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        slim["rowCount"] = count
+    labels = group.get("labels")
+    if isinstance(labels, Mapping) and labels:
+        slim["labels"] = dict(labels)
+    issues = group.get("issues")
+    if isinstance(issues, list) and issues:
+        slim["issues"] = list(issues)
+    desc = group.get("desc")
+    if isinstance(desc, str) and desc:
+        slim["desc"] = desc
+    form = group.get("form")
+    if isinstance(form, str) and form and form != "mapping":
+        slim["form"] = form
+    bindings = group.get("bindings")
+    slim["bindings"] = [
+        _slim_binding(binding)
+        for binding in (bindings if isinstance(bindings, list) else [])
+        if isinstance(binding, Mapping)
+    ]
+    return slim
+
+
+def _slim_binding(binding: Mapping[str, Any]) -> dict[str, Any]:
+    slim: dict[str, Any] = {}
+    for key in ("testFile", "testName"):
+        if key in binding:
+            slim[key] = binding[key]
+    class_name = binding.get("className")
+    if isinstance(class_name, str) and class_name:
+        slim["className"] = class_name
+    line = binding.get("markerLine")
+    if isinstance(line, int) and not isinstance(line, bool) and line > 0:
+        slim["markerLine"] = line
+    for key in ("params", "fixtures"):
+        values = binding.get(key)
+        if isinstance(values, list) and values:
+            slim[key] = list(values)
+    return slim

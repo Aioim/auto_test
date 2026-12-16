@@ -1,7 +1,7 @@
 /**
  * 「添加项目」表单的纯逻辑。
  *
- * 重点：三类路径都是多值、自动 id 一定能通过 sidecar 的 `_ROOT_ID_RE`、
+ * 重点：三类路径都是多值、自动 id 一定能通过宿主的 `is_valid_root_id`、
  * 错误必须指回用户能改的那一行，原生选择器的绝对路径能安全折回项目相对路径。
  *
  * 运行：`npm run test:projects`。
@@ -26,6 +26,10 @@ import {
   validateAddForm,
   type AddProjectForm,
 } from "../src/features/projects/lib/add-project-form.ts"
+import {
+  normalizeNativePath,
+  sameProjectRoot,
+} from "../src/features/projects/lib/project-view.ts"
 
 const ROOT_ID_RE = /^[a-z][a-z0-9._-]{0,31}$/
 
@@ -286,4 +290,19 @@ test("relativePathInRoot rejects directories outside the root", () => {
   assert.equal(relativePathInRoot("E:/qa/demo", "E:/qa/demo2/tests"), null)
   assert.equal(relativePathInRoot("E:/qa/demo", "E:/other/tests"), null)
   assert.equal(relativePathInRoot("", "E:/qa/demo"), null)
+})
+
+test("normalizeNativePath drops the Windows verbatim prefix", () => {
+  assert.equal(normalizeNativePath("\\\\?\\E:\\qa\\demo"), "E:\\qa\\demo")
+  assert.equal(normalizeNativePath("\\\\?\\UNC\\server\\share\\qa"), "\\\\server\\share\\qa")
+  assert.equal(normalizeNativePath("E:\\qa\\demo"), "E:\\qa\\demo")
+  assert.equal(normalizeNativePath("/home/me/demo"), "/home/me/demo")
+})
+
+test("sameProjectRoot ignores verbatim prefixes and Windows case", () => {
+  assert.equal(sameProjectRoot("\\\\?\\E:\\Code\\engine_bak", "E:\\Code\\engine_bak"), true)
+  assert.equal(sameProjectRoot("e:/code/engine_bak/", "E:\\Code\\engine_bak"), true)
+  assert.equal(sameProjectRoot("E:\\Code\\engine_bak", "E:\\Code\\engine_bak2"), false)
+  assert.equal(sameProjectRoot("/home/me/demo", "/home/me/demo/"), true)
+  assert.equal(sameProjectRoot(null, "E:\\Code\\engine_bak"), false)
 })

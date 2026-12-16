@@ -147,7 +147,7 @@ export type AppSidebarProps = {
   onOpenRun: (runId: string) => void
   onOpenRuns: () => void
   onOpenSettings: () => void
-  /** 诊断：走 sidecar 的 `project.validate`，把真实检查结果回给用户。 */
+  /** 诊断：走宿主的 `project.validate`，把真实检查结果回给用户。 */
   onDiagnose: () => void
 }
 

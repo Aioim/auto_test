@@ -1,9 +1,9 @@
 /**
- * 运行引擎卡（只读）。
+ * 运行环境卡（只读）。
  *
- * 只支持 pytest：引擎是应用内置的，用户不需要注册、选择或确认信任。
- * 这张卡只回答「项目有没有绑定运行引擎、能做什么、用的哪个解释器」；
- * 引擎不可用时给出原因，管理入口已随「引擎」页删除。
+ * 只支持 pytest：引擎随应用发布，打开项目自动使用，不需要绑定、注册或确认
+ * 信任。这张卡只回答「能不能运行、用哪个解释器、引擎是什么版本」；项目没有
+ * 引擎时说明只读原因。
  */
 
 import { CircleCheckIcon, CircleXIcon } from "lucide-react"
@@ -12,14 +12,14 @@ import { Badge } from "@/components/ui/badge"
 
 import { PROFILE_HINT, PROFILE_LABEL } from "@/lib/engine-profile"
 import type { ProjectEngineInfo } from "@/features/workspace/client"
-import type { EngineBindingState } from "../lib/project-view"
-import { BINDING_HINT } from "../lib/project-view"
+import type { RuntimeState } from "../lib/project-view"
+import { RUNTIME_HINT } from "../lib/project-view"
 
 import { Callout } from "./callout"
 import { FactRow, SectionCard } from "./section-card"
 
-export type EngineBindingCardProps = {
-  binding: EngineBindingState
+export type RuntimeCardProps = {
+  state: RuntimeState
   engine: ProjectEngineInfo | null
   /** 项目当前解析到的解释器（`project.python`）。 */
   python?: string | null
@@ -41,23 +41,22 @@ function Capability({ label, ok }: { label: string; ok: boolean }) {
   )
 }
 
-export function EngineBindingCard({
-  binding,
-  engine,
-  python,
-}: EngineBindingCardProps) {
-  if (binding !== "bound" || !engine) {
-    const state: EngineBindingState = binding === "bound" ? "unresolved" : binding
+export function RuntimeCard({ state, engine, python }: RuntimeCardProps) {
+  if (state !== "ready" || !engine) {
+    const hintState: RuntimeState = state === "ready" ? "no-engine" : state
+    const title =
+      hintState === "no-engine"
+        ? "内置引擎不可用"
+        : hintState === "no-project"
+          ? "没有打开项目"
+          : "只读打开"
     return (
       <SectionCard
-        title="运行引擎"
-        description="pytest 项目打开时自动使用内置引擎；非 pytest 目录按只读打开。"
+        title="运行环境"
+        description="应用内置 pytest 引擎；项目配置了根或包含 pytest 用例时自动可用。"
       >
-        <Callout
-          tone={state === "unresolved" ? "error" : "warn"}
-          title={state === "unresolved" ? "内置引擎未解析" : "项目未绑定运行引擎"}
-        >
-          {BINDING_HINT[state]}
+        <Callout tone={hintState === "no-engine" ? "error" : "warn"} title={title}>
+          {RUNTIME_HINT[hintState]}
         </Callout>
       </SectionCard>
     )
@@ -65,7 +64,7 @@ export function EngineBindingCard({
 
   return (
     <SectionCard
-      title="运行引擎"
+      title="运行环境"
       description="应用内置的 pytest 引擎；运行、用例分析与编辑共用同一个项目解释器。"
     >
       <div className="space-y-2.5">
@@ -119,13 +118,6 @@ export function EngineBindingCard({
             </span>
           </FactRow>
         </div>
-
-        {!engine.trusted ? (
-          <Callout tone="warn" title="内置引擎未受信任">
-            内置引擎由应用随包信任；当前状态异常，请重启应用（或重新打开项目）。
-            在恢复信任前项目保持只读。
-          </Callout>
-        ) : null}
       </div>
     </SectionCard>
   )
