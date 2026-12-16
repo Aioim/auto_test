@@ -29,10 +29,10 @@ def builtin_root() -> Path | None:
     """Locate the bundled engine package.
 
     Only app-provided locations count: the environment variable the Tauri host
-    sets, then an ``engine/`` directory walking up from this file (development
-    checkout). ``Path.cwd()`` is deliberately absent -- the sidecar may run
-    inside a project, and a project-supplied ``engine/`` must never be mistaken
-    for the bundled engine.
+    sets, then the tracked ``engines/builtin-pytest/`` package walking up from
+    this file (development checkout). ``Path.cwd()`` is deliberately absent --
+    the sidecar may run inside a project, and a project-supplied ``engine/``
+    must never be mistaken for the bundled engine.
     """
     raw = os.environ.get(BUILTIN_ENV)
     if raw:
@@ -40,7 +40,7 @@ def builtin_root() -> Path | None:
         if (candidate / MANIFEST_FILE).is_file():
             return candidate.resolve()
     for parent in Path(__file__).resolve().parents:
-        candidate = parent / "engine"
+        candidate = parent / "engines" / "builtin-pytest"
         if (candidate / MANIFEST_FILE).is_file():
             return candidate.resolve()
     return None

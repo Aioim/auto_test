@@ -392,7 +392,8 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("engine")
+            .join("engines")
+            .join("builtin-pytest")
     }
 
     struct Fixture {

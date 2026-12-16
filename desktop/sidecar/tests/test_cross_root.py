@@ -19,7 +19,7 @@ from autotest_core.state import StateStore
 from .helpers import new_temp_dir, write_project_file
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-ENGINE_ROOT = REPO_ROOT / "engine"
+ENGINE_ROOT = REPO_ROOT / "engines" / "builtin-pytest"
 
 
 def write_project_v2(root: Path, *, engine_id: str = "builtin-pytest") -> Path:

@@ -1503,7 +1503,8 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("engine")
+            .join("engines")
+            .join("builtin-pytest")
             .join(MANIFEST_FILE);
         path.is_file().then_some(path)
     }
@@ -1541,7 +1542,7 @@ mod tests {
         assert!(manifest.has("edit"));
         assert!(manifest.has("cases"));
         assert!(manifest.has("data"));
-        assert!(manifest.has("create"));
+        assert!(!manifest.has("create"));
         assert_eq!(manifest.profile(), "full");
         assert!(manifest.adapter_entry_path().is_some());
         assert!(manifest.adapter_entry_hash().is_some());

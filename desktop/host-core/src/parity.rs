@@ -76,7 +76,7 @@ fn sidecar_dir() -> PathBuf {
 }
 
 fn engine_dir() -> PathBuf {
-    repo_root().join("engine")
+    repo_root().join("engines").join("builtin-pytest")
 }
 
 fn python_ready(python: &str) -> bool {

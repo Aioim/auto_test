@@ -18,6 +18,8 @@ auto_test/
 │   ├── pyproject.toml
 │   ├── requirements.lock
 │   └── README.md
+├── engines/
+│   └── builtin-pytest/     # 随桌面发布的内置引擎包（清单 + 分析适配器 + semantic providers）
 ├── desktop/                # Tauri 2 + React 客户端
 │   ├── src/
 │   ├── src-tauri/
@@ -30,6 +32,10 @@ auto_test/
 ```
 
 `engine/` 与 `desktop/` 是平级项目，不存在 `desktop/` 嵌套在 Python 工程里的情况。
+`engines/builtin-pytest/` 是内置引擎包的唯一正式来源：只包含清单和分析适配器，
+不包含用例生成模板、框架库 `src/`/`pages/` 或项目资产。`engine/` 仍是完整的 Python
+开发/示例工程，不整体随桌面安装包发布；`desktop/src-tauri/target/**/engines/builtin-pytest`
+是构建产物，不提交。
 
 ## 2. Python 路径
 
@@ -78,9 +84,9 @@ pre-commit run --all-files
 
 - `desktop/sidecar` 仅用于 `desktop/host-core` 的 parity 对照，生产运行时不启动、不打包；
   它不复制 Python 引擎，只依赖标准库，通过 stdio 子进程调用引擎包里的适配器
-  （内置引擎是 `engine/scripts/adapter_v2.py`）。
+  （内置引擎是 `engines/builtin-pytest/scripts/adapter_v2.py`）。
 - 参照实现开发时 `cd desktop/sidecar` 后 `python -m autotest_core`。引擎不再靠路径推断：清单在
-  `engine/autotest.engine.yaml`，项目配置（根 + 解释器）在 `<appData>/projects.json`，项目里的
+  `engines/builtin-pytest/autotest.engine.yaml`，项目配置（根 + 解释器）在 `<appData>/projects.json`，项目里的
   `.autotest/autotest.project.yaml` 仅兼容读取（内置引擎项目不再生成；项目根下的同名文件是旧位置，不再读取），
   Python 参照实现仍保留注册表 `<appData>/engines-v2.json`；生产宿主已不读写引擎注册表、
   信任记录或项目级引擎绑定，`appData` 默认 `%APPDATA%\autotest-core`；

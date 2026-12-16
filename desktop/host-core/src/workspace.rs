@@ -3968,7 +3968,7 @@ authoring:
     }
 
     #[test]
-    fn case_templates_reflect_the_builtin_manifest() {
+    fn builtin_manifest_no_longer_offers_case_templates() {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let base = std::env::temp_dir().join(format!(
             "autotest-workspace-templates-{}-{}",
@@ -3992,33 +3992,19 @@ authoring:
         let engine = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("engine");
+            .join("engines")
+            .join("builtin-pytest");
         let host =
             Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
         let workspace = Workspace::new(host, None);
         let templates = workspace.case_templates();
-        assert_eq!(templates["create"], true, "{templates}");
+        assert_eq!(templates["create"], false, "{templates}");
         assert!(templates.get("engineId").is_none(), "{templates}");
-        assert!(templates["templates"]
-            .as_array()
-            .expect("templates")
-            .iter()
-            .any(
-                |template| template["id"] == "pytest-case" && template["roots"][0]["id"] == "tests"
-            ));
-        let field_names: Vec<&str> = templates["templates"][0]["fields"]
-            .as_array()
-            .expect("fields")
-            .iter()
-            .filter_map(|field| field["name"].as_str())
-            .collect();
-        assert_eq!(field_names, ["module", "name", "title"]);
-        assert_eq!(templates["templates"][0]["fields"][0]["label"], "模块目录");
-        assert!(templates["templates"][0]["fields"]
-            .as_array()
-            .expect("fields")
-            .iter()
-            .all(|field| field["name"] != "tags"));
+        assert_eq!(
+            templates["templates"].as_array().expect("templates").len(),
+            0,
+            "{templates}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -4048,7 +4034,8 @@ authoring:
         let engine = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("engine");
+            .join("engines")
+            .join("builtin-pytest");
         let host =
             Arc::new(HostProject::open(&project, &app_data, &[engine]).expect("open project"));
         let workspace = Workspace::new(host, None);

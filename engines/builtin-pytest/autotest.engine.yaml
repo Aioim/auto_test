@@ -1,0 +1,91 @@
+# 内置 pytest 引擎包（v2 契约）。
+#
+# 这是随应用发布的内置引擎的正式来源：只包含宿主需要的清单和分析适配器，
+# 不包含项目资产、用例生成模板或供测试代码 import 的框架库。
+# 桌面打包时按 tauri.conf.json 的白名单复制到 <resources>/engines/builtin-pytest。
+schemaVersion: 2
+id: "builtin-pytest"
+name: "内置 pytest 引擎"
+version: "2.0.0"
+kind: "builtin"
+protocol: "2.1"
+
+language:
+  id: "python"
+  extensions: [".py"]
+  testPatterns: ["**/test_*.py", "**/*_test.py"]
+  dataPatterns: ["**/*.yaml", "**/*.json"]
+
+runtime:
+  kind: "python"
+  env:
+    AUTOTEST_ENGINE: "1"
+  tools:
+    - { name: "python", probe: ["{python}", "--version"], minVersion: "3.11" }
+    # pytest 是唯一支持的框架：解释器选错（没有 pytest）要在运行前报出来，
+    # 而不是让 pytest 在子进程里以 ModuleNotFoundError 失败。
+    - { name: "pytest", probe: ["{python}", "-c", "import pytest; print(pytest.__version__)"], minVersion: "7.0" }
+
+# 语义（analyze）由脚本提供；执行（pytest）走命令模式，结果统一用 junit。
+analysis:
+  adapter:
+    command: ["{python}", "-m", "scripts.adapter_v2"]
+    cwd: "."
+  provides: ["cases", "data"]
+  schema: 1
+  globalInputs:
+    - "**/conftest.py"
+    - "pytest.ini"
+    - "pyproject.toml"
+    - "setup.cfg"
+    - "tox.ini"
+    - "**/group-meta.yaml"
+  extensions: [".py", ".yaml"]
+
+execution:
+  mode: "command"
+  cwd: "."
+  argv:
+    - "{python}"
+    - "-m"
+    - "pytest"
+    - "-q"
+    - "--junitxml={resultsDir}/junit.xml"
+  targets:
+    mode: "case"
+    argv: ["{target}"]
+    default: []
+  filters:
+    tag: ["-m", "{value}"]
+    name: ["-k", "{value}"]
+  env:
+    argv: ["--env", "{value}"]
+  results:
+    format: "junit"
+    # 结果写进应用自己的 .autotest/（已被扫描/监听/Git/写入边界排除），
+    # 不占用用户的 output/，clean: run 也只会清理这个目录。
+    dir: ".autotest/results"
+    clean: "run"
+    artifacts: "copy"
+    join: ["key", "resultKeys", "title"]
+
+authoring:
+  # 保留已有用例的根声明与语法校验；不声明 authoring.create，因此没有
+  # 模板生成用例的能力（模板文件不随内置引擎发布）。
+  roots:
+    - rootKind: "testCase"
+      include: ["**/*.py"]
+      exclude: ["**/__pycache__/**", "**/.venv/**", "**/output/**"]
+    - rootKind: "testData"
+      include: ["**/*.yaml", "**/*.json"]
+      exclude: ["**/__pycache__/**", "**/output/**"]
+  validate: { level: "syntax", timeoutSec: 10 }
+
+watch:
+  extensions: [".py", ".yaml", ".json"]
+  ignore:
+    - "**/__pycache__/**"
+    - "**/.venv/**"
+    - "**/.git/**"
+    - "**/output/**"
+    - "**/.autotest/**"

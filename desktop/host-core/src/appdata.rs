@@ -100,12 +100,13 @@ pub fn builtin_engine_root(extra: &[PathBuf]) -> Option<PathBuf> {
     candidates.extend(extra.iter().cloned());
     #[cfg(debug_assertions)]
     {
-        // Development checkout: desktop/src-tauri/../../engine.
+        // Development checkout: desktop/src-tauri/../../engines/builtin-pytest.
         candidates.push(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("..")
                 .join("..")
-                .join("engine"),
+                .join("engines")
+                .join("builtin-pytest"),
         );
     }
 

@@ -88,12 +88,15 @@ class PackagedEngineTests(unittest.TestCase):
         self.assertEqual(item["state"], "ok")
         self.assertEqual(item["profile"], "full")
 
-    def test_packaged_engine_keeps_project_assets_out(self) -> None:
+    def test_packaged_engine_is_lean(self) -> None:
         self.assertFalse((self.packaged / "tests").exists())
         self.assertFalse((self.packaged / "test_data").exists())
         self.assertTrue((self.packaged / "scripts" / "adapter_v2.py").is_file())
-        self.assertTrue((self.packaged / "templates" / "case.py.tmpl").is_file())
         self.assertTrue((self.packaged / "scripts" / "semantic" / "cases.py").is_file())
+        for removed in ("src", "pages", "templates", "pyproject.toml", "requirements.lock"):
+            self.assertFalse((self.packaged / removed).exists(), removed)
+        manifest = (self.packaged / "autotest.engine.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("templates/case.py.tmpl", manifest)
 
     def test_packaged_engine_serves_an_external_project(self) -> None:
         """Cross-root regression: the packaged engine scans the bound project."""
